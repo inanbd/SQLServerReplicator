@@ -132,7 +132,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
 
     public string DataFolder { get; }
 
-    public string Version => Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.1.0";
+    public string Version => Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.2.0";
 
     public Task OnNavigatedToAsync()
     {
