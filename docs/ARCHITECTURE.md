@@ -27,7 +27,7 @@ fit together and why they were built that way.
 | Project | Responsibility |
 | --- | --- |
 | **Core** | Models (servers, publications, tables, monitoring); capability rules (what each edition and version can do); table eligibility; prerequisite checks; and the **script builders**, which turn a request ("publish these tables to those servers") into an ordered list of T-SQL steps. Pure .NET with no I/O, so all of it is unit-tested. |
-| **SqlServer** | Everything that talks to SQL Server. `ServerInspector` reads a server's version, edition, Agent state, distribution role, databases and tables. `ScriptRunner` executes scripts. `ReplicationMonitor` and `ReplicationOverviewService` read replication health, and `ReplicationDetailsReader` reads the details of one publication or subscription. `SqlErrorTranslator` turns errors into plain language. |
+| **SqlServer** | Everything that talks to SQL Server. `ServerInspector` reads a server's version, edition, Agent state, distribution role, databases and tables. `ScriptRunner` executes scripts. `ReplicationMonitor` and `ReplicationOverviewService` read replication health, `ReplicationDetailsReader` reads the details of one publication or subscription, and `MergeConflictReader` reads merge conflicts. `SqlErrorTranslator` turns errors into plain language. |
 | **Storage** | The local store in `%LOCALAPPDATA%\SQLServerReplicator\replicator.db`: registered servers, the activity log and settings. Passwords are encrypted with DPAPI before they are written. |
 | **App** | The WPF shell, pages, wizards and services that glue it together. |
 
@@ -76,9 +76,14 @@ escaped Unicode literals (`TSql.Literal`) and names are quoted with `TSql.QuoteN
   replication procedure is never cut off halfway. A cancelled run is reported as cancelled,
   never as a success.
 
-Builders also check their input. Names follow SQL Server's replication rules (`NameRules`), and
-a request for a feature that isn't built yet, such as merge, throws `NotSupportedException`
-rather than producing a half-working script.
+Builders also check their input. Names follow SQL Server's replication rules (`NameRules`).
+A request that breaks a replication rule, such as a row filter on a peer-to-peer table, throws an
+exception with the reason rather than producing a half-working script. Every wizard checks the
+same rules first, so in the app the reason appears before *Next*.
+
+A step can also be marked `AlwaysRun`: clean-up, such as restarting an agent that the script
+paused, that runs even after an earlier step failed. Saved SQLCMD scripts label these steps
+*Clean-up* and run them with errors ignored.
 
 ## Knowing what a server can do
 
@@ -91,6 +96,8 @@ server publish transactional replication?" or "can it be a pull subscriber?". Ea
 - Standard edition has no peer-to-peer.
 - Azure SQL Managed Instance supports transactional and snapshot replication only.
 - A distributor must be Standard, Enterprise (Developer) or Managed Instance.
+- Email alerts from SQL Server need SQL Server Agent, which Express and Azure SQL Database
+  don't have. SQL Server Agent on Linux doesn't raise alerts.
 
 `ArticleEligibility` explains why a table can't be published. For example, transactional
 replication needs a primary key, and snapshot replication does not. `PrerequisiteChecker`
@@ -132,6 +139,58 @@ in to the publisher over the network. `AgentSecurity.PublisherConnection` choose
 wizards offer it only when the publisher's distributor is remote. "Stop using the remote
 distributor" on the Servers page runs `sp_dropdistributor` on the publisher and
 `sp_dropdistpublisher` on the distributor.
+
+## Changing publications
+
+`PublicationChangeScriptBuilder` compares a publication's current tables with the ones the user
+wants and changes only the difference, through `ArticleScriptBuilder`
+(`sp_addarticle`, `sp_articlecolumn`, `sp_articlefilter`, `sp_articleview`, `sp_droparticle`,
+and their merge counterparts). Changing a filter or the columns of a table means dropping and
+re-adding its article, which needs a new snapshot. Order matters:
+
+- New tables are added first and removed tables are dropped last. SQL Server ends a
+  subscription when its publication loses its last table, so the publication never goes empty.
+- A publication with a single table is changed in place. The Log Reader Agent is paused
+  around the reinitialization and restarted by an `AlwaysRun` step.
+- Row filters are a single boolean expression. `FilterRules` refuses statement separators,
+  comments and unbalanced quotes or parentheses, because SQL Server stores the filter inside a
+  view and a procedure. The inspector also compiles each filter against the table without
+  running it, so a typo shows up in the wizard instead of in the Snapshot Agent.
+
+## Merge replication
+
+`MergeScriptBuilder` follows what SQL Server Management Studio scripts: `sp_addmergepublication`,
+`sp_addmergearticle` (with column-level tracking and a row filter if chosen), and push or pull
+Merge Agents. The review page says what merge adds to the published tables: a `rowguid`
+column, triggers, and identity ranges for tables with identity columns. Columns a subscriber
+needs for inserts (NOT NULL without a default) can't be filtered out.
+
+Conflicts are read by `MergeConflictReader` from `MSmerge_conflicts_info` and each article's
+conflict table. The Conflicts window shows the winning and losing versions side by side.
+*Keep the winner* removes the conflict record (`sp_deletemergeconflictrow`). *Use the losing
+version* updates the row from the conflict table and removes the record in one transaction.
+That update is an ordinary change at the publisher, so merge sends it to every subscriber. If
+the row or its losing version no longer exists, nothing changes.
+
+## Peer-to-peer replication
+
+`PeerToPeerScriptBuilder` creates a topology in which every node publishes the same tables
+under the same publication name and subscribes to every other node:
+
+1. The source node gets the publication (`@enabled_for_p2p`, conflict detection on, and the
+   chosen policy: last writer wins on SQL Server 2019 CU13 and later, otherwise the highest
+   node ID wins, or stop and report).
+2. With *copy from a backup*, the source is backed up and restored on every new node, with
+   the files placed in each server's default data and log folders. The source's subscription
+   to a restored node uses `initialize with backup`, so changes made during the copy aren't lost.
+3. Each new node gets the same publication with its own node ID.
+4. Every pair of nodes that involves a new node is linked with a push subscription
+   (`replication support only`).
+
+Adding nodes later reuses the builder with the existing nodes listed. Only links to the new
+nodes are created, and node IDs continue above the highest ID the topology has ever used.
+Peer-to-peer tables can't be filtered or renamed, and snapshots and reinitialization don't
+apply, so those actions are hidden for peer-to-peer publications.
 
 ## Monitoring
 
@@ -266,6 +325,8 @@ two steps are always the same:
 | --- | --- |
 | Set up distribution | Server → Options → Review → Apply |
 | New publication | Source → Replication type → Tables → Settings → Review → Apply |
+| Change publication | Tables → Review → Apply |
+| New peer-to-peer topology | Source → Tables → Nodes → Settings → Review → Apply (adding nodes: Nodes → Settings → Review → Apply) |
 | New subscription | Publication → Subscribers → Options → Review → Apply |
 | Replicate databases (bulk) | Source → Destinations → Options → Review → Apply |
 | Email alerts from SQL Server | Servers → Mail server → Recipients → Review → Apply |
@@ -299,6 +360,13 @@ publishes each selected database and subscribes every destination.
     history, commands waiting while the agent is paused, a tracer token, agent start and stop,
     reinitialization, removal during a snapshot);
   - snapshot replication of tables without primary keys;
+  - changing a live publication: adding and removing tables, row and column filters;
+  - merge replication: two-way sync, filters, conflicts (keep the winner and use the losing
+    version), upload-first reinitialization and removal while subscribed;
+  - a peer-to-peer topology: two nodes from a backup, two-way sync, conflict detection, a third
+    node added later, and every node removed again;
+  - a remote distributor, with `REPLICATOR_TEST_SQL_SERVER2` set: a second server publishes
+    through the first server's distributor, replicates, and disconnects;
   - pull subscriptions and the bulk planner;
   - removal while agents are busy;
   - the runner's secret handling, stop-at-first-error and cancellation;
