@@ -290,6 +290,10 @@ public sealed partial class ServersViewModel : ObservableObject, IPageViewModel
     [RelayCommand]
     private Task SetUpDistributionAsync(ServerItemViewModel? item) => _launcher.SetUpDistributionAsync(item?.Registration);
 
+    /// <summary>Has SQL Server Agent on this server email when replication fails.</summary>
+    [RelayCommand]
+    private Task SetUpEmailAlertsAsync(ServerItemViewModel? item) => _launcher.SetUpServerAlertsAsync(item?.Registration);
+
     /// <summary>Stops a publisher from using its remote distributor, for example to move it to another one.</summary>
     [RelayCommand]
     private async Task StopUsingDistributorAsync(ServerItemViewModel? item)

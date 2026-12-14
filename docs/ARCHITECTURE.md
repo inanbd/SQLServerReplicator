@@ -161,6 +161,53 @@ The details of one item are read only when it is selected, by `ReplicationDetail
   each subscriber, so a slow leg points at its agent. If the token doesn't arrive, the
   message says which leg it is stuck on.
 
+## Alerts
+
+There are two independent ways to hear about problems. Most people use one or both.
+
+**From the app.** `AlertMonitor` (Core) looks at each overview the app refreshes and reports
+*changes*, not states. A publication, subscription or unreachable server raises one alert when
+it starts failing and one when it works again, rather than one on every refresh. Rules that
+keep the noise down:
+
+- A *Retrying* agent counts as a problem only if it is still retrying on the next refresh.
+  Short network blips often fix themselves.
+- *Works again* is sent only for a problem that was announced.
+- The same alert isn't repeated within 15 minutes, so something that flaps produces one
+  message, not dozens.
+- Warnings (for example a delay over the threshold) and *works again* messages are optional.
+- A server that can't be read leaves its items' alerts as they were. It doesn't clear them.
+
+`AlertService` (App) shows the alerts as Windows notifications through a tray icon
+(`TrayService`). At most three appear at once, and more become one summary. It can also email
+them through the person's own mail server with MailKit (`EmailSender`), using STARTTLS or SSL,
+and signing in if a user name is given. The SMTP password is stored with DPAPI like server
+passwords. Problems that already exist when the app starts are shown, but not emailed, because
+the previous run most likely sent them. With *Keep watching when the window is closed*, closing
+the window hides it in the tray, and **Exit** in the tray menu quits.
+
+**From SQL Server.** App alerts need the app to be running. For around-the-clock alerting,
+the *Email alerts from SQL Server* wizard (`ServerAlertScriptBuilder`) has SQL Server Agent send
+the email itself, using the replication alerts SQL Server already defines (agent failure,
+latency over the threshold, a subscription about to expire, failed validation…). The script:
+
+1. turns on Database Mail;
+2. creates or updates a mail account and profile (the password is a script parameter), unless
+   SQL Server Agent already has a mail profile;
+3. makes that profile SQL Server Agent's mail profile;
+4. creates or updates an operator with the recipients' addresses;
+5. enables the chosen alerts by message number, with a delay between repeats, and has them
+   email the operator;
+6. on a distributor, turns on the delay and expiration thresholds for every publication
+   (`sp_replmonitorchangepublicationthreshold`), because the warning alerts depend on them;
+7. optionally sends a test email.
+
+Every step checks what exists, so running the wizard again changes the settings instead of
+failing. SQL Server Agent reads its mail profile only when it starts, so the wizard says to
+restart it after a new profile. Express and Azure SQL Database have no SQL Server Agent, and
+SQL Server Agent on Linux doesn't raise alerts. For those, the wizard explains that app alerts
+are the option.
+
 ## Agent jobs and timing
 
 Replication agents are SQL Server Agent jobs, and Agent works asynchronously. The integration
@@ -201,6 +248,7 @@ and easy to reason about. Services are registered with `Microsoft.Extensions.Dep
 | `QuickActions` | One-click maintenance (start/stop agents, reinitialize, remove) with confirmation, a notification and a refresh afterwards. |
 | `WizardLauncher`, `DialogService` | Open wizards and dialogs. |
 | `ThemeService`, `ToastService`, `AppSettings` | Light/dark/system theme, notifications, preferences. |
+| `AlertService`, `TrayService`, `EmailSender` | Alerts from status changes, the tray icon, and alert emails. |
 
 ### Wizards
 
@@ -220,6 +268,7 @@ two steps are always the same:
 | New publication | Source → Replication type → Tables → Settings → Review → Apply |
 | New subscription | Publication → Subscribers → Options → Review → Apply |
 | Replicate databases (bulk) | Source → Destinations → Options → Review → Apply |
+| Email alerts from SQL Server | Servers → Mail server → Recipients → Review → Apply |
 
 The bulk wizard uses `BulkReplicationPlanner`. It checks the whole plan up front: every
 database has tables to replicate, names are valid, each database gets its own destination, and
@@ -253,7 +302,10 @@ publishes each selected database and subscribes every destination.
   - pull subscriptions and the bulk planner;
   - removal while agents are busy;
   - the runner's secret handling, stop-at-first-error and cancellation;
-  - friendly errors for unreachable servers.
+  - friendly errors for unreachable servers;
+  - email alerts from SQL Server: Database Mail, the operator, replication alerts and thresholds
+    set up, set up again with changes, and removed. The test puts back the server's own alert
+    settings afterwards.
 
   The fixture removes every database, agent job and distributor entry it creates, even after
   a failure. The tests are serialized because they share the server's distributor.

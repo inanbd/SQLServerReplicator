@@ -336,6 +336,73 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
         }
     }
 
+    /// <summary>
+    /// How the server emails alerts today: whether Database Mail is on, the profile SQL Server Agent
+    /// sends with, the operators, and which replication messages already email someone.
+    /// </summary>
+    public async Task<ServerAlertState> GetServerAlertStateAsync(ServerRegistration server, CancellationToken cancellationToken = default)
+    {
+        const string sql =
+            """
+            SET NOCOUNT ON;
+            DECLARE @profile nvarchar(256);
+            BEGIN TRY
+                EXEC master.dbo.xp_instance_regread N'HKEY_LOCAL_MACHINE', N'SOFTWARE\Microsoft\MSSQLServer\SQLServerAgent',
+                    N'DatabaseMailProfile', @profile OUTPUT, N'no_output';
+            END TRY
+            BEGIN CATCH
+                SET @profile = NULL;
+            END CATCH;
+            SELECT CONVERT(int, value_in_use) AS mail_on, NULLIF(@profile, N'') AS agent_profile
+            FROM sys.configurations WHERE name = N'Database Mail XPs';
+            SELECT name FROM msdb.dbo.sysmail_profile ORDER BY name;
+            SELECT name FROM msdb.dbo.sysoperators ORDER BY name;
+            SELECT DISTINCT a.message_id
+            FROM msdb.dbo.sysalerts AS a
+            JOIN msdb.dbo.sysnotifications AS n ON n.alert_id = a.id AND n.notification_method & 1 = 1
+            JOIN msdb.dbo.sysoperators AS o ON o.id = n.operator_id AND o.enabled = 1
+            WHERE a.enabled = 1 AND a.message_id BETWEEN 14150 AND 20599;
+            """;
+        await using var connection = connections.Create(server, "master");
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection) { CommandTimeout = 60 };
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var mailOn = false;
+        string? agentProfile = null;
+        if (await reader.ReadAsync(cancellationToken))
+        {
+            mailOn = !reader.IsDBNull(0) && reader.GetInt32(0) == 1;
+            agentProfile = reader.IsDBNull(1) ? null : reader.GetString(1);
+        }
+
+        var profiles = await ReadStringsAsync(reader, cancellationToken);
+        var operators = await ReadStringsAsync(reader, cancellationToken);
+        var messages = new List<int>();
+        if (await reader.NextResultAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                messages.Add(reader.GetInt32(0));
+            }
+        }
+
+        return new ServerAlertState(mailOn, agentProfile, profiles, operators, messages);
+
+        static async Task<IReadOnlyList<string>> ReadStringsAsync(SqlDataReader reader, CancellationToken ct)
+        {
+            var values = new List<string>();
+            if (await reader.NextResultAsync(ct))
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    values.Add(reader.GetString(0));
+                }
+            }
+
+            return values;
+        }
+    }
+
     /// <summary>Whether a system procedure has a parameter, to use options that only newer versions offer.</summary>
     public async Task<bool> HasProcedureParameterAsync(ServerRegistration server, string procedure, string parameter, CancellationToken cancellationToken = default)
     {
