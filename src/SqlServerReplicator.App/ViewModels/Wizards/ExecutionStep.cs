@@ -44,6 +44,9 @@ public sealed partial class ExecutionStep(
     private bool _succeeded;
 
     [ObservableProperty]
+    private bool _wasCancelled;
+
+    [ObservableProperty]
     private double _percent;
 
     [ObservableProperty]
@@ -107,6 +110,7 @@ public sealed partial class ExecutionStep(
         }
         else if (result.Cancelled)
         {
+            WasCancelled = true;
             ResultTitle = "Stopped";
             ResultMessage = "You stopped the process. Steps that already ran were not undone; check the Activity page for details.";
             StatusText = "Cancelled.";

@@ -1,0 +1,95 @@
+<UserControl
+    x:Class="SqlServerReplicator.App.Views.Pages.SettingsView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    xmlns:vm="clr-namespace:SqlServerReplicator.App.ViewModels"
+    d:DataContext="{d:DesignInstance Type=vm:SettingsViewModel}"
+    mc:Ignorable="d">
+    <UserControl.Resources>
+        <Style x:Key="Term" TargetType="TextBlock">
+            <Setter Property="Margin" Value="0,12,0,2" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style x:Key="Definition" TargetType="TextBlock" BasedOn="{StaticResource Hint}">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Margin" Value="0" />
+        </Style>
+    </UserControl.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel MaxWidth="900" Margin="32,24,32,32" HorizontalAlignment="Left">
+            <TextBlock Style="{StaticResource PageTitle}" Text="Settings" />
+
+            <ui:CardControl Margin="0,20,0,0" Icon="{ui:SymbolIcon DarkTheme24}">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock FontWeight="SemiBold" Text="Appearance" />
+                        <TextBlock Style="{StaticResource Hint}" Text="Choose light or dark, or follow Windows." />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ComboBox MinWidth="200" DisplayMemberPath="Title" ItemsSource="{Binding Themes}" SelectedValue="{Binding SelectedTheme}" SelectedValuePath="Value" />
+            </ui:CardControl>
+
+            <ui:CardControl Margin="0,8,0,0" Icon="{ui:SymbolIcon ArrowSync24}">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock FontWeight="SemiBold" Text="Refresh status" />
+                        <TextBlock Style="{StaticResource Hint}" Text="How often the dashboard asks your distributors for the latest replication status." />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ComboBox MinWidth="200" DisplayMemberPath="Title" ItemsSource="{Binding RefreshIntervals}" SelectedValue="{Binding RefreshSeconds}" SelectedValuePath="Value" />
+            </ui:CardControl>
+
+            <ui:CardControl Margin="0,8,0,0" Icon="{ui:SymbolIcon Folder24}">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock FontWeight="SemiBold" Text="Data folder" />
+                        <TextBlock Style="{StaticResource Hint}" Text="{Binding DataFolder}" />
+                        <TextBlock Style="{StaticResource Hint}" Text="Server list, settings and history are kept here. Passwords are encrypted for your Windows account only." />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:Button Command="{Binding OpenDataFolderCommand}" Content="Open folder" />
+            </ui:CardControl>
+
+            <TextBlock Margin="0,32,0,0" Style="{StaticResource SectionTitle}" Text="Replication in plain words" />
+            <Border Style="{StaticResource Panel}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource Term}" Margin="0,0,0,2" Text="Publisher" />
+                    <TextBlock Style="{StaticResource Definition}" Text="The server and database that owns the data and shares it." />
+                    <TextBlock Style="{StaticResource Term}" Text="Subscriber" />
+                    <TextBlock Style="{StaticResource Definition}" Text="A server and database that receives a copy and is kept up to date." />
+                    <TextBlock Style="{StaticResource Term}" Text="Distributor" />
+                    <TextBlock Style="{StaticResource Definition}" Text="The server that stores changes on their way from publisher to subscribers and runs most of the agents. Often the publisher is its own distributor." />
+                    <TextBlock Style="{StaticResource Term}" Text="Publication and articles" />
+                    <TextBlock Style="{StaticResource Definition}" Text="A publication is a named set of tables (articles) from one database. Subscribers subscribe to a publication." />
+                    <TextBlock Style="{StaticResource Term}" Text="Snapshot" />
+                    <TextBlock Style="{StaticResource Definition}" Text="A full copy of the published tables, used to load a new subscriber before ongoing changes are applied." />
+                    <TextBlock Style="{StaticResource Term}" Text="Transactional replication" />
+                    <TextBlock Style="{StaticResource Definition}" Text="Copies every change soon after it happens, usually within seconds. Tables need a primary key. Best for reporting copies and read scale-out." />
+                    <TextBlock Style="{StaticResource Term}" Text="Snapshot replication" />
+                    <TextBlock Style="{StaticResource Definition}" Text="Replaces the subscriber's copy with a fresh full copy on a schedule. Simple, works without primary keys, best for small or rarely changing data." />
+                    <TextBlock Style="{StaticResource Term}" Text="Push and pull" />
+                    <TextBlock Style="{StaticResource Definition}" Text="With push, the distributor sends changes (managed in one place). With pull, each subscriber fetches them (less load on the distributor). Push is the usual choice." />
+                    <TextBlock Style="{StaticResource Term}" Text="Agents" />
+                    <TextBlock Style="{StaticResource Definition}" Text="SQL Server Agent jobs that do the work: the Snapshot Agent creates snapshots, the Log Reader Agent reads changes from the publisher's log, and the Distribution Agent delivers them." />
+                    <TextBlock Style="{StaticResource Term}" Text="Delay (latency)" />
+                    <TextBlock Style="{StaticResource Definition}" Text="How long a change takes to reach the subscriber. A few seconds is normal for transactional replication." />
+                    <TextBlock Style="{StaticResource Term}" Text="Reinitialize" />
+                    <TextBlock Style="{StaticResource Definition}" Text="Reloads a subscriber from a new snapshot. Use it to recover when a subscriber falls too far behind or its data no longer matches." />
+                </StackPanel>
+            </Border>
+
+            <TextBlock Margin="0,32,0,0" Style="{StaticResource SectionTitle}" Text="About" />
+            <Border Style="{StaticResource Panel}">
+                <StackPanel>
+                    <TextBlock FontWeight="SemiBold" Text="SQL Server Replicator" />
+                    <TextBlock Style="{StaticResource Hint}" Text="{Binding Version, StringFormat='Version {0}'}" />
+                    <TextBlock Style="{StaticResource Hint}"
+                               Text="Supports SQL Server 2016 to 2025 and Azure SQL Managed Instance as publishers, and Azure SQL Database and Express as subscribers. Merge and peer-to-peer replication are coming in a later version." />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

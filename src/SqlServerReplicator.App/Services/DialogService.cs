@@ -38,7 +38,8 @@ public sealed class DialogService
     public bool ShowWizard(WizardViewModel wizard)
     {
         var window = new WizardWindow(wizard) { Owner = Owner };
-        return window.ShowDialog() == true;
+        window.ShowDialog();
+        return window.Succeeded;
     }
 
     public bool ShowServerEditor(ServerEditorViewModel editor)

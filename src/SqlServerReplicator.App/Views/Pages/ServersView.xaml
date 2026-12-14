@@ -1,0 +1,234 @@
+<UserControl
+    x:Class="SqlServerReplicator.App.Views.Pages.ServersView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:models="clr-namespace:SqlServerReplicator.Core.Models;assembly=SqlServerReplicator.Core"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    xmlns:vm="clr-namespace:SqlServerReplicator.App.ViewModels"
+    d:DataContext="{d:DesignInstance Type=vm:ServersViewModel}"
+    mc:Ignorable="d">
+    <Grid Margin="32,24,32,24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!--  Header  -->
+        <Grid Margin="0,0,0,20">
+            <StackPanel>
+                <TextBlock Style="{StaticResource PageTitle}" Text="Servers" />
+                <TextBlock Style="{StaticResource PageSubtitle}" Text="The SQL Server instances this app manages. Add every server that sends or receives data." />
+            </StackPanel>
+            <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top" Orientation="Horizontal">
+                <ui:Button Margin="0,0,8,0" Command="{Binding CheckAllCommand}" Content="Check all" Icon="{ui:SymbolIcon ArrowSync24}"
+                           ToolTip="Connect to every server and refresh its details" />
+                <ui:Button Appearance="Primary" Command="{Binding AddCommand}" Content="Add server" Icon="{ui:SymbolIcon Add24}" />
+            </StackPanel>
+        </Grid>
+
+        <!--  Empty state  -->
+        <Border Grid.Row="1" Padding="40" VerticalAlignment="Top" Style="{StaticResource Panel}"
+                Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}">
+            <StackPanel HorizontalAlignment="Center">
+                <ui:SymbolIcon HorizontalAlignment="Center" FontSize="48" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Symbol="Server24" />
+                <TextBlock Margin="0,12,0,0" HorizontalAlignment="Center" FontSize="18" FontWeight="SemiBold" Text="No servers yet" />
+                <TextBlock MaxWidth="460" HorizontalAlignment="Center" Style="{StaticResource Hint}" TextAlignment="Center"
+                           Text="Add the servers you want to copy data from (publishers) and to (subscribers). You can use Windows sign-in, a SQL login or Microsoft Entra ID." />
+                <ui:Button Margin="0,16,0,0" HorizontalAlignment="Center" Appearance="Primary" Command="{Binding AddCommand}"
+                           Content="Add server" Icon="{ui:SymbolIcon Add24}" />
+            </StackPanel>
+        </Border>
+
+        <Grid Grid.Row="1" Visibility="{Binding IsEmpty, Converter={StaticResource InverseBoolToVisibility}}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="340" />
+                <ColumnDefinition Width="16" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!--  Server list  -->
+            <Border Padding="8" Style="{StaticResource Panel}">
+                <DockPanel>
+                    <ui:TextBox Margin="4,4,4,8" DockPanel.Dock="Top" Icon="{ui:SymbolIcon Search24}" PlaceholderText="Search servers"
+                                Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" />
+                    <ListBox Background="Transparent" BorderThickness="0" ItemsSource="{Binding View}" SelectedItem="{Binding Selected}"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListBox.GroupStyle>
+                            <GroupStyle>
+                                <GroupStyle.HeaderTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Margin="8,10,0,4" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                   Text="{Binding Name}" />
+                                    </DataTemplate>
+                                </GroupStyle.HeaderTemplate>
+                            </GroupStyle>
+                        </ListBox.GroupStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:ServerItemViewModel}">
+                                <Grid Margin="2,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid Width="32" Height="32" Margin="0,0,10,0" VerticalAlignment="Top">
+                                        <ui:SymbolIcon FontSize="24" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Symbol="Server24" />
+                                        <Ellipse x:Name="Dot" Width="10" Height="10" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                                 Fill="{DynamicResource SystemFillColorNeutralBrush}" />
+                                    </Grid>
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock FontWeight="SemiBold" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Detail}" TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                </Grid>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding State}" Value="{x:Static vm:ConnectionState.Online}">
+                                        <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource SystemFillColorSuccessBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding State}" Value="{x:Static vm:ConnectionState.Offline}">
+                                        <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding State}" Value="{x:Static vm:ConnectionState.Checking}">
+                                        <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </DockPanel>
+            </Border>
+
+            <!--  Details  -->
+            <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto"
+                          Visibility="{Binding Selected, Converter={StaticResource EmptyToCollapsed}}">
+                <StackPanel DataContext="{Binding Selected}">
+                    <Border Style="{StaticResource Panel}">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock FontSize="22" FontWeight="SemiBold" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Address}" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Top" Orientation="Horizontal">
+                                    <ui:ProgressRing Width="16" Height="16" Margin="0,0,8,0" IsIndeterminate="True"
+                                                     Visibility="{Binding IsChecking, Converter={StaticResource BoolToVisibility}}" />
+                                    <TextBlock VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding StatusText}" />
+                                </StackPanel>
+                            </Grid>
+
+                            <WrapPanel Margin="0,16,0,0">
+                                <ui:Button Margin="0,0,8,8" Appearance="Primary"
+                                           Command="{Binding DataContext.ReplicateFromCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                           CommandParameter="{Binding}" Content="Replicate databases from here" Icon="{ui:SymbolIcon DatabaseArrowRight24}" />
+                                <ui:Button Margin="0,0,8,8"
+                                           Command="{Binding DataContext.NewPublicationCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                           CommandParameter="{Binding}" Content="New publication" />
+                                <ui:Button Margin="0,0,8,8"
+                                           Command="{Binding DataContext.SetUpDistributionCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                           CommandParameter="{Binding}" Content="Set up distribution" Icon="{ui:SymbolIcon BranchFork24}"
+                                           Visibility="{Binding CanSetUpDistribution, Converter={StaticResource BoolToVisibility}}" />
+                                <ui:Button Margin="0,0,8,8"
+                                           Command="{Binding DataContext.CheckCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                           CommandParameter="{Binding}" Content="Check now" Icon="{ui:SymbolIcon ArrowSync24}" />
+                                <ui:Button Margin="0,0,8,8"
+                                           Command="{Binding DataContext.EditCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                           CommandParameter="{Binding}" Content="Edit" Icon="{ui:SymbolIcon Edit24}" />
+                                <ui:Button Margin="0,0,8,8" Appearance="Transparent"
+                                           Command="{Binding DataContext.RemoveCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                           CommandParameter="{Binding}" Content="Remove" Icon="{ui:SymbolIcon Delete24}" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!--  Connection error  -->
+                    <ui:InfoBar Margin="0,12,0,0" Title="Can't connect to this server" IsClosable="False" IsOpen="True" Message="{Binding Error}"
+                                Severity="Error" Visibility="{Binding Error, Converter={StaticResource EmptyToCollapsed}}" />
+
+                    <!--  Facts  -->
+                    <Border Margin="0,12,0,0" Style="{StaticResource Panel}" Visibility="{Binding Info, Converter={StaticResource EmptyToCollapsed}}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="About this server" />
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="200" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <TextBlock Margin="0,4" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Version" />
+                                <TextBlock Grid.Column="1" Margin="0,4" Text="{Binding Detail}" TextWrapping="Wrap" />
+                                <TextBlock Grid.Row="1" Margin="0,4" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Server name" />
+                                <TextBlock Grid.Row="1" Grid.Column="1" Margin="0,4" Text="{Binding Info.ServerName}" />
+                                <TextBlock Grid.Row="2" Margin="0,4" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="SQL Server Agent" />
+                                <TextBlock Grid.Row="2" Grid.Column="1" Margin="0,4" Text="{Binding Info.AgentState}" />
+                                <TextBlock Grid.Row="3" Margin="0,4" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Replication roles" />
+                                <TextBlock Grid.Row="3" Grid.Column="1" Margin="0,4" Text="{Binding RolesText}" TextWrapping="Wrap" />
+                                <TextBlock Grid.Row="4" Margin="0,4" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="What it can do" />
+                                <TextBlock Grid.Row="4" Grid.Column="1" Margin="0,4" Text="{Binding CapabilityText}" TextWrapping="Wrap" />
+                                <TextBlock Grid.Row="5" Margin="0,4" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Distributor" />
+                                <TextBlock Grid.Row="5" Grid.Column="1" Margin="0,4" Text="{Binding Info.Distributor.DistributorServer, TargetNullValue='Not configured'}" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!--  Databases  -->
+                    <Border Margin="0,12,0,0" Style="{StaticResource Panel}" Visibility="{Binding UserDatabases, Converter={StaticResource EmptyToCollapsed}}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="Databases" />
+                            <ItemsControl ItemsSource="{Binding UserDatabases}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type models:DatabaseInfo}">
+                                        <Border Padding="0,7" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <ui:SymbolIcon Margin="0,0,10,0" FontSize="18" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Symbol="Database24" />
+                                                <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                                <StackPanel Grid.Column="2" Orientation="Horizontal">
+                                                    <Border x:Name="PubTag" Margin="6,0,0,0" Padding="8,1" Background="{DynamicResource SystemFillColorSuccessBackgroundBrush}"
+                                                            CornerRadius="8" Visibility="Collapsed">
+                                                        <TextBlock FontSize="11" Text="Published" />
+                                                    </Border>
+                                                    <Border x:Name="SubTag" Margin="6,0,0,0" Padding="8,1" Background="{DynamicResource SystemFillColorAttentionBackgroundBrush}"
+                                                            CornerRadius="8" Visibility="Collapsed">
+                                                        <TextBlock FontSize="11" Text="Subscriber" />
+                                                    </Border>
+                                                    <TextBlock Margin="12,0,0,0" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                                               Text="{Binding RecoveryModel}" />
+                                                    <TextBlock Margin="12,0,0,0" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                                               Text="{Binding State}" />
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding HasAnyPublication}" Value="True">
+                                                <Setter TargetName="PubTag" Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsSubscribed}" Value="True">
+                                                <Setter TargetName="SubTag" Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+    </Grid>
+</UserControl>

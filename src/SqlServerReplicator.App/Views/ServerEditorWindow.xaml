@@ -1,0 +1,120 @@
+<ui:FluentWindow
+    x:Class="SqlServerReplicator.App.Views.ServerEditorWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    xmlns:vm="clr-namespace:SqlServerReplicator.App.ViewModels"
+    Title="{Binding WindowTitle}"
+    Width="620"
+    Height="780"
+    MinWidth="520"
+    MinHeight="560"
+    d:DataContext="{d:DesignInstance Type=vm:ServerEditorViewModel}"
+    ExtendsContentIntoTitleBar="True"
+    ResizeMode="CanResize"
+    ShowInTaskbar="False"
+    WindowBackdropType="Mica"
+    WindowCornerPreference="Round"
+    WindowStartupLocation="CenterOwner"
+    mc:Ignorable="d">
+    <ui:FluentWindow.InputBindings>
+        <KeyBinding Key="Escape" Command="{Binding CancelCommand}" />
+    </ui:FluentWindow.InputBindings>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar Title="{Binding WindowTitle}" ShowMaximize="False" ShowMinimize="False" />
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="28,4,28,20">
+                <TextBlock FontSize="22" FontWeight="SemiBold" Text="{Binding WindowTitle}" />
+                <TextBlock Style="{StaticResource PageSubtitle}" Text="Enter how to reach the server. Use “Test connection” to check it before saving." />
+
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,4" Text="Server address" />
+                <ui:TextBox x:Name="AddressBox" Icon="{ui:SymbolIcon Server24}" PlaceholderText="e.g. SQL01, SQL01\INSTANCE, 10.0.0.5,1433 or myserver.database.windows.net"
+                            Text="{Binding Address, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Hint}" Text="For replication, prefer the server's real name over an IP address or 'localhost'." />
+
+                <TextBlock Style="{StaticResource FieldLabel}" Text="Display name (optional)" />
+                <ui:TextBox PlaceholderText="A friendly name shown in this app" Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" />
+
+                <TextBlock Style="{StaticResource FieldLabel}" Text="Authentication" />
+                <ComboBox x:Name="AuthBox" DisplayMemberPath="Title" ItemsSource="{Binding AuthenticationOptions}" SelectedValue="{Binding Authentication}"
+                          SelectedValuePath="Value" />
+                <TextBlock Style="{StaticResource Hint}" Text="{Binding SelectedItem.Description, ElementName=AuthBox}" />
+
+                <Grid Margin="0,4,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Visibility="{Binding ShowUserName, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock Style="{StaticResource FieldLabel}" Text="User name" />
+                        <ui:TextBox Text="{Binding UserName, UpdateSourceTrigger=PropertyChanged}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Visibility="{Binding ShowPassword, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock Style="{StaticResource FieldLabel}" Text="Password" />
+                        <ui:PasswordBox Password="{Binding Password, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    </StackPanel>
+                </Grid>
+
+                <TextBlock Style="{StaticResource FieldLabel}" Text="Group (optional)" />
+                <ComboBox IsEditable="True" ItemsSource="{Binding Groups}" Text="{Binding Group, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Hint}" Text="Groups organize the server list, e.g. Production, Reporting, Branch offices." />
+
+                <Expander Margin="0,16,0,0" Header="Connection security">
+                    <StackPanel Margin="0,0,0,8">
+                        <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Encryption" />
+                        <ComboBox x:Name="EncryptBox" DisplayMemberPath="Title" ItemsSource="{Binding EncryptionOptions}" SelectedValue="{Binding Encryption}"
+                                  SelectedValuePath="Value" />
+                        <TextBlock Style="{StaticResource Hint}" Text="{Binding SelectedItem.Description, ElementName=EncryptBox}" />
+                        <CheckBox Margin="0,12,0,0" Content="Trust the server certificate without checking it" IsChecked="{Binding TrustServerCertificate}" />
+                        <TextBlock Margin="28,0,0,0" Style="{StaticResource Hint}"
+                                   Text="Only for test servers or servers with a self-signed certificate. It makes the connection vulnerable to interception." />
+                    </StackPanel>
+                </Expander>
+
+                <TextBlock Style="{StaticResource FieldLabel}" Text="Notes (optional)" />
+                <ui:TextBox MinHeight="60" AcceptsReturn="True" Text="{Binding Notes, UpdateSourceTrigger=PropertyChanged}" TextWrapping="Wrap" />
+
+                <!--  Test result  -->
+                <Border x:Name="TestResult" Margin="0,20,0,0" Padding="14" Background="{DynamicResource SystemFillColorNeutralBackgroundBrush}" CornerRadius="6"
+                        Visibility="{Binding TestTitle, Converter={StaticResource EmptyToCollapsed}}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid Width="24" Margin="0,0,12,0" VerticalAlignment="Top">
+                            <ui:ProgressRing Width="20" Height="20" IsIndeterminate="True" Visibility="{Binding IsTesting, Converter={StaticResource BoolToVisibility}}" />
+                            <ui:SymbolIcon x:Name="TestIcon" FontSize="22" Filled="True" Symbol="Info24" Foreground="{DynamicResource SystemAccentColorPrimaryBrush}"
+                                           Visibility="{Binding IsTesting, Converter={StaticResource InverseBoolToVisibility}}" />
+                        </Grid>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock FontWeight="SemiBold" Text="{Binding TestTitle}" TextWrapping="Wrap" />
+                            <TextBlock Margin="0,4,0,0" Text="{Binding TestMessage}" TextWrapping="Wrap" Visibility="{Binding TestMessage, Converter={StaticResource EmptyToCollapsed}}" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <Border Grid.Row="2" Padding="28,14" Background="{DynamicResource LayerFillColorDefaultBrush}" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0">
+            <Grid>
+                <ui:Button Command="{Binding TestConnectionCommand}" Content="Test connection" Icon="{ui:SymbolIcon PlugConnected24}" />
+                <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
+                    <ui:Button MinWidth="96" Margin="0,0,8,0" Command="{Binding CancelCommand}" Content="Cancel" />
+                    <ui:Button MinWidth="96" Appearance="Primary" Command="{Binding SaveCommand}" Content="Save" IsDefault="True" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</ui:FluentWindow>
