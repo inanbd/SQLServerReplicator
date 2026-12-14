@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/SqlServerReplicator.Agent/SqlServerReplicator.Agent.csproj" />
     <Project Path="src/SqlServerReplicator.App/SqlServerReplicator.App.csproj" />
     <Project Path="src/SqlServerReplicator.Core/SqlServerReplicator.Core.csproj" />
     <Project Path="src/SqlServerReplicator.SqlServer/SqlServerReplicator.SqlServer.csproj" />

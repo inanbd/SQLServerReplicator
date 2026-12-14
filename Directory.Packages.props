@@ -4,6 +4,9 @@
     <PackageVersion Include="WPF-UI" Version="4.3.0" />
     <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.16" />
+    <!-- Sync Agent (Windows service) -->
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
     <!-- Alert emails sent by the app -->
     <PackageVersion Include="MailKit" Version="5.1.0" />
     <!-- Data access -->

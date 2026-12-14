@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>SqlServerReplicator.Agent</RootNamespace>
+    <AssemblyName>SqlServerReplicator.Agent</AssemblyName>
+    <Product>SQL Server Replicator Agent</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SqlServerReplicator.Storage\SqlServerReplicator.Storage.csproj" />
+    <ProjectReference Include="..\SqlServerReplicator.Sync\SqlServerReplicator.Sync.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SqlServerReplicator.Tests" />
+  </ItemGroup>
+</Project>
