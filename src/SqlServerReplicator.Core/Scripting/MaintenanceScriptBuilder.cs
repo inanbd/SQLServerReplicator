@@ -5,19 +5,120 @@ namespace SqlServerReplicator.Core.Scripting;
 /// <summary>Day-to-day actions: start agents, reinitialize, remove subscriptions and publications.</summary>
 public static class MaintenanceScriptBuilder
 {
+    /// <summary>
+    /// Starts a SQL Server Agent job. A job that is already running is left alone, so pressing
+    /// "Start" twice is harmless.
+    /// </summary>
     public static ReplicationScript StartAgentJob(ScriptTarget server, string jobName, string friendlyAgentName) =>
         new($"Start {friendlyAgentName}",
         [
-            StepFactory.Exec(server, "msdb", $"Start job '{jobName}'",
-                new ProcCall("msdb.dbo.sp_start_job").Arg("job_name", jobName)),
+            StepFactory.Sql(server, "msdb", $"Start job '{jobName}'",
+                FindJob(jobName) +
+                $"ELSE IF {JobIsRunning}\n" +
+                "    PRINT N'The job is already running.';\n" +
+                "ELSE\n" +
+                "    EXEC msdb.dbo.sp_start_job @job_id = @job_id;"),
         ]);
 
+    /// <summary>
+    /// Stops a SQL Server Agent job and waits (up to a minute) until it has really stopped, because
+    /// <c>sp_stop_job</c> only sends the request. A job that is not running is left alone.
+    /// </summary>
     public static ReplicationScript StopAgentJob(ScriptTarget server, string jobName, string friendlyAgentName) =>
         new($"Stop {friendlyAgentName}",
         [
-            StepFactory.Exec(server, "msdb", $"Stop job '{jobName}'",
-                new ProcCall("msdb.dbo.sp_stop_job").Arg("job_name", jobName)),
+            StepFactory.Sql(server, "msdb", $"Stop job '{jobName}'",
+                FindJob(jobName) +
+                $"ELSE IF NOT {JobIsRunning}\n" +
+                "    PRINT N'The job is not running.';\n" +
+                "ELSE\n" +
+                "BEGIN\n" +
+                Indent(StopJobAndWait, "    ") +
+                "END;"),
         ]);
+
+    /// <summary>
+    /// True while the job in <c>@job_id</c> is running or has a start request pending. Uses the
+    /// current Agent session only, so rows left behind by an Agent restart are not mistaken for
+    /// running jobs.
+    /// </summary>
+    private const string JobIsRunning =
+        "EXISTS (SELECT 1 FROM msdb.dbo.sysjobactivity AS ja\n" +
+        "        WHERE ja.job_id = @job_id\n" +
+        "          AND ja.session_id = (SELECT MAX(s.session_id) FROM msdb.dbo.syssessions AS s)\n" +
+        "          AND ja.run_requested_date IS NOT NULL\n" +
+        "          AND ja.stop_execution_date IS NULL)";
+
+    /// <summary>True once the job in <c>@job_id</c> has actually started (a pending job cannot be stopped yet).</summary>
+    private const string JobHasStarted =
+        "EXISTS (SELECT 1 FROM msdb.dbo.sysjobactivity AS ja\n" +
+        "        WHERE ja.job_id = @job_id\n" +
+        "          AND ja.session_id = (SELECT MAX(s.session_id) FROM msdb.dbo.syssessions AS s)\n" +
+        "          AND ja.start_execution_date IS NOT NULL\n" +
+        "          AND ja.stop_execution_date IS NULL)";
+
+    /// <summary>
+    /// Stops the job in <c>@job_id</c> and waits up to a minute for it to end. Agent refuses to stop
+    /// a job whose start is still pending, so the stop is sent once the job has really started.
+    /// </summary>
+    private static readonly string StopJobAndWait =
+        "DECLARE @waited int = 0, @stop_sent bit = 0;\n" +
+        $"WHILE {JobIsRunning} AND @waited < 60\n" +
+        "BEGIN\n" +
+        $"    IF @stop_sent = 0 AND {JobHasStarted}\n" +
+        "    BEGIN\n" +
+        "        EXEC msdb.dbo.sp_stop_job @job_id = @job_id;\n" +
+        "        SET @stop_sent = 1;\n" +
+        "    END;\n" +
+        "    WAITFOR DELAY '00:00:01';\n" +
+        "    SET @waited += 1;\n" +
+        "END;\n" +
+        $"IF {JobIsRunning}\n" +
+        "    PRINT N'The job was asked to stop and is still finishing its current work.';\n";
+
+    /// <summary>Polls once a second while the job in <c>@job_id</c> runs, for at most the given time.</summary>
+    private static string WaitWhileJobRuns(int seconds, string stillRunningMessage) =>
+        "DECLARE @waited int = 0;\n" +
+        $"WHILE {JobIsRunning} AND @waited < {seconds}\n" +
+        "BEGIN\n" +
+        "    WAITFOR DELAY '00:00:01';\n" +
+        "    SET @waited += 1;\n" +
+        "END;\n" +
+        $"IF {JobIsRunning}\n" +
+        $"    PRINT {TSql.Literal(stillRunningMessage)};\n";
+
+    /// <summary>
+    /// Runs in the publication database. SQL Server refuses to remove subscriptions or articles
+    /// while the publication's Snapshot Agent is running, so either wait for it to finish (other
+    /// subscribers may need that snapshot) or stop it (when the publication is going away).
+    /// Does nothing when the agent is idle or lives on another server.
+    /// </summary>
+    private static ScriptStep SnapshotAgentGuard(ScriptTarget publisher, string database, string publication, bool stop)
+    {
+        var sql =
+            "DECLARE @job_id uniqueidentifier = (SELECT TOP (1) j.job_id FROM dbo.syspublications AS p\n" +
+            "    JOIN msdb.dbo.sysjobs AS j ON j.job_id = CAST(p.snapshot_jobid AS uniqueidentifier)\n" +
+            $"    WHERE p.name = {TSql.Literal(publication)});\n" +
+            $"IF @job_id IS NOT NULL AND {JobIsRunning}\n" +
+            "BEGIN\n" +
+            (stop
+                ? Indent(StopJobAndWait, "    ")
+                : "    PRINT N'Waiting for the snapshot that is being generated to finish.';\n" +
+                  Indent(WaitWhileJobRuns(120, "The snapshot is still being generated. Try again when it has finished."), "    ")) +
+            "END;";
+        return StepFactory.Sql(publisher, database,
+            stop ? "Stop the Snapshot Agent if it is running" : "Wait for a snapshot that is being generated to finish",
+            sql, continueOnError: true);
+    }
+
+    /// <summary>Declares <c>@job_id</c> and raises a clear error when the job does not exist. Continue with ELSE.</summary>
+    private static string FindJob(string jobName) =>
+        $"DECLARE @job_id uniqueidentifier = (SELECT job_id FROM msdb.dbo.sysjobs WHERE name = {TSql.Literal(jobName)});\n" +
+        "IF @job_id IS NULL\n" +
+        $"    RAISERROR(N'The SQL Server Agent job ''%s'' was not found. It may have been removed or renamed.', 16, 1, {TSql.Literal(jobName)});\n";
+
+    private static string Indent(string text, string prefix) =>
+        string.Concat(text.Split('\n').Select(line => line.Length == 0 ? "" : prefix + line + "\n"));
 
     public static ReplicationScript GenerateSnapshot(ScriptTarget publisher, string database, string publication) =>
         new($"Generate a new snapshot for '{publication}'",
@@ -53,6 +154,7 @@ public static class MaintenanceScriptBuilder
         ScriptTarget? subscriberServer)
     {
         var script = new ReplicationScript($"Remove subscription {subscriber}.{subscriberDatabase} from '{publication}'");
+        script.Add(SnapshotAgentGuard(publisher, publisherDatabase, publication, stop: false));
 
         if (kind == SubscriptionKind.Pull && subscriberServer is not null)
         {
@@ -83,23 +185,48 @@ public static class MaintenanceScriptBuilder
     }
 
     /// <summary>
-    /// Removes a publication and all its subscriptions. When it was the last publication in the
-    /// database, publishing is switched off for the database too.
+    /// Removes a publication and all its subscriptions. A running Snapshot Agent is stopped first.
+    /// When it was the last transactional
+    /// publication in the database, the Log Reader Agent is stopped first (it holds the
+    /// database log open and SQL Server refuses to remove it while it runs), and publishing is
+    /// switched off for the database when no publications are left.
     /// </summary>
     public static ReplicationScript DropPublication(ScriptTarget publisher, string database, string publication)
     {
         var literal = TSql.Literal(publication);
         return new ReplicationScript($"Remove publication '{publication}'",
         [
+            SnapshotAgentGuard(publisher, database, publication, stop: true),
             StepFactory.Sql(publisher, database, "Remove all subscriptions to the publication",
                 $"IF EXISTS (SELECT 1 FROM dbo.syssubscriptions s JOIN dbo.sysarticles a ON a.artid = s.artid JOIN dbo.syspublications p ON p.pubid = a.pubid WHERE p.name = {literal})\n" +
                 $"    EXEC sys.sp_dropsubscription @publication = {literal}, @article = N'all', @subscriber = N'all';"),
+            StepFactory.Sql(publisher, database, "Stop the Log Reader Agent if this is the last transactional publication",
+                StopLogReaderBeforeLastDrop(literal), continueOnError: true),
             StepFactory.Exec(publisher, database, $"Remove publication '{publication}'",
                 new ProcCall("sys.sp_droppublication").Arg("publication", publication)),
             StepFactory.Sql(publisher, database, $"Turn off publishing for '{database}' if no publications are left",
                 $"IF NOT EXISTS (SELECT 1 FROM dbo.syspublications)\n    EXEC sys.sp_replicationdboption @dbname = {TSql.Literal(database)}, @optname = N'publish', @value = N'false';"),
         ]);
     }
+
+    /// <summary>
+    /// Runs in the publication database. Finds the database's Log Reader Agent job and stops it,
+    /// but only when the publication being removed is the last transactional one and the job lives
+    /// on this server (a local distributor). Otherwise it does nothing.
+    /// </summary>
+    private static string StopLogReaderBeforeLastDrop(string publicationLiteral) =>
+        $"IF EXISTS (SELECT 1 FROM dbo.syspublications WHERE name = {publicationLiteral} AND repl_freq = 0)\n" +
+        $"   AND NOT EXISTS (SELECT 1 FROM dbo.syspublications WHERE name <> {publicationLiteral} AND repl_freq = 0)\n" +
+        "BEGIN\n" +
+        "    DECLARE @agents TABLE (id int, name nvarchar(100), publisher_security_mode smallint, publisher_login sysname NULL,\n" +
+        "        publisher_password nvarchar(524) NULL, job_id uniqueidentifier NULL, job_login nvarchar(512) NULL, job_password sysname NULL);\n" +
+        "    INSERT INTO @agents EXEC sys.sp_helplogreader_agent;\n" +
+        "    DECLARE @job_id uniqueidentifier = (SELECT TOP (1) a.job_id FROM @agents AS a JOIN msdb.dbo.sysjobs AS j ON j.job_id = a.job_id);\n" +
+        $"    IF @job_id IS NOT NULL AND {JobIsRunning}\n" +
+        "    BEGIN\n" +
+        Indent(StopJobAndWait, "        ") +
+        "    END;\n" +
+        "END;";
 
     /// <summary>Changes a database's owner to fix the common "invalid owner" problem that blocks publishing.</summary>
     public static ScriptStep FixDatabaseOwner(ScriptTarget server, string database, string newOwner = "sa") =>

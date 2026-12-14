@@ -45,7 +45,13 @@ public sealed class ScriptRunner(ISqlConnectionFactory connections)
         for (var i = 0; i < script.Steps.Count; i++)
         {
             var step = script.Steps[i];
-            if (cancellationToken.IsCancellationRequested || error is not null)
+            if (cancellationToken.IsCancellationRequested && error is null && !cancelled)
+            {
+                cancelled = true;
+                log.AppendLine($"{DateTime.Now:HH:mm:ss}  Stopped at your request before step {i + 1}.");
+            }
+
+            if (cancelled || error is not null)
             {
                 results[i] = results[i] with { State = StepState.Skipped };
                 progress?.Report(results[i]);
@@ -64,7 +70,9 @@ public sealed class ScriptRunner(ISqlConnectionFactory connections)
                     throw new InvalidOperationException($"Server '{step.Target.DisplayName}' isn't registered in the app anymore.");
                 }
 
-                var messages = await ExecuteStepAsync(server, step, cancellationToken);
+                // A started step always runs to the end: stopping a replication procedure halfway can leave
+                // objects half-created. Cancellation takes effect between steps.
+                var messages = await ExecuteStepAsync(server, step, CancellationToken.None);
                 stopwatch.Stop();
                 foreach (var message in messages)
                 {
@@ -77,12 +85,6 @@ public sealed class ScriptRunner(ISqlConnectionFactory connections)
                     Duration = stopwatch.Elapsed,
                     Message = messages.Count > 0 ? string.Join(Environment.NewLine, messages) : null,
                 };
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                cancelled = true;
-                results[i] = results[i] with { State = StepState.Failed, Duration = stopwatch.Elapsed, Message = "Cancelled." };
-                log.AppendLine("           Cancelled.");
             }
             catch (Exception ex)
             {

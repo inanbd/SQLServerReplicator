@@ -3,4 +3,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>SqlServerReplicator.Core</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SqlServerReplicator.Tests" />
+  </ItemGroup>
 </Project>

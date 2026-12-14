@@ -56,7 +56,7 @@ public static class SqlErrorTranslator
             229 or 230 or 262 or 297 or 300 or 15247 or 15151 =>
                 "Your login doesn't have permission for this. Ask an administrator for the required role (usually sysadmin for distribution, db_owner for publishing).",
             14262 => "The SQL Server Agent job wasn't found. The agent may have been removed, or it runs on a different server.",
-            22022 => "SQL Server Agent isn't running on this server. Start the \"SQL Server Agent\" service and try again.",
+            22022 => AgentHint(sql.Message),
             20036 or 20028 or 14071 or 14114 =>
                 "This server isn't set up for replication yet (no distributor). Run \"Set up distribution\" first.",
             14013 or 14012 => "This database isn't enabled for publishing.",
@@ -65,5 +65,27 @@ public static class SqlErrorTranslator
             21010 => "Replication can't connect because the server name doesn't match @@SERVERNAME. Register the server with its real name (not an IP address or alias).",
             _ => null,
         };
+    }
+
+    /// <summary>Error 22022 covers every refusal from SQL Server Agent; the message says which one.</summary>
+    internal static string? AgentHint(string message)
+    {
+        if (message.Contains("SQLServerAgent is not currently running", StringComparison.OrdinalIgnoreCase))
+        {
+            return "SQL Server Agent isn't running on this server. Start the \"SQL Server Agent\" service and try again.";
+        }
+
+        if (message.Contains("already running", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("pending request", StringComparison.OrdinalIgnoreCase))
+        {
+            return "This agent is already running or about to start. Refresh to see its latest status.";
+        }
+
+        if (message.Contains("not currently running", StringComparison.OrdinalIgnoreCase))
+        {
+            return "This agent isn't running, so there's nothing to stop. Refresh to see its latest status.";
+        }
+
+        return null;
     }
 }

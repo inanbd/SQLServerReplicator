@@ -9,4 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="..\SqlServerReplicator.Core\SqlServerReplicator.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SqlServerReplicator.Tests" />
+  </ItemGroup>
 </Project>
