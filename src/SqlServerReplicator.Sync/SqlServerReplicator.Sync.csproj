@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>SqlServerReplicator.Sync</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.SqlClient" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SqlServerReplicator.Core\SqlServerReplicator.Core.csproj" />
+    <ProjectReference Include="..\SqlServerReplicator.SqlServer\SqlServerReplicator.SqlServer.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SqlServerReplicator.Tests" />
+  </ItemGroup>
+</Project>
