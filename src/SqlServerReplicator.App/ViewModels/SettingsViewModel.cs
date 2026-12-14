@@ -16,20 +16,34 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
     private readonly ThemeService _theme;
     private readonly OverviewState _overview;
     private readonly WizardLauncher _launcher;
+    private readonly DialogService _dialogs;
     private bool _loading;
 
-    public SettingsViewModel(AppSettings settings, ThemeService theme, OverviewState overview, AppDatabase database, AlertService alerts, WizardLauncher launcher)
+    public SettingsViewModel(
+        AppSettings settings,
+        ThemeService theme,
+        OverviewState overview,
+        AppDatabase database,
+        AlertService alerts,
+        WizardLauncher launcher,
+        SyncAgentService agent,
+        DialogService dialogs)
     {
         _settings = settings;
         _theme = theme;
         _overview = overview;
         _launcher = launcher;
+        _dialogs = dialogs;
         Alerts = alerts;
+        Agent = agent;
         DataFolder = Path.GetDirectoryName(database.DatabasePath) ?? string.Empty;
     }
 
     /// <summary>For the status of the last alert email.</summary>
     public AlertService Alerts { get; }
+
+    /// <summary>The Sync Agent's state and the outcome of the last install, start or removal.</summary>
+    public SyncAgentService Agent { get; }
 
     public IReadOnlyList<Choice<EmailSecurity>> SecurityOptions { get; } =
     [
@@ -134,7 +148,13 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
 
     public string Version => Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.2.0";
 
-    public Task OnNavigatedToAsync()
+    public async Task OnNavigatedToAsync()
+    {
+        LoadSettings();
+        await Agent.RefreshAsync();
+    }
+
+    private void LoadSettings()
     {
         _loading = true;
         SelectedTheme = _settings.Theme;
@@ -154,7 +174,6 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
         EmailTo = alerts.Email.To;
         EmailMessage = null;
         _loading = false;
-        return Task.CompletedTask;
     }
 
     partial void OnDesktopNotificationsChanged(bool value) => SaveToggles();
@@ -261,6 +280,46 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
 
         _overview.SetAutoRefresh(value);
         await _settings.SetRefreshSecondsAsync(value);
+    }
+
+    [RelayCommand]
+    private Task CheckAgentAsync() => Agent.RefreshAsync();
+
+    [RelayCommand]
+    private Task InstallAgentAsync() => Agent.InstallAsync();
+
+    [RelayCommand]
+    private Task UpdateAgentAsync() => Agent.InstallAsync();
+
+    [RelayCommand]
+    private Task StartAgentAsync() => Agent.StartAsync();
+
+    [RelayCommand]
+    private async Task RemoveAgentAsync()
+    {
+        await Agent.RefreshAsync();
+        var groups = Agent.Status?.Groups.Count ?? 0;
+        var message = groups switch
+        {
+            0 => "The service and its files are removed from this computer. You can install it again at any time.",
+            1 => "Its sync group stops syncing. The databases are left as they are.",
+            _ => $"Its {groups} sync groups stop syncing. The databases are left as they are.",
+        };
+        if (!_dialogs.Confirm("Remove the Sync Agent?", message, "Remove", destructive: true))
+        {
+            return;
+        }
+
+        // With no groups there's nothing worth keeping. Otherwise the user chooses: keeping the groups and
+        // their saved sign-ins lets a reinstall carry on where it stopped.
+        var removeData = groups == 0 || _dialogs.Choose(
+            "Also delete the sync groups?",
+            "Delete the agent's sync groups and the sign-ins it saved for them? Keep them to pick up where you left off after installing the agent again.",
+            "Delete them",
+            "Keep them",
+            destructive: true);
+        await Agent.RemoveAsync(removeData);
+        await _overview.RefreshAsync();
     }
 
     [RelayCommand]

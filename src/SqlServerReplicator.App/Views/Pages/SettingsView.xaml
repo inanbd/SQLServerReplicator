@@ -53,6 +53,39 @@
                 <ui:Button Command="{Binding OpenDataFolderCommand}" Content="Open folder" />
             </ui:CardControl>
 
+            <TextBlock Margin="0,32,0,0" Style="{StaticResource SectionTitle}" Text="Sync Engine" />
+            <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                       Text="Sync groups copy changes with SQL Server Change Tracking, without a distributor or SQL Server Agent, so they also work with Express and Azure SQL Database. A Windows service on this computer, the Sync Agent, runs them." />
+
+            <ui:CardExpander Margin="0,8,0,0" Icon="{ui:SymbolIcon ArrowSyncCircle24}" IsExpanded="True">
+                <ui:CardExpander.Header>
+                    <StackPanel>
+                        <TextBlock FontWeight="SemiBold" Text="Sync Agent" />
+                        <TextBlock Style="{StaticResource Hint}" Text="{Binding Agent.Headline}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </ui:CardExpander.Header>
+                <StackPanel>
+                    <TextBlock Style="{StaticResource Hint}" Text="{Binding Agent.AccountNote}" TextWrapping="Wrap" />
+                    <TextBlock Margin="0,4,0,0" Style="{StaticResource Hint}" TextWrapping="Wrap"
+                               Text="Installing, starting and removing it change a Windows service, so Windows asks for administrator permission each time." />
+                    <WrapPanel Margin="0,12,0,0">
+                        <ui:Button Margin="0,0,8,0" Appearance="Primary" Command="{Binding InstallAgentCommand}" Content="Install" Icon="{ui:SymbolIcon ArrowDownload24}"
+                                   Visibility="{Binding Agent.CanInstall, Converter={StaticResource BoolToVisibility}}" />
+                        <ui:Button Margin="0,0,8,0" Appearance="Primary" Command="{Binding StartAgentCommand}" Content="Start" Icon="{ui:SymbolIcon Play24}"
+                                   Visibility="{Binding Agent.CanStart, Converter={StaticResource BoolToVisibility}}" />
+                        <ui:Button Margin="0,0,8,0" Appearance="Primary" Command="{Binding UpdateAgentCommand}" Content="{Binding Agent.UpdateText}" Icon="{ui:SymbolIcon ArrowUp24}"
+                                   Visibility="{Binding Agent.CanUpdate, Converter={StaticResource BoolToVisibility}}" />
+                        <ui:Button Margin="0,0,8,0" Command="{Binding CheckAgentCommand}" Content="Check again" Icon="{ui:SymbolIcon ArrowClockwise24}" />
+                        <ui:Button Margin="0,0,8,0" Command="{Binding RemoveAgentCommand}" Content="Remove" Icon="{ui:SymbolIcon Delete24}"
+                                   Visibility="{Binding Agent.CanRemove, Converter={StaticResource BoolToVisibility}}" />
+                        <ui:ProgressRing Width="20" Height="20" VerticalAlignment="Center" IsIndeterminate="True"
+                                         Visibility="{Binding Agent.IsBusy, Converter={StaticResource BoolToVisibility}}" />
+                    </WrapPanel>
+                    <TextBlock Margin="0,8,0,0" Text="{Binding Agent.ActionMessage}" TextWrapping="Wrap"
+                               Visibility="{Binding Agent.ActionMessage, Converter={StaticResource EmptyToCollapsed}}" />
+                </StackPanel>
+            </ui:CardExpander>
+
             <TextBlock Margin="0,32,0,0" Style="{StaticResource SectionTitle}" Text="Alerts" />
             <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
                        Text="Find out when replication breaks without watching the dashboard. The app checks at every status refresh; SQL Server can also email you on its own." />

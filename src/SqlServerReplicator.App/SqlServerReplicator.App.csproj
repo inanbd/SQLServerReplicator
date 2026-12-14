@@ -17,6 +17,8 @@
     <PackageReference Include="CommunityToolkit.Mvvm" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="MailKit" />
+    <!-- Reads the Sync Agent service's state. -->
+    <PackageReference Include="System.ServiceProcess.ServiceController" />
   </ItemGroup>
   <ItemGroup>
     <Using Remove="System.Windows.Forms" />
@@ -26,8 +28,26 @@
     <ProjectReference Include="..\SqlServerReplicator.Core\SqlServerReplicator.Core.csproj" />
     <ProjectReference Include="..\SqlServerReplicator.SqlServer\SqlServerReplicator.SqlServer.csproj" />
     <ProjectReference Include="..\SqlServerReplicator.Storage\SqlServerReplicator.Storage.csproj" />
+    <ProjectReference Include="..\SqlServerReplicator.Sync\SqlServerReplicator.Sync.csproj" />
+    <!-- Built first, not referenced: the agent ships beside the app, in its Agent folder. -->
+    <ProjectReference Include="..\SqlServerReplicator.Agent\SqlServerReplicator.Agent.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
   <ItemGroup>
     <Resource Include="Assets\app.ico" />
   </ItemGroup>
+
+  <!-- The Sync Agent goes in an Agent folder next to the app; the app installs the service from there. -->
+  <PropertyGroup>
+    <SyncAgentOutput>$(MSBuildThisFileDirectory)..\SqlServerReplicator.Agent\bin\$(Configuration)\net10.0\</SyncAgentOutput>
+  </PropertyGroup>
+  <Target Name="CopySyncAgent" AfterTargets="Build">
+    <ItemGroup>
+      <SyncAgentFile Include="$(SyncAgentOutput)**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(SyncAgentFile)" DestinationFolder="$(OutDir)Agent\%(RecursiveDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="PublishSyncAgent" AfterTargets="Publish">
+    <MSBuild Projects="..\SqlServerReplicator.Agent\SqlServerReplicator.Agent.csproj" Targets="Publish"
+             Properties="Configuration=$(Configuration);PublishDir=$([System.IO.Path]::GetFullPath('$(PublishDir)'))Agent\;RuntimeIdentifier=$(RuntimeIdentifier)" />
+  </Target>
 </Project>

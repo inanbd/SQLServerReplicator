@@ -30,8 +30,9 @@ public sealed record AlertOptions
 
 /// <summary>
 /// Compares each overview with what it has seen before and returns what changed for the worse,
-/// or for the better after a reported problem. Items are publications, subscriptions and
-/// servers that can't be reached. The first overview reports the problems that already exist.
+/// or for the better after a reported problem. Items are publications, subscriptions, sync
+/// destinations, the Sync Agent and servers that can't be reached. The first overview reports
+/// the problems that already exist.
 /// </summary>
 public sealed class AlertMonitor
 {
@@ -163,6 +164,19 @@ public sealed class AlertMonitor
         {
             yield return new Item(ServerPrefix + problem.ServerName, HealthLevel.Error, problem.ServerName,
                 $"Can't reach {problem.ServerName}", problem.ServerName, problem.ServerName, problem.Message);
+        }
+
+        if (overview.SyncAgent is { } agent)
+        {
+            yield return new Item("SYNCAGENT", agent.Health, "The Sync Agent", "The Sync Agent isn't working", "The Sync Agent needs attention",
+                "The Sync Agent works again", agent.Message);
+        }
+
+        foreach (var sync in overview.Syncs)
+        {
+            var name = $"Sync '{sync.GroupName}' to {sync.Destination}";
+            yield return new Item($"SYNC|{sync.GroupId}|{sync.MemberId}", sync.Health, name, $"{name} has a problem", $"{name} needs attention",
+                $"{name} works again", sync.Error ?? sync.StateText);
         }
     }
 

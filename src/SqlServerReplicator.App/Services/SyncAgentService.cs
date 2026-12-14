@@ -1,0 +1,363 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.ServiceProcess;
+using System.Security.Principal;
+using SqlServerReplicator.Core.Sync;
+using SqlServerReplicator.Sync.Agent;
+
+namespace SqlServerReplicator.App.Services;
+
+public enum SyncAgentState
+{
+    /// <summary>Not checked yet.</summary>
+    Unknown,
+
+    /// <summary>The app was installed without the agent's files.</summary>
+    NotBundled,
+    NotInstalled,
+    Stopped,
+    Starting,
+    Running,
+
+    /// <summary>The service runs but doesn't answer.</summary>
+    Unreachable,
+
+    /// <summary>The agent answers, but not to this Windows account.</summary>
+    NoAccess,
+}
+
+/// <summary>What happened to an install, update, start or removal.</summary>
+public sealed record SyncAgentActionResult(bool Succeeded, bool Cancelled, string Message);
+
+/// <summary>
+/// The Sync Agent on this computer: its Windows service, whether this app can talk to it, and its
+/// latest status. Installing, starting and removing it run the bundled agent elevated, which shows
+/// one UAC prompt.
+/// </summary>
+public sealed partial class SyncAgentService : ObservableObject
+{
+    private const int ErrorCancelled = 1223;
+
+    public SyncAgentService(ServerCatalog catalog)
+    {
+        catalog.Saved += async (_, server) => await PushServerAsync(server);
+        BundledVersion = ReadBundledVersion();
+    }
+
+    public AgentClient Client { get; } = new();
+
+    /// <summary>The agent that ships with the app, in its Agent folder.</summary>
+    public static string BundledAgentPath => Path.Combine(AppContext.BaseDirectory, "Agent", "SqlServerReplicator.Agent.exe");
+
+    /// <summary>The bundled agent's version, or null when the app was installed without it.</summary>
+    public string? BundledVersion { get; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsInstalled), nameof(CanInstall), nameof(CanStart), nameof(CanUpdate), nameof(UpdateText), nameof(CanRemove), nameof(IsRunning),
+        nameof(Headline), nameof(InstalledVersion))]
+    private SyncAgentState _state;
+
+    /// <summary>The installed agent's details; null unless it answered the last check.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanUpdate), nameof(UpdateText), nameof(Headline), nameof(AccountNote), nameof(InstalledVersion))]
+    private AgentInfo? _info;
+
+    /// <summary>The groups and destinations from the last check; null unless the agent answered.</summary>
+    [ObservableProperty]
+    private AgentStatus? _status;
+
+    /// <summary>Why the last check couldn't reach the agent.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Headline))]
+    private string? _problem;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanInstall), nameof(CanStart), nameof(CanUpdate), nameof(CanRemove))]
+    private bool _isBusy;
+
+    /// <summary>The outcome of the last install, start, update or removal.</summary>
+    [ObservableProperty]
+    private string? _actionMessage;
+
+    /// <summary>Raised after each check, on the UI thread.</summary>
+    public event EventHandler? Refreshed;
+
+    public bool IsInstalled => State is SyncAgentState.Stopped or SyncAgentState.Starting or SyncAgentState.Running or SyncAgentState.Unreachable or SyncAgentState.NoAccess;
+
+    public bool IsRunning => State == SyncAgentState.Running;
+
+    public bool CanInstall => !IsBusy && State == SyncAgentState.NotInstalled;
+
+    public bool CanStart => !IsBusy && State == SyncAgentState.Stopped;
+
+    public bool CanRemove => !IsBusy && IsInstalled;
+
+    /// <summary>The installed agent's version, from the agent or, while it's stopped, from its files.</summary>
+    public string? InstalledVersion => Info?.Version ?? (IsInstalled ? ReadVersion(InstalledAgentDll) : null);
+
+    /// <summary>
+    /// The bundled agent is newer than the installed one or speaks another protocol, or the installed
+    /// one runs but doesn't answer (installing it again repairs it).
+    /// </summary>
+    public bool CanUpdate => !IsBusy && BundledVersion is not null && IsInstalled &&
+        (State == SyncAgentState.Unreachable ||
+         (InstalledVersion is { } installed && IsNewer(BundledVersion, installed)) ||
+         (Info is not null && Info.ProtocolVersion != AgentProtocol.Version));
+
+    public string UpdateText => State == SyncAgentState.Unreachable ? "Reinstall" : $"Update to {BundledVersion}";
+
+    public string Headline => State switch
+    {
+        SyncAgentState.NotBundled => "Not included in this copy of the app. Reinstall the app to get it.",
+        SyncAgentState.NotInstalled => "Not installed. Install it to keep sync groups running, even when this app is closed.",
+        SyncAgentState.Stopped => "Installed, but stopped. Sync groups don't run until it starts.",
+        SyncAgentState.Starting => "Starting…",
+        SyncAgentState.Running when Info is not null => $"Running · version {Info.Version}",
+        SyncAgentState.Running => "Running",
+        SyncAgentState.Unreachable => Problem ?? "Installed, but it doesn't answer.",
+        SyncAgentState.NoAccess => Problem ?? "Running, but this Windows account isn't allowed to use it.",
+        _ => "Checking…",
+    };
+
+    /// <summary>Which Windows account signs in to SQL Server when a server uses Windows sign-in.</summary>
+    public string AccountNote =>
+        $"The agent runs as {(Info?.Account is { Length: > 0 } account ? account : @"NT AUTHORITY\SYSTEM")}. Servers that use Windows sign-in see it as that account on this computer, " +
+        $"and as {Environment.UserDomainName}\\{Environment.MachineName}$ on other computers in the domain. Give that account access, or use SQL Server sign-ins.";
+
+    /// <summary>Checks the service and, when it runs, reads the agent's status.</summary>
+    public async Task<AgentStatus?> RefreshAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            if (BundledVersion is null && !OperatingSystem.IsWindows())
+            {
+                Set(SyncAgentState.NotBundled, null, null, null);
+                return null;
+            }
+
+            var service = await Task.Run(QueryService, cancellationToken);
+            switch (service)
+            {
+                case null:
+                    Set(BundledVersion is null ? SyncAgentState.NotBundled : SyncAgentState.NotInstalled, null, null, null);
+                    return null;
+                case ServiceControllerStatus.Stopped or ServiceControllerStatus.StopPending or ServiceControllerStatus.Paused or ServiceControllerStatus.PausePending:
+                    Set(SyncAgentState.Stopped, null, null, null);
+                    return null;
+                case ServiceControllerStatus.StartPending or ServiceControllerStatus.ContinuePending:
+                    Set(SyncAgentState.Starting, null, null, null);
+                    return null;
+            }
+
+            try
+            {
+                var status = await Client.GetStatusAsync(cancellationToken);
+                Set(SyncAgentState.Running, status.Agent, status, null);
+                return status;
+            }
+            catch (AgentUnavailableException ex) when (ex.InnerException is UnauthorizedAccessException)
+            {
+                Set(SyncAgentState.NoAccess, null, null, ex.Message);
+            }
+            catch (AgentUnavailableException ex)
+            {
+                Set(SyncAgentState.Unreachable, null, null, ex.Message);
+            }
+            catch (AgentRequestException ex)
+            {
+                Set(SyncAgentState.Unreachable, null, null, $"The Sync Agent couldn't report its status: {ex.Message}");
+            }
+
+            return null;
+        }
+        finally
+        {
+            Refreshed?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>How the agent and its destinations are doing, for the overview behind the dashboard and alerts.</summary>
+    public (IReadOnlyList<SyncDestinationStatus> Syncs, SyncAgentHealth? Agent) Health()
+    {
+        var syncs = Status is { } status ? AgentStatusText.Destinations(status) : [];
+        SyncAgentHealth? agent = State switch
+        {
+            SyncAgentState.Running when Info is { } info && info.ProtocolVersion != AgentProtocol.Version =>
+                new(HealthLevel.Warning, "The Sync Agent is a different version from this app. Update it in Settings."),
+            SyncAgentState.Running => new(HealthLevel.Healthy, "The Sync Agent is running."),
+            SyncAgentState.Stopped => new(HealthLevel.Error, "The Sync Agent service is stopped, so sync groups don't run. Start it in Settings."),
+            SyncAgentState.Unreachable => new(HealthLevel.Error, Problem ?? "The Sync Agent doesn't answer."),
+            SyncAgentState.NoAccess => new(HealthLevel.Warning, Problem ?? "This Windows account can't use the Sync Agent."),
+            _ => null,
+        };
+        return (syncs, agent);
+    }
+
+    /// <summary>Installs the service, or updates it to the bundled version, and lets this Windows account use it.</summary>
+    public Task<SyncAgentActionResult> InstallAsync()
+    {
+        var sid = WindowsIdentity.GetCurrent().User?.Value;
+        return sid is null
+            ? Task.FromResult(new SyncAgentActionResult(false, false, "Couldn't identify your Windows account."))
+            : RunElevatedAsync(["install", "--allow-user", sid]);
+    }
+
+    public Task<SyncAgentActionResult> StartAsync() => RunElevatedAsync(["start"]);
+
+    /// <summary>Removes the service and its files. With <paramref name="removeData"/> its groups and saved sign-ins go too.</summary>
+    public Task<SyncAgentActionResult> RemoveAsync(bool removeData) =>
+        RunElevatedAsync(removeData ? ["uninstall", "--remove-data"] : ["uninstall"]);
+
+    /// <summary>
+    /// The agent keeps its own copy of the servers its groups use. When the user changes one in the app,
+    /// the agent gets the new sign-in too.
+    /// </summary>
+    private async Task PushServerAsync(ServerRegistration server)
+    {
+        if (State != SyncAgentState.Running || Status?.Servers.Any(s => s.Id == server.Id) != true)
+        {
+            return;
+        }
+
+        try
+        {
+            await Client.UpdateServerAsync(server);
+        }
+        catch (Exception ex) when (ex is AgentUnavailableException or AgentRequestException)
+        {
+            ActionMessage = $"The Sync Agent still uses the old sign-in for {server.DisplayName}: {ex.Message}";
+        }
+    }
+
+    private async Task<SyncAgentActionResult> RunElevatedAsync(string[] arguments)
+    {
+        if (!File.Exists(BundledAgentPath))
+        {
+            return Finish(new SyncAgentActionResult(false, false, "The Sync Agent's files aren't next to the app. Reinstall the app to get them."));
+        }
+
+        IsBusy = true;
+        ActionMessage = arguments[0] switch
+        {
+            "install" => "Installing… Windows asks for permission first.",
+            "start" => "Starting… Windows asks for permission first.",
+            _ => "Removing… Windows asks for permission first.",
+        };
+        var resultFile = Path.Combine(Path.GetTempPath(), $"SqlServerReplicator-agent-{Guid.NewGuid():N}.txt");
+        try
+        {
+            // Arguments are a verb, a SID and a temp path: none contain quotes, so quoting each is enough.
+            var start = new ProcessStartInfo(BundledAgentPath)
+            {
+                UseShellExecute = true,
+                Verb = "runas",
+                WindowStyle = ProcessWindowStyle.Hidden,
+                Arguments = string.Join(' ', arguments.Append("--result").Append(resultFile).Select(a => $"\"{a}\"")),
+                WorkingDirectory = Path.GetDirectoryName(BundledAgentPath)!,
+            };
+
+            int exitCode;
+            try
+            {
+                using var process = Process.Start(start)!;
+                await process.WaitForExitAsync();
+                exitCode = process.ExitCode;
+            }
+            catch (Win32Exception ex) when (ex.NativeErrorCode == ErrorCancelled)
+            {
+                return Finish(new SyncAgentActionResult(false, true, "Nothing was changed: Windows didn't get permission."));
+            }
+
+            var message = File.Exists(resultFile) ? (await File.ReadAllTextAsync(resultFile)).Trim() : string.Empty;
+            if (message.Length == 0)
+            {
+                message = exitCode == 0 ? "Done." : $"It didn't work (exit code {exitCode}).";
+            }
+
+            return Finish(new SyncAgentActionResult(exitCode == 0, false, message));
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException)
+        {
+            return Finish(new SyncAgentActionResult(false, false, ex.Message));
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(resultFile);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A leftover temp file is harmless.
+            }
+
+            IsBusy = false;
+            await RefreshAsync();
+        }
+    }
+
+    private SyncAgentActionResult Finish(SyncAgentActionResult result)
+    {
+        ActionMessage = result.Message;
+        return result;
+    }
+
+    private void Set(SyncAgentState state, AgentInfo? info, AgentStatus? status, string? problem)
+    {
+        Problem = problem;
+        Info = info;
+        Status = status;
+        State = state;
+        OnPropertyChanged(nameof(Headline));
+    }
+
+    private static ServiceControllerStatus? QueryService()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        try
+        {
+            var services = ServiceController.GetServices();
+            try
+            {
+                var service = services.FirstOrDefault(s => string.Equals(s.ServiceName, AgentProtocol.ServiceName, StringComparison.OrdinalIgnoreCase));
+                return service?.Status;
+            }
+            finally
+            {
+                foreach (var s in services)
+                {
+                    s.Dispose();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+        {
+            return null;
+        }
+    }
+
+    private static string InstalledAgentDll =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "SQL Server Replicator", "Agent", "SqlServerReplicator.Agent.dll");
+
+    private static string? ReadBundledVersion() => ReadVersion(Path.ChangeExtension(BundledAgentPath, ".dll"));
+
+    private static string? ReadVersion(string dll)
+    {
+        try
+        {
+            return File.Exists(dll) ? FileVersionInfo.GetVersionInfo(dll).ProductVersion?.Split('+')[0] : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static bool IsNewer(string candidate, string installed) =>
+        Version.TryParse(candidate, out var a) && Version.TryParse(installed, out var b) && a > b;
+}

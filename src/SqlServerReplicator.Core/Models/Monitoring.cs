@@ -136,6 +136,20 @@ public sealed record SubscriptionStatus
 /// <summary>A server that couldn't be monitored, with the reason in plain language.</summary>
 public sealed record MonitorProblem(Guid ServerId, string ServerName, string Message);
 
+/// <summary>One destination of a Sync Engine group, as the Sync Agent reports it.</summary>
+public sealed record SyncDestinationStatus(
+    Guid GroupId,
+    Guid MemberId,
+    string GroupName,
+    string Source,
+    string Destination,
+    HealthLevel Health,
+    string StateText,
+    string? Error);
+
+/// <summary>The Sync Agent itself, when sync groups are set up on this computer.</summary>
+public sealed record SyncAgentHealth(HealthLevel Health, string Message);
+
 public sealed record ReplicationOverview(
     IReadOnlyList<PublicationStatus> Publications,
     IReadOnlyList<SubscriptionStatus> Subscriptions,
@@ -143,4 +157,10 @@ public sealed record ReplicationOverview(
     DateTimeOffset RetrievedAt)
 {
     public static ReplicationOverview Empty { get; } = new([], [], [], DateTimeOffset.MinValue);
+
+    /// <summary>The destinations of the Sync Agent's groups.</summary>
+    public IReadOnlyList<SyncDestinationStatus> Syncs { get; init; } = [];
+
+    /// <summary>The Sync Agent; null when it isn't installed on this computer.</summary>
+    public SyncAgentHealth? SyncAgent { get; init; }
 }
