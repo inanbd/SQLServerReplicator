@@ -62,12 +62,6 @@ public sealed partial class SubscriptionsViewModel : ObservableObject, IPageView
         OnPropertyChanged(nameof(IsEmpty));
     }
 
-    /// <summary>Push agents run on the distributor; pull agents run on the subscriber.</summary>
-    private ServerRegistration? AgentServer(SubscriptionRow row) =>
-        row.Status.Kind == SubscriptionKind.Pull
-            ? _actions.RequireServer(row.Status.Subscriber, "control a pull subscription's agent")
-            : _catalog.Find(row.Status.DistributorServerId);
-
     [RelayCommand]
     private Task RefreshAsync() => _overview.RefreshAsync();
 
@@ -75,27 +69,54 @@ public sealed partial class SubscriptionsViewModel : ObservableObject, IPageView
     private Task NewSubscriptionAsync() => _launcher.NewSubscriptionAsync();
 
     [RelayCommand]
-    private async Task StartSyncAsync(SubscriptionRow? row)
-    {
-        if (row?.Status.AgentName is not { } job || AgentServer(row) is not { } server)
-        {
-            return;
-        }
-
-        await _actions.RunAsync(MaintenanceScriptBuilder.StartAgentJob(ScriptTarget.For(server), job, $"synchronization for {row.Name}"),
-            "The Distribution Agent started.");
-    }
+    private Task StartSyncAsync(SubscriptionRow? row) => ControlAgentAsync(row, start: true);
 
     [RelayCommand]
-    private async Task StopSyncAsync(SubscriptionRow? row)
+    private Task StopSyncAsync(SubscriptionRow? row) => ControlAgentAsync(row, start: false);
+
+    /// <summary>
+    /// Push agents are jobs on the distributor, named as the monitor reports them. Pull agents are
+    /// jobs on the subscriber, found through the subscription's metadata in the subscriber database.
+    /// </summary>
+    private async Task ControlAgentAsync(SubscriptionRow? row, bool start)
     {
-        if (row?.Status.AgentName is not { } job || AgentServer(row) is not { } server)
+        if (row is null)
         {
             return;
         }
 
-        await _actions.RunAsync(MaintenanceScriptBuilder.StopAgentJob(ScriptTarget.For(server), job, $"synchronization for {row.Name}"),
-            "The Distribution Agent stopped. Changes are kept at the distributor until it starts again.");
+        var status = row.Status;
+        var agent = status.Type.SubscriptionAgentName();
+        ReplicationScript script;
+        if (status.Kind == SubscriptionKind.Pull)
+        {
+            if (_actions.RequireServer(status.Subscriber, "control a pull subscription's agent") is not { } subscriber)
+            {
+                return;
+            }
+
+            var target = ScriptTarget.For(subscriber);
+            script = start
+                ? MaintenanceScriptBuilder.StartPullAgent(target, status.SubscriberDatabase, status.Publisher, status.PublisherDatabase, status.Publication, status.Type)
+                : MaintenanceScriptBuilder.StopPullAgent(target, status.SubscriberDatabase, status.Publisher, status.PublisherDatabase, status.Publication, status.Type);
+        }
+        else
+        {
+            if (status.AgentName is not { } job || _catalog.Find(status.DistributorServerId) is not { } distributor)
+            {
+                return;
+            }
+
+            script = start
+                ? MaintenanceScriptBuilder.StartAgentJob(ScriptTarget.For(distributor), job, $"synchronization for {row.Name}")
+                : MaintenanceScriptBuilder.StopAgentJob(ScriptTarget.For(distributor), job, $"synchronization for {row.Name}");
+        }
+
+        await _actions.RunAsync(script, start
+            ? $"The {agent} started."
+            : status.Type == ReplicationType.Merge
+                ? $"The {agent} stopped. Changes on both sides are kept and exchanged when it starts again."
+                : $"The {agent} stopped. Changes are kept at the distributor until it starts again.");
     }
 
     [RelayCommand]
@@ -108,10 +129,12 @@ public sealed partial class SubscriptionsViewModel : ObservableObject, IPageView
 
         await _actions.RunAsync(
             MaintenanceScriptBuilder.Reinitialize(ScriptTarget.For(publisher), row.Status.PublisherDatabase, row.Status.Publication,
-                row.Status.Subscriber, row.Status.SubscriberDatabase),
+                row.Status.Subscriber, row.Status.SubscriberDatabase, row.Status.Type),
             "A new snapshot is being created. The subscriber will be reloaded when it's ready.",
             $"Reinitialize {row.Name}?",
-            "The subscriber's copy of the published tables will be replaced with a fresh snapshot. Any changes made directly at the subscriber are lost. Use this to recover from errors or data differences.",
+            row.Status.Type == ReplicationType.Merge
+                ? "Changes made at the subscriber are sent to the publisher first; then the subscriber's copy of the published tables is replaced with a fresh snapshot. Use this to recover from errors or data differences."
+                : "The subscriber's copy of the published tables will be replaced with a fresh snapshot. Any changes made directly at the subscriber are lost. Use this to recover from errors or data differences.",
             "Reinitialize",
             destructive: true);
     }
@@ -134,7 +157,7 @@ public sealed partial class SubscriptionsViewModel : ObservableObject, IPageView
         await _actions.RunAsync(
             MaintenanceScriptBuilder.DropSubscription(ScriptTarget.For(publisher), row.Status.Publisher, row.Status.PublisherDatabase,
                 row.Status.Publication, row.Status.Subscriber, row.Status.SubscriberDatabase, row.Status.Kind,
-                subscriber is null ? null : ScriptTarget.For(subscriber)),
+                subscriber is null ? null : ScriptTarget.For(subscriber), row.Status.Type),
             $"The subscription {row.Name} was removed.",
             $"Remove subscription {row.Name}?",
             "Replication to this database stops. The data already copied stays in the subscriber database but is no longer updated.\n\nThis can't be undone.",

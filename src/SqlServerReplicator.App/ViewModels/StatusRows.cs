@@ -18,6 +18,8 @@ public sealed class PublicationRow(PublicationStatus status)
 
     /// <summary>Tables and filters can be changed by the app for snapshot and transactional publications.</summary>
     public bool CanChangeTables => Status.Type is ReplicationType.Transactional or ReplicationType.Snapshot;
+
+    public bool IsMerge => Status.Type == ReplicationType.Merge;
     public string? SnapshotMessage => Format(Status.SnapshotAgentMessage);
     public string? LogReaderMessage => Format(Status.LogReaderAgentMessage);
 
@@ -37,6 +39,7 @@ public sealed class SubscriptionRow(SubscriptionStatus status)
     public string Name => $"{Status.Subscriber} · {Status.SubscriberDatabase}";
     public string Source => $"{Status.Publication} — {Status.Publisher} · {Status.PublisherDatabase}";
     public string TypeText => $"{Status.Type.DisplayName()}, {(Status.Kind == SubscriptionKind.Push ? "push" : "pull")}";
+    public string AgentText => Status.Type.SubscriptionAgentName();
     public HealthLevel Health => Status.Health;
     public string StateText => Status.Status.Describe();
     public string? WarningText => MonitorText.DescribeWarnings(Status.WarningFlags);

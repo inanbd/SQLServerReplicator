@@ -443,6 +443,21 @@
                 <TextBlock Margin="28,0,0,0" Style="{StaticResource Hint}" Text="Subscribers can't start receiving data until a snapshot exists." />
                 <CheckBox Margin="0,12,0,0" Content="Replicate schema changes (ALTER TABLE and similar)" IsChecked="{Binding ReplicateSchemaChanges}" />
 
+                <StackPanel Visibility="{Binding IsMerge, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Style="{StaticResource SectionTitle}" Margin="0,24,0,0" Text="Two-way sync" />
+                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="When the same row is changed at the publisher and at a subscriber" />
+                    <ComboBox x:Name="ConflictBox" MinWidth="360" HorizontalAlignment="Left" DisplayMemberPath="Title" ItemsSource="{Binding ConflictPolicyOptions}"
+                              SelectedValue="{Binding ConflictPolicy}" SelectedValuePath="Value" />
+                    <TextBlock Style="{StaticResource Hint}" Text="{Binding SelectedItem.Description, ElementName=ConflictBox}" />
+                    <CheckBox Margin="0,12,0,0" Content="Only treat it as a conflict when the same column changed" IsChecked="{Binding ColumnLevelTracking}" />
+                    <TextBlock Margin="28,0,0,0" Style="{StaticResource Hint}"
+                               Text="Then one person changing a phone number and another changing the address of the same customer both keep their change." />
+                    <TextBlock Style="{StaticResource FieldLabel}" Text="Subscribers may stay offline for (days)" />
+                    <ui:TextBox Width="120" HorizontalAlignment="Left" Text="{Binding RetentionDays, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Hint}"
+                               Text="A subscriber that doesn't synchronize for longer must be reinitialized. Longer periods keep more change history in the databases." />
+                </StackPanel>
+
                 <Expander Margin="0,20,0,0" Header="Advanced: agent security">
                     <ContentControl Margin="0,0,0,8" Content="{Binding AgentAccount}" Focusable="False" />
                 </Expander>

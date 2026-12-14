@@ -78,7 +78,9 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
                 t.is_memory_optimized,
                 t.temporal_type,
                 t.is_filetable,
-                CAST(OBJECTPROPERTY(t.object_id, 'TableHasIdentity') AS bit) AS has_identity
+                CAST(OBJECTPROPERTY(t.object_id, 'TableHasIdentity') AS bit) AS has_identity,
+                CAST(CASE WHEN EXISTS (SELECT 1 FROM sys.columns AS c WHERE c.object_id = t.object_id AND c.is_rowguidcol = 1) THEN 1 ELSE 0 END AS bit) AS has_rowguidcol,
+                (SELECT COUNT(*) FROM sys.columns AS c WHERE c.object_id = t.object_id) AS column_count
             FROM sys.tables AS t
             JOIN sys.schemas AS s ON s.schema_id = t.schema_id
             WHERE t.is_ms_shipped = 0
@@ -104,7 +106,9 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
                 IsTemporal: temporal == 2,
                 IsTemporalHistory: temporal == 1,
                 IsFileTable: row.Bool("is_filetable"),
-                HasIdentity: row.Bool("has_identity")));
+                HasIdentity: row.Bool("has_identity"),
+                HasRowGuidColumn: row.Bool("has_rowguidcol"),
+                ColumnCount: row.Int("column_count") ?? 0));
         }
 
         return tables;
@@ -119,11 +123,21 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
         var publications = new List<PublicationInfo>();
         await using (var command = new SqlCommand(
             """
+            DECLARE @publications TABLE (name sysname, description nvarchar(255) NULL, repl_freq int, immediate_sync bit,
+                                         allow_push bit, allow_pull bit, article_count int, is_merge bit);
             IF OBJECT_ID(N'dbo.syspublications', N'U') IS NOT NULL
+                INSERT INTO @publications
                 SELECT p.name, p.description, p.repl_freq, p.immediate_sync, p.allow_push, p.allow_pull,
-                       (SELECT COUNT(*) FROM dbo.sysarticles AS a WHERE a.pubid = p.pubid) AS article_count
-                FROM dbo.syspublications AS p
-                ORDER BY p.name;
+                       (SELECT COUNT(*) FROM dbo.sysarticles AS a WHERE a.pubid = p.pubid), 0
+                FROM dbo.syspublications AS p;
+            -- Subscriber databases list the merge publications they receive too; keep this server's own.
+            IF OBJECT_ID(N'dbo.sysmergepublications', N'U') IS NOT NULL
+                INSERT INTO @publications
+                SELECT p.name, p.description, 0, 1, p.allow_push, p.allow_pull,
+                       (SELECT COUNT(*) FROM dbo.sysmergearticles AS a WHERE a.pubid = p.pubid), 1
+                FROM dbo.sysmergepublications AS p
+                WHERE UPPER(p.publisher) = UPPER(@@SERVERNAME) AND p.publisher_db = DB_NAME();
+            SELECT * FROM @publications ORDER BY name;
             """, connection))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
@@ -134,7 +148,7 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
                     PublisherDatabase: database,
                     Name: row.String("name")!,
                     Description: row.String("description"),
-                    Type: row.Int("repl_freq") == 1 ? ReplicationType.Snapshot : ReplicationType.Transactional,
+                    Type: row.Bool("is_merge") ? ReplicationType.Merge : row.Int("repl_freq") == 1 ? ReplicationType.Snapshot : ReplicationType.Transactional,
                     ImmediateSync: row.Bool("immediate_sync"),
                     AllowPush: row.Bool("allow_push"),
                     AllowPull: row.Bool("allow_pull"),
@@ -302,7 +316,7 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
     public async Task<IReadOnlyList<PublicationInfo>> GetPublicationsAsync(ServerRegistration server, ServerInfo info, CancellationToken cancellationToken = default)
     {
         var result = new List<PublicationInfo>();
-        foreach (var database in info.Databases.Where(d => d.IsPublished && d.IsOnline))
+        foreach (var database in info.Databases.Where(d => d.HasAnyPublication && d.IsOnline))
         {
             var state = await GetPublishingStateAsync(server, database.Name, cancellationToken);
             result.AddRange(state.Publications);

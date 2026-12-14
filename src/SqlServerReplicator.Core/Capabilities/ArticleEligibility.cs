@@ -5,6 +5,9 @@ namespace SqlServerReplicator.Core.Capabilities;
 /// <summary>Decides whether a table can be published, with a reason the user can act on.</summary>
 public static class ArticleEligibility
 {
+    /// <summary>The most columns a merge article can have.</summary>
+    public const int MaxMergeColumns = 246;
+
     public static Capability Evaluate(TableInfo table, ReplicationType type)
     {
         if (table.IsFileTable)
@@ -25,6 +28,11 @@ public static class ArticleEligibility
         if (table.IsTemporal)
         {
             return Capability.No("System-versioned (temporal) tables aren't supported by this version.");
+        }
+
+        if (type == ReplicationType.Merge && table.ColumnCount > MaxMergeColumns)
+        {
+            return Capability.No($"Merge replication supports at most {MaxMergeColumns} columns per table; this table has {table.ColumnCount}.");
         }
 
         if (type is ReplicationType.Transactional or ReplicationType.PeerToPeer && !table.HasPrimaryKey)

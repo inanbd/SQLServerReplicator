@@ -34,9 +34,12 @@ public sealed record PublicationRequest
     public bool StartSnapshotNow { get; init; } = true;
     public bool ReplicateSchemaChanges { get; init; } = true;
     public ExistingTableAction ExistingTableAction { get; init; } = ExistingTableAction.DropAndRecreate;
+
+    /// <summary>Merge publications only.</summary>
+    public MergeOptions Merge { get; init; } = MergeOptions.Default;
 }
 
-/// <summary>Creates snapshot and transactional publications with the same defaults SSMS uses.</summary>
+/// <summary>Creates snapshot, transactional and merge publications with the same defaults SSMS uses.</summary>
 public static class PublicationScriptBuilder
 {
     public static ReplicationScript Build(PublicationRequest request)
@@ -55,6 +58,16 @@ public static class PublicationScriptBuilder
     public static IEnumerable<ScriptStep> BuildSteps(PublicationRequest request)
     {
         Validate(request);
+        if (request.Type == ReplicationType.Merge)
+        {
+            foreach (var step in MergeScriptBuilder.PublicationSteps(request))
+            {
+                yield return step;
+            }
+
+            yield break;
+        }
+
         var p = request.Publisher;
         var db = request.Database;
         var name = request.PublicationName;
@@ -96,19 +109,25 @@ public static class PublicationScriptBuilder
             .Arg("replicate_ddl", request.ReplicateSchemaChanges ? 1 : 0);
         yield return StepFactory.Exec(p, db, $"Create publication '{name}'", addPublication);
 
-        var snapshotAgent = new ProcCall("sys.sp_addpublication_snapshot").Arg("publication", name);
-        request.SnapshotSchedule.ApplyTo(snapshotAgent, onDemandType: 1);
-        snapshotAgent
-            .Arg("job_login", request.AgentSecurity.JobLogin)
-            .Secret("job_password", request.AgentSecurity.JobPassword, request.AgentSecurity.PasswordLabel)
-            .Arg("publisher_security_mode", 1);
-        yield return StepFactory.Exec(p, db, $"Create the Snapshot Agent ({request.SnapshotSchedule.Describe().ToLowerInvariant()})", snapshotAgent);
+        yield return SnapshotAgentStep(request);
 
         foreach (var (article, articleName) in AssignArticleNames(request.Articles))
         {
             yield return ArticleScriptBuilder.AddArticle(p, db, name, request.Type, article, articleName,
                 request.ExistingTableAction, publicationIsLive: false);
         }
+    }
+
+    internal static ScriptStep SnapshotAgentStep(PublicationRequest request)
+    {
+        var snapshotAgent = new ProcCall("sys.sp_addpublication_snapshot").Arg("publication", request.PublicationName);
+        request.SnapshotSchedule.ApplyTo(snapshotAgent, onDemandType: 1);
+        snapshotAgent
+            .Arg("job_login", request.AgentSecurity.JobLogin)
+            .Secret("job_password", request.AgentSecurity.JobPassword, request.AgentSecurity.PasswordLabel)
+            .Arg("publisher_security_mode", 1);
+        return StepFactory.Exec(request.Publisher, request.Database,
+            $"Create the Snapshot Agent ({request.SnapshotSchedule.Describe().ToLowerInvariant()})", snapshotAgent);
     }
 
     public static ScriptStep StartSnapshot(ScriptTarget publisher, string database, string publication) =>
@@ -148,6 +167,12 @@ public static class PublicationScriptBuilder
         if (request.Articles.Count == 0)
         {
             throw new ArgumentException("Choose at least one table to publish.", nameof(request));
+        }
+
+        if (request.Type == ReplicationType.Merge &&
+            request.Merge.RetentionDays is < MergeOptions.MinRetentionDays or > MergeOptions.MaxRetentionDays)
+        {
+            throw new ArgumentException($"The retention period must be between {MergeOptions.MinRetentionDays} and {MergeOptions.MaxRetentionDays} days.", nameof(request));
         }
 
         foreach (var article in request.Articles)

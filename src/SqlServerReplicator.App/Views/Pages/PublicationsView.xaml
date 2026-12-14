@@ -120,6 +120,11 @@
                                        Content="Change tables and filters…" Icon="{ui:SymbolIcon TableEdit24}"
                                        ToolTip="Add or remove tables, or choose which rows and columns are replicated, without recreating the publication." />
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                       Command="{Binding ViewConflictsCommand}" CommandParameter="{Binding Selected}"
+                                       Visibility="{Binding Selected.IsMerge, Converter={StaticResource BoolToVisibility}}"
+                                       Content="View conflicts…" Icon="{ui:SymbolIcon BranchCompare24}"
+                                       ToolTip="When the same row was changed in two places, one change wins. Review those cases and keep or swap the result." />
+                            <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                                        Command="{Binding GenerateSnapshotCommand}" CommandParameter="{Binding Selected}"
                                        Content="Create a new snapshot" Icon="{ui:SymbolIcon Camera24}"
                                        ToolTip="Takes a fresh copy of the published tables. New or reinitialized subscribers start from it." />

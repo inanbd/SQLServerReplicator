@@ -11,7 +11,9 @@ public sealed record TableInfo(
     bool IsTemporal,
     bool IsTemporalHistory,
     bool IsFileTable,
-    bool HasIdentity)
+    bool HasIdentity,
+    bool HasRowGuidColumn = false,
+    int ColumnCount = 0)
 {
     public string QualifiedName => $"{Schema}.{Name}";
 }
@@ -24,6 +26,9 @@ public sealed record ArticleSelection(string Schema, string Table, string? Desti
 
     /// <summary>Columns to replicate. Null replicates every column.</summary>
     public IReadOnlyList<string>? Columns { get; init; }
+
+    /// <summary>The table has an identity column (merge replication then hands out identity ranges).</summary>
+    public bool HasIdentity { get; init; }
 
     public string ArticleName => Table;
     public string QualifiedName => $"{Schema}.{Table}";
@@ -60,7 +65,7 @@ public sealed record ArticleSelection(string Schema, string Table, string? Desti
         return parts.Count == 0 ? null : string.Join(" · ", parts);
     }
 
-    public static ArticleSelection From(TableInfo table) => new(table.Schema, table.Name);
+    public static ArticleSelection From(TableInfo table) => new(table.Schema, table.Name) { HasIdentity = table.HasIdentity };
 }
 
 /// <summary>A column of a table, with the facts needed to decide whether it can be left out of a filter.</summary>
@@ -75,6 +80,18 @@ public sealed record ColumnInfo(
 {
     /// <summary>Columns that must always be replicated: the primary key identifies rows at the subscriber.</summary>
     public bool IsRequired => IsPrimaryKey;
+
+    /// <summary>
+    /// Columns a column filter must keep. Always the primary key; for merge replication also NOT NULL
+    /// columns without a default, because rows inserted at a subscriber without them could not be
+    /// inserted at the publisher.
+    /// </summary>
+    public bool IsRequiredFor(ReplicationType type) =>
+        IsPrimaryKey || (type == ReplicationType.Merge && IsNeededForInserts);
+
+    private bool IsNeededForInserts =>
+        !IsNullable && !HasDefault && !IsIdentity && !IsComputed &&
+        TypeName is not ("timestamp" or "rowversion");
 }
 
 /// <summary>An article (table) that is already part of a snapshot or transactional publication.</summary>

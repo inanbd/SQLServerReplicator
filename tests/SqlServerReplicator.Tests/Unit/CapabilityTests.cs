@@ -71,11 +71,11 @@ public class CapabilityTests
     }
 
     [Fact]
-    public void Only_transactional_and_snapshot_can_be_set_up_in_this_version()
+    public void Peer_to_peer_cannot_be_set_up_in_this_version_yet()
     {
         Assert.True(ReplicationType.Transactional.IsSetupSupported());
         Assert.True(ReplicationType.Snapshot.IsSetupSupported());
-        Assert.False(ReplicationType.Merge.IsSetupSupported());
+        Assert.True(ReplicationType.Merge.IsSetupSupported());
         Assert.False(ReplicationType.PeerToPeer.IsSetupSupported());
     }
 }

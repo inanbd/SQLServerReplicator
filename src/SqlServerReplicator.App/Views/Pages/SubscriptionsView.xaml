@@ -109,7 +109,14 @@
                                 <TextBlock Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Type" />
                                 <TextBlock Grid.Column="1" Margin="0,3" Text="{Binding TypeText}" />
                                 <TextBlock Grid.Row="1" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Agent status" />
-                                <TextBlock Grid.Row="1" Grid.Column="1" Margin="0,3" Text="{Binding StateText}" />
+                                <TextBlock Grid.Row="1" Grid.Column="1" Margin="0,3" TextWrapping="Wrap">
+                                    <TextBlock.Text>
+                                        <MultiBinding StringFormat="{}{0} ({1})">
+                                            <Binding Path="StateText" />
+                                            <Binding Path="AgentText" />
+                                        </MultiBinding>
+                                    </TextBlock.Text>
+                                </TextBlock>
                                 <TextBlock Grid.Row="2" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Delay" />
                                 <TextBlock Grid.Row="2" Grid.Column="1" Margin="0,3" Text="{Binding Latency, Converter={StaticResource Latency}}" />
                                 <TextBlock Grid.Row="3" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Last synchronized" />
