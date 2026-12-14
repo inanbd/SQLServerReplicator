@@ -3,6 +3,10 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
+    <!-- Only for the notification-area icon (NotifyIcon); its namespaces stay out of the global usings. -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <!-- WFO0003 asks WinForms apps to set DPI awareness in code; this is a WPF app, which takes it from app.manifest. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
     <RootNamespace>SqlServerReplicator.App</RootNamespace>
     <AssemblyName>SqlServerReplicator</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -12,6 +16,11 @@
     <PackageReference Include="WPF-UI" />
     <PackageReference Include="CommunityToolkit.Mvvm" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="MailKit" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\SqlServerReplicator.Core\SqlServerReplicator.Core.csproj" />

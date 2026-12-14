@@ -29,6 +29,10 @@ public sealed class WizardLauncher(IServiceProvider services)
     public Task<bool> SetUpDistributionAsync(ServerRegistration? server = null) =>
         ShowAsync(new DistributionWizard(Context, server));
 
+    /// <summary>Email alerts from SQL Server Agent (Database Mail) on one or more servers.</summary>
+    public Task<bool> SetUpServerAlertsAsync(ServerRegistration? server = null) =>
+        ShowAsync(new ServerAlertsWizard(Context, server, services.GetRequiredService<AppSettings>().Alerts.Email));
+
     public Task<bool> NewPublicationAsync(ServerRegistration? server = null, string? database = null) =>
         ShowAsync(new PublicationWizard(Context, server, database));
 

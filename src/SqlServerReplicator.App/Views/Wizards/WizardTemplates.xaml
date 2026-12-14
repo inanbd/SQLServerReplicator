@@ -916,6 +916,99 @@
 
     <!--  ============================== Review and execution ==============================  -->
 
+    <DataTemplate DataType="{x:Type w:AlertServersStep}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="0,0,16,16">
+                <ItemsControl ItemsSource="{Binding Servers}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type w:AlertServerChoice}">
+                            <Border x:Name="Card" Margin="0,0,0,8" Padding="14,12" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6">
+                                <CheckBox IsChecked="{Binding IsSelected}" IsEnabled="{Binding IsAvailable}">
+                                    <StackPanel>
+                                        <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
+                                        <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Status}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </CheckBox>
+                            </Border>
+                            <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                    <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                                </DataTrigger>
+                            </DataTemplate.Triggers>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                           Text="Servers that can't send alerts are still covered by this app's own notifications and emails (Settings, Alerts)." />
+            </StackPanel>
+        </ScrollViewer>
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type w:AlertMailStep}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel MaxWidth="640" Margin="0,0,16,16" HorizontalAlignment="Left">
+                <TextBlock Style="{StaticResource Hint}" Margin="0,0,0,8" Text="{Binding ProfilesText}" TextWrapping="Wrap" />
+                <StackPanel Visibility="{Binding NeedsAccount, Converter={StaticResource BoolToVisibility}}">
+                    <ui:Button Margin="0,0,0,8" Command="{Binding CopyAppSettingsCommand}" Content="Use this app's email settings" Icon="{ui:SymbolIcon Copy24}"
+                               Visibility="{Binding CanCopyAppSettings, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Mail server and port" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="100" />
+                        </Grid.ColumnDefinitions>
+                        <ui:TextBox PlaceholderText="smtp.example.com" Text="{Binding MailServer, UpdateSourceTrigger=PropertyChanged}" />
+                        <ui:TextBox Grid.Column="1" Margin="8,0,0,0" PlaceholderText="Port" Text="{Binding Port, UpdateSourceTrigger=PropertyChanged}" />
+                    </Grid>
+                    <CheckBox Margin="0,8,0,0" Content="Use an encrypted connection (SSL/TLS)" IsChecked="{Binding EnableSsl}" />
+                    <TextBlock Style="{StaticResource Hint}" Text="The mail server must be reachable from each SQL Server, not only from this computer." />
+
+                    <TextBlock Style="{StaticResource FieldLabel}" Text="Sign in to the mail server" />
+                    <ui:TextBox PlaceholderText="User name (leave empty to send without signing in)" Text="{Binding UserName, UpdateSourceTrigger=PropertyChanged}" />
+                    <ui:PasswordBox Margin="0,8,0,0" Password="{Binding Password, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="Password" />
+                    <TextBlock Style="{StaticResource Hint}" Text="SQL Server stores this password in msdb. It is passed as a parameter and never shown in the script." />
+
+                    <TextBlock Style="{StaticResource FieldLabel}" Text="Sent from" />
+                    <ui:TextBox PlaceholderText="sqlserver@example.com" Text="{Binding FromAddress, UpdateSourceTrigger=PropertyChanged}" />
+                    <ui:TextBox Margin="0,8,0,0" PlaceholderText="Display name" Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" />
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type w:AlertRecipientsStep}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel MaxWidth="640" Margin="0,0,16,16" HorizontalAlignment="Left">
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Send alerts to" />
+                <ui:TextBox PlaceholderText="dba@example.com; oncall@example.com" Text="{Binding Email, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Hint}" Text="Separate several addresses with semicolons. SQL Server Agent keeps up to 100 characters, so a group address works best." />
+
+                <TextBlock Style="{StaticResource FieldLabel}" Text="Operator name" />
+                <ui:TextBox Text="{Binding OperatorName, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Hint}" Text="How SQL Server Agent names this recipient. An operator with this name is updated." />
+
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,16,0,4" Text="Email me when" />
+                <ItemsControl ItemsSource="{Binding Alerts}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type w:AlertChoice}">
+                            <CheckBox Margin="0,4" IsChecked="{Binding IsSelected}">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Title}" />
+                                    <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Description}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </CheckBox>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                           Text="The same alert is emailed at most every 5 minutes. Delay and expiration warnings are switched on for every publication on the chosen distributors." />
+
+                <CheckBox Margin="0,16,0,0" Content="Send a test email from each server" IsChecked="{Binding SendTestEmail}" />
+            </StackPanel>
+        </ScrollViewer>
+    </DataTemplate>
+
     <DataTemplate DataType="{x:Type w:ReviewStep}">
         <Grid Margin="0,0,16,16">
             <Grid.RowDefinitions>

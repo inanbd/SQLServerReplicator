@@ -18,6 +18,22 @@ public static class ReplicationCapabilities
         _ => Capability.No($"{ProductNames.ForEdition(server.EngineEdition)} can't act as a distributor."),
     };
 
+    /// <summary>
+    /// Whether SQL Server Agent on the server can email replication alerts. Editions without Agent
+    /// can't, and Agent on Linux doesn't raise alerts; the app's own notifications still cover those.
+    /// </summary>
+    public static Capability CanEmailAlerts(ServerInfo server)
+    {
+        if (server.EngineEdition is EngineEdition.Express or EngineEdition.AzureSqlDatabase || server.AgentState == AgentServiceState.NotAvailable)
+        {
+            return Capability.No($"{ProductNames.ForEdition(server.EngineEdition)} has no SQL Server Agent to send alerts. This app's own notifications and emails still cover it.");
+        }
+
+        return string.Equals(server.HostPlatform, "Linux", StringComparison.OrdinalIgnoreCase)
+            ? Capability.No("SQL Server Agent on Linux doesn't raise alerts. This app's own notifications and emails still cover this server.")
+            : Capability.Yes;
+    }
+
     public static Capability CanPublish(ServerInfo server, ReplicationType type)
     {
         var edition = ProductNames.ForEdition(server.EngineEdition);

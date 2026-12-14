@@ -53,6 +53,133 @@
                 <ui:Button Command="{Binding OpenDataFolderCommand}" Content="Open folder" />
             </ui:CardControl>
 
+            <TextBlock Margin="0,32,0,0" Style="{StaticResource SectionTitle}" Text="Alerts" />
+            <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                       Text="Find out when replication breaks without watching the dashboard. The app checks at every status refresh; SQL Server can also email you on its own." />
+            <ui:InfoBar Margin="0,8,0,0" IsClosable="False" IsOpen="True" Severity="Warning" Title="Automatic refresh is off"
+                        Message="The app looks for problems when the status refreshes. Choose a refresh interval above, or alerts only come when you click Refresh."
+                        Visibility="{Binding AutoRefreshOff, Converter={StaticResource BoolToVisibility}}" />
+
+            <ui:CardControl Margin="0,8,0,0" Icon="{ui:SymbolIcon AlertOn24}">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock FontWeight="SemiBold" Text="Windows notifications" />
+                        <TextBlock Style="{StaticResource Hint}" Text="Show a notification when a publication or subscription fails, or a server can't be reached." />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <StackPanel Orientation="Horizontal">
+                    <ui:Button Margin="0,0,12,0" Command="{Binding ShowTestNotificationCommand}" Content="Try it" />
+                    <ui:ToggleSwitch IsChecked="{Binding DesktopNotifications}" />
+                </StackPanel>
+            </ui:CardControl>
+
+            <ui:CardControl Margin="0,8,0,0" Icon="{ui:SymbolIcon Warning24}">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock FontWeight="SemiBold" Text="Include warnings" />
+                        <TextBlock Style="{StaticResource Hint}" Text="Also alert when changes are slow to arrive or a subscription is close to expiring, not only on failures." />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:ToggleSwitch IsChecked="{Binding IncludeWarnings}" />
+            </ui:CardControl>
+
+            <ui:CardControl Margin="0,8,0,0" Icon="{ui:SymbolIcon CheckmarkCircle24}">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock FontWeight="SemiBold" Text="Tell me when it works again" />
+                        <TextBlock Style="{StaticResource Hint}" Text="Send a follow-up once a reported problem is fixed." />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:ToggleSwitch IsChecked="{Binding IncludeRecoveries}" />
+            </ui:CardControl>
+
+            <ui:CardControl Margin="0,8,0,0" Icon="{ui:SymbolIcon ArrowMinimize24}">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock FontWeight="SemiBold" Text="Keep watching after the window is closed" />
+                        <TextBlock Style="{StaticResource Hint}" Text="The app stays in the notification area and keeps checking. Click its icon to open it; right-click it to exit." />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:ToggleSwitch IsChecked="{Binding KeepRunningInBackground}" />
+            </ui:CardControl>
+
+            <ui:CardExpander Margin="0,8,0,0" Icon="{ui:SymbolIcon Mail24}">
+                <ui:CardExpander.Header>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock FontWeight="SemiBold" Text="Email alerts from this app" />
+                            <TextBlock Style="{StaticResource Hint}" Text="Sends the same alerts by email through your mail server, while the app is running." />
+                        </StackPanel>
+                        <ui:ToggleSwitch Grid.Column="1" Margin="12,0,0,0" IsChecked="{Binding SendEmail}" />
+                    </Grid>
+                </ui:CardExpander.Header>
+                <Grid MaxWidth="640" HorizontalAlignment="Left">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="140" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Margin="0,0,12,0" VerticalAlignment="Center" Text="Mail server" />
+                    <Grid Grid.Column="1" Margin="0,4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="90" />
+                        </Grid.ColumnDefinitions>
+                        <ui:TextBox PlaceholderText="smtp.example.com" Text="{Binding EmailHost, UpdateSourceTrigger=PropertyChanged}" />
+                        <ui:TextBox Grid.Column="1" Margin="8,0,0,0" PlaceholderText="Port" Text="{Binding EmailPort, UpdateSourceTrigger=PropertyChanged}" ToolTip="Usually 587, or 465 for SSL/TLS, or 25 for a relay" />
+                    </Grid>
+                    <TextBlock Grid.Row="1" Margin="0,0,12,0" VerticalAlignment="Center" Text="Security" />
+                    <ComboBox Grid.Row="1" Grid.Column="1" Margin="0,4" DisplayMemberPath="Title" ItemsSource="{Binding SecurityOptions}"
+                              SelectedValue="{Binding EmailSecurity}" SelectedValuePath="Value" />
+                    <TextBlock Grid.Row="2" Margin="0,0,12,0" VerticalAlignment="Center" Text="User name" />
+                    <ui:TextBox Grid.Row="2" Grid.Column="1" Margin="0,4" PlaceholderText="Leave empty to send without signing in"
+                                Text="{Binding EmailUserName, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Grid.Row="3" Margin="0,0,12,0" VerticalAlignment="Center" Text="Password" />
+                    <ui:PasswordBox Grid.Row="3" Grid.Column="1" Margin="0,4" Password="{Binding EmailPassword, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                    PlaceholderText="Stored encrypted for your Windows account" />
+                    <TextBlock Grid.Row="4" Margin="0,0,12,0" VerticalAlignment="Center" Text="From" />
+                    <ui:TextBox Grid.Row="4" Grid.Column="1" Margin="0,4" PlaceholderText="replication@example.com" Text="{Binding EmailFrom, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Grid.Row="5" Margin="0,0,12,0" VerticalAlignment="Center" Text="Send to" />
+                    <ui:TextBox Grid.Row="5" Grid.Column="1" Margin="0,4" PlaceholderText="dba@example.com; oncall@example.com" Text="{Binding EmailTo, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Grid.Row="6" Grid.Column="1" Margin="0,4,0,0" Style="{StaticResource Hint}" Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                               Text="{Binding EmailProblem}" TextWrapping="Wrap" Visibility="{Binding EmailProblem, Converter={StaticResource EmptyToCollapsed}}" />
+                    <StackPanel Grid.Row="7" Grid.Column="1" Margin="0,8,0,0" Orientation="Horizontal">
+                        <ui:Button Appearance="Primary" Command="{Binding SaveEmailCommand}" Content="Save" Icon="{ui:SymbolIcon Save24}" />
+                        <ui:Button Margin="8,0,0,0" Command="{Binding SendTestEmailCommand}" Content="Send test email" Icon="{ui:SymbolIcon Send24}" />
+                    </StackPanel>
+                    <StackPanel Grid.Row="8" Grid.Column="1" Margin="0,8,0,0">
+                        <TextBlock Text="{Binding EmailMessage}" TextWrapping="Wrap" Visibility="{Binding EmailMessage, Converter={StaticResource EmptyToCollapsed}}" />
+                        <TextBlock Margin="0,4,0,0" Style="{StaticResource Hint}" Text="{Binding Alerts.LastEmailStatus}" TextWrapping="Wrap"
+                                   Visibility="{Binding Alerts.LastEmailStatus, Converter={StaticResource EmptyToCollapsed}}" />
+                    </StackPanel>
+                </Grid>
+            </ui:CardExpander>
+
+            <ui:CardControl Margin="0,8,0,0" Icon="{ui:SymbolIcon MailAlert24}">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock FontWeight="SemiBold" Text="Email alerts from SQL Server" />
+                        <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                                   Text="SQL Server Agent emails you through Database Mail when an agent fails, even when this app isn't running. Set it up on several servers at once." />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:Button Command="{Binding SetUpServerAlertsCommand}" Content="Set up…" />
+            </ui:CardControl>
+
             <TextBlock Margin="0,32,0,0" Style="{StaticResource SectionTitle}" Text="Replication in plain words" />
             <Border Style="{StaticResource Panel}">
                 <StackPanel>
@@ -86,6 +213,8 @@
                     <TextBlock Style="{StaticResource Definition}" Text="Changes the distributor holds for a transactional subscriber that it hasn't delivered yet. A growing number means the Distribution Agent is paused or can't keep up." />
                     <TextBlock Style="{StaticResource Term}" Text="Reinitialize" />
                     <TextBlock Style="{StaticResource Definition}" Text="Reloads a subscriber from a new snapshot. Use it to recover when a subscriber falls too far behind or its data no longer matches." />
+                    <TextBlock Style="{StaticResource Term}" Text="Database Mail and operators" />
+                    <TextBlock Style="{StaticResource Definition}" Text="Database Mail is SQL Server's own way to send email through your mail server. An operator is a named list of people that SQL Server Agent notifies. Replication alerts email the operator when an agent fails, or when a delay or expiry limit is passed, even when this app is closed." />
                 </StackPanel>
             </Border>
 

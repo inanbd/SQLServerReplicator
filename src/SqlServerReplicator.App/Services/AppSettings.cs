@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Text.Json;
 using SqlServerReplicator.Core.Abstractions;
+using SqlServerReplicator.Core.Alerts;
 
 namespace SqlServerReplicator.App.Services;
 
@@ -11,10 +13,18 @@ public enum AppTheme
 }
 
 /// <summary>Typed access to the app's saved preferences.</summary>
-public sealed class AppSettings(ISettingsStore store)
+public sealed class AppSettings(ISettingsStore store, ICredentialProtector protector)
 {
     private const string ThemeKey = "ui.theme";
     private const string RefreshKey = "monitor.refreshSeconds";
+    private const string AlertsKey = "alerts";
+    private const string EmailPasswordKey = "alerts.email.password";
+    private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
+
+    /// <summary>Raised after the alert preferences are saved.</summary>
+    public event EventHandler? AlertsChanged;
+
+    public AlertPreferences Alerts { get; private set; } = new();
 
     public AppTheme Theme { get; private set; } = AppTheme.System;
     public int RefreshSeconds { get; private set; } = 30;
@@ -30,6 +40,45 @@ public sealed class AppSettings(ISettingsStore store)
         {
             RefreshSeconds = seconds;
         }
+
+        Alerts = await LoadAlertsAsync();
+    }
+
+    private async Task<AlertPreferences> LoadAlertsAsync()
+    {
+        AlertPreferences alerts;
+        try
+        {
+            alerts = await store.GetAsync(AlertsKey) is { } json ? JsonSerializer.Deserialize<AlertPreferences>(json, Json) ?? new() : new();
+        }
+        catch (JsonException)
+        {
+            alerts = new();
+        }
+
+        string? password = null;
+        if (await store.GetAsync(EmailPasswordKey) is { Length: > 0 } protectedPassword)
+        {
+            try
+            {
+                password = protector.Unprotect(protectedPassword);
+            }
+            catch (Exception)
+            {
+                // Saved by another Windows account or computer: the person enters it again.
+            }
+        }
+
+        return alerts with { Email = alerts.Email with { Password = password } };
+    }
+
+    /// <summary>Saves the preferences. The mail password is stored encrypted, apart from the rest.</summary>
+    public async Task SetAlertsAsync(AlertPreferences alerts)
+    {
+        Alerts = alerts;
+        await store.SetAsync(AlertsKey, JsonSerializer.Serialize(alerts with { Email = alerts.Email with { Password = null } }, Json));
+        await store.SetAsync(EmailPasswordKey, string.IsNullOrEmpty(alerts.Email.Password) ? null : protector.Protect(alerts.Email.Password));
+        AlertsChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public async Task SetThemeAsync(AppTheme theme)

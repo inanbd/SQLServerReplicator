@@ -13,6 +13,7 @@ namespace SqlServerReplicator.App;
 public partial class App : Application
 {
     private ServiceProvider? _services;
+    private bool _exiting;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -42,10 +43,71 @@ public partial class App : Application
         MainWindow = window;
         ShutdownMode = ShutdownMode.OnMainWindowClose;
         _services.GetRequiredService<ThemeService>().Apply(settings.Theme, window);
+        SetUpBackgroundWatching(window, settings);
         window.Show();
 
         _services.GetRequiredService<OverviewState>().SetAutoRefresh(settings.RefreshSeconds);
         await _services.GetRequiredService<DashboardViewModel>().OnNavigatedToAsync();
+    }
+
+    /// <summary>
+    /// Alerts come from the notification-area icon. With "keep watching" on, closing the window only
+    /// hides it, so the status keeps refreshing and alerts keep coming; "Exit" on the icon ends the app.
+    /// </summary>
+    private void SetUpBackgroundWatching(MainWindow window, AppSettings settings)
+    {
+        var services = _services!;
+        var tray = services.GetRequiredService<TrayService>();
+        services.GetRequiredService<AlertService>();
+        if (settings.Alerts.DesktopNotifications || settings.Alerts.KeepRunningInBackground)
+        {
+            tray.Show();
+        }
+
+        settings.AlertsChanged += (_, _) =>
+        {
+            if (settings.Alerts.DesktopNotifications || settings.Alerts.KeepRunningInBackground)
+            {
+                tray.Show();
+            }
+        };
+        tray.OpenRequested += (_, _) =>
+        {
+            window.Show();
+            if (window.WindowState == WindowState.Minimized)
+            {
+                window.WindowState = WindowState.Normal;
+            }
+
+            window.Activate();
+        };
+        tray.ExitRequested += (_, _) =>
+        {
+            _exiting = true;
+            window.Close();
+        };
+
+        // Signing out or shutting Windows down must close the app, not hide it.
+        SessionEnding += (_, _) => _exiting = true;
+
+        var told = false;
+        window.Closing += (_, args) =>
+        {
+            if (_exiting || !settings.Alerts.KeepRunningInBackground)
+            {
+                return;
+            }
+
+            args.Cancel = true;
+            window.Hide();
+            tray.Show();
+            if (!told)
+            {
+                told = true;
+                tray.Notify(new Core.Alerts.AlertNotification(Core.Alerts.AlertLevel.Recovered, "Still watching replication",
+                    "SQL Server Replicator keeps checking in the background. Click its icon to open it, or right-click it to exit."));
+            }
+        };
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -83,6 +145,9 @@ public partial class App : Application
         services.AddSingleton<NavigationService>();
         services.AddSingleton<WizardLauncher>();
         services.AddSingleton<QuickActions>();
+        services.AddSingleton<EmailSender>();
+        services.AddSingleton<TrayService>();
+        services.AddSingleton<AlertService>();
 
         // Pages
         services.AddSingleton<DashboardViewModel>();

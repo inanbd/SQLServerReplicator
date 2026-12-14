@@ -137,6 +137,9 @@
                                            CommandParameter="{Binding}" Content="Stop using the remote distributor…" Icon="{ui:SymbolIcon PlugDisconnected24}"
                                            Visibility="{Binding CanStopUsingDistributor, Converter={StaticResource BoolToVisibility}}" />
                                 <ui:Button Margin="0,0,8,8"
+                                           Command="{Binding DataContext.SetUpEmailAlertsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                           CommandParameter="{Binding}" Content="Email alerts…" Icon="{ui:SymbolIcon MailAlert24}" />
+                                <ui:Button Margin="0,0,8,8"
                                            Command="{Binding DataContext.CheckCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                            CommandParameter="{Binding}" Content="Check now" Icon="{ui:SymbolIcon ArrowSync24}" />
                                 <ui:Button Margin="0,0,8,8"
