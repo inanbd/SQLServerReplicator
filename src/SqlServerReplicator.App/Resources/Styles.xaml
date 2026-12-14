@@ -51,16 +51,6 @@
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
     </Style>
-    <Style x:Key="Mono" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
-        <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Courier New" />
-        <Setter Property="FontSize" Value="12" />
-        <Setter Property="IsReadOnly" Value="True" />
-        <Setter Property="TextWrapping" Value="NoWrap" />
-        <Setter Property="AcceptsReturn" Value="True" />
-        <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
-        <Setter Property="HorizontalScrollBarVisibility" Value="Auto" />
-        <Setter Property="VerticalContentAlignment" Value="Top" />
-    </Style>
 
     <!--  A plain bordered panel used for content sections  -->
     <Style x:Key="Panel" TargetType="Border">

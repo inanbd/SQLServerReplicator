@@ -13,6 +13,18 @@
                 <ResourceDictionary Source="/Resources/Templates.xaml" />
                 <ResourceDictionary Source="/Views/Wizards/WizardTemplates.xaml" />
             </ResourceDictionary.MergedDictionaries>
+
+            <!--  Styles based on WPF-UI control styles live here so StaticResource can resolve them.  -->
+            <Style x:Key="Mono" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+                <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Courier New" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="IsReadOnly" Value="True" />
+                <Setter Property="TextWrapping" Value="NoWrap" />
+                <Setter Property="AcceptsReturn" Value="True" />
+                <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+                <Setter Property="HorizontalScrollBarVisibility" Value="Auto" />
+                <Setter Property="VerticalContentAlignment" Value="Top" />
+            </Style>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

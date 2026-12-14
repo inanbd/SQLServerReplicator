@@ -34,6 +34,8 @@ public sealed partial class ServerItemViewModel(ServerRegistration registration)
         ? $"{Info.VersionName} · {Info.Edition}"
         : Registration.VersionText is not null ? $"{Registration.VersionText} · {Registration.EditionText}" : "Not checked yet";
 
+    public bool IsChecking => State == ConnectionState.Checking;
+
     public string StatusText => State switch
     {
         ConnectionState.Checking => "Checking…",
@@ -101,6 +103,7 @@ public sealed partial class ServerItemViewModel(ServerRegistration registration)
     {
         OnPropertyChanged(nameof(StatusText));
         OnPropertyChanged(nameof(Health));
+        OnPropertyChanged(nameof(IsChecking));
     }
 
     partial void OnInfoChanged(ServerInfo? value)

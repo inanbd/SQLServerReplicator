@@ -156,6 +156,9 @@ public abstract partial class WizardViewModel : ObservableObject
     private async Task FollowUpAsync()
     {
         CloseRequested?.Invoke(this, true);
+
+        // Let this window's modal loop finish before the next wizard opens.
+        await Task.Yield();
         await OnFollowUpAsync();
     }
 
