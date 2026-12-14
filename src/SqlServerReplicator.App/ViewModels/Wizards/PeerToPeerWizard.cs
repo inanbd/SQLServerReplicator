@@ -606,6 +606,7 @@ public sealed partial class PeerSettingsStep : WizardStep
 
     public override Task OnEnterAsync()
     {
+        AgentAccount.RemoteDistributor = WizardHelpers.RemoteDistributorOf(_source.Info);
         OnPropertyChanged(nameof(IsExtending));
         OnPropertyChanged(nameof(Description));
         if (_nodes.Existing is { } existing)

@@ -197,7 +197,7 @@ public static class MergeScriptBuilder
                     $"Password for SQL login '{r.SubscriberConnection.Login}' on subscriber {r.SubscriberReplicationName}");
         }
 
-        agent.Arg("publisher_security_mode", 1);
+        r.AgentSecurity.ApplyPublisherConnection(agent, r.PublisherReplicationName);
         r.Schedule.ApplyTo(agent, onDemandType: 2);
 
         yield return StepFactory.Exec(r.Publisher, r.PublisherDatabase,

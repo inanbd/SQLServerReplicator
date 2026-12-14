@@ -32,7 +32,12 @@ public static class PrerequisiteChecker
             ? new PrerequisiteCheck(CheckSeverity.Passed, $"{server.Edition} can publish {type.DisplayName().ToLowerInvariant()} replication")
             : new PrerequisiteCheck(CheckSeverity.Blocker, $"This server can't publish {type.DisplayName().ToLowerInvariant()} replication", publish.Reason));
 
-        if (server.AgentState == AgentServiceState.Stopped)
+        if (server.UsesRemoteDistributor)
+        {
+            // The Log Reader and Snapshot Agents run on the distributor, so this server's own
+            // SQL Server Agent doesn't matter for publishing.
+        }
+        else if (server.AgentState == AgentServiceState.Stopped)
         {
             checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, "SQL Server Agent is stopped",
                 "Replication agents run as SQL Server Agent jobs. Start the \"SQL Server Agent\" service (SQL Server Configuration Manager or services.msc), set it to start automatically, then check again."));
@@ -59,7 +64,7 @@ public static class PrerequisiteChecker
         else if (server.UsesRemoteDistributor)
         {
             checks.Add(new PrerequisiteCheck(CheckSeverity.Info, $"Uses the distributor on {server.Distributor.DistributorServer}",
-                "Register that server too so its agents and latency appear on the dashboard."));
+                "The replication agents run there, so SQL Server Agent must be running on that server. Register it in this app too, so its agents and latency appear on the dashboard."));
         }
         else
         {

@@ -621,6 +621,7 @@ public sealed partial class BulkOptionsStep : WizardStep
 
     public override Task OnEnterAsync()
     {
+        AgentAccount.RemoteDistributor = WizardHelpers.RemoteDistributorOf(_source.Info);
         var mode = _source.Mode;
         if (_schedulesFor != mode)
         {

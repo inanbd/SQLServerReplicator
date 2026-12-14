@@ -61,7 +61,7 @@
                     <TextBlock Style="{StaticResource Term}" Text="Subscriber" />
                     <TextBlock Style="{StaticResource Definition}" Text="A server and database that receives a copy and is kept up to date." />
                     <TextBlock Style="{StaticResource Term}" Text="Distributor" />
-                    <TextBlock Style="{StaticResource Definition}" Text="The server that stores changes on their way from publisher to subscribers and runs most of the agents. Often the publisher is its own distributor." />
+                    <TextBlock Style="{StaticResource Definition}" Text="The server that stores changes on their way from publisher to subscribers and runs most of the agents. Often the publisher is its own distributor. A distributor on a separate server takes that work off busy publishers and can serve several of them; publishers connect to it with its administrative password." />
                     <TextBlock Style="{StaticResource Term}" Text="Publication and articles" />
                     <TextBlock Style="{StaticResource Definition}" Text="A publication is a named set of tables (articles) from one database. Subscribers subscribe to a publication." />
                     <TextBlock Style="{StaticResource Term}" Text="Snapshot" />

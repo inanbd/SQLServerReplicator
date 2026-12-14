@@ -13,6 +13,8 @@ namespace SqlServerReplicator.Tests.Integration;
 ///   REPLICATOR_TEST_SQL_SERVER    address, e.g. localhost or SQL01\DEV
 ///   REPLICATOR_TEST_SQL_USER      SQL login (omit for Windows authentication)
 ///   REPLICATOR_TEST_SQL_PASSWORD  its password
+///   REPLICATOR_TEST_SQL_SERVER2   optional second server for multi-server tests (remote distributor);
+///                                 it uses the same login, and must not have distribution set up
 /// </summary>
 public sealed class SqlServerFixture : IAsyncLifetime
 {
@@ -36,15 +38,35 @@ public sealed class SqlServerFixture : IAsyncLifetime
             Password = Environment.GetEnvironmentVariable("REPLICATOR_TEST_SQL_PASSWORD"),
             TrustServerCertificate = true,
         };
+
+        var address2 = Environment.GetEnvironmentVariable("REPLICATOR_TEST_SQL_SERVER2");
+        if (!string.IsNullOrWhiteSpace(address2))
+        {
+            Server2 = new ServerRegistration
+            {
+                DisplayName = "Second integration test server",
+                Address = address2,
+                Authentication = Server.Authentication,
+                UserName = Server.UserName,
+                Password = Server.Password,
+                TrustServerCertificate = true,
+            };
+        }
     }
 
     public ServerRegistration? Server { get; }
+
+    /// <summary>The optional second server; null unless REPLICATOR_TEST_SQL_SERVER2 is set.</summary>
+    public ServerRegistration? Server2 { get; }
     public SqlConnectionFactory Connections { get; } = new();
     public ServerInspector Inspector => new(Connections);
     public ScriptRunner Runner => new(Connections);
     public ServerInfo Info { get; private set; } = null!;
     public ScriptTarget Target => ScriptTarget.For(Server!);
-    public IReadOnlyDictionary<Guid, ServerRegistration> Servers => new Dictionary<Guid, ServerRegistration> { [Server!.Id] = Server };
+    public ScriptTarget Target2 => ScriptTarget.For(Server2!);
+
+    public IReadOnlyDictionary<Guid, ServerRegistration> Servers =>
+        new[] { Server, Server2 }.OfType<ServerRegistration>().ToDictionary(s => s.Id);
 
     public async ValueTask InitializeAsync()
     {
@@ -88,6 +110,16 @@ public sealed class SqlServerFixture : IAsyncLifetime
         }
     }
 
+    /// <summary>Skips the calling test unless a second server is configured too.</summary>
+    public void RequireSecondServer()
+    {
+        RequireServer();
+        if (Server2 is null)
+        {
+            Assert.Skip("Set REPLICATOR_TEST_SQL_SERVER2 to run tests that need two servers.");
+        }
+    }
+
     /// <summary>
     /// Runs a script and asserts it succeeded. Steps that may fail without stopping the script
     /// (best-effort guards) must still succeed here unless <paramref name="allowWarnings"/> is set,
@@ -106,17 +138,17 @@ public sealed class SqlServerFixture : IAsyncLifetime
         return result;
     }
 
-    public async Task ExecAsync(string sql, string database = "master")
+    public async Task ExecAsync(string sql, string database = "master", ServerRegistration? server = null)
     {
-        await using var connection = Connections.Create(Server!, database);
+        await using var connection = Connections.Create(server ?? Server!, database);
         await connection.OpenAsync();
         await using var command = new SqlCommand(sql, connection) { CommandTimeout = 120 };
         await command.ExecuteNonQueryAsync();
     }
 
-    public async Task<T?> ScalarAsync<T>(string sql, string database = "master")
+    public async Task<T?> ScalarAsync<T>(string sql, string database = "master", ServerRegistration? server = null)
     {
-        await using var connection = Connections.Create(Server!, database);
+        await using var connection = Connections.Create(server ?? Server!, database);
         await connection.OpenAsync();
         await using var command = new SqlCommand(sql, connection);
         var value = await command.ExecuteScalarAsync();
@@ -147,13 +179,13 @@ public sealed class SqlServerFixture : IAsyncLifetime
         Assert.Fail($"Timed out after {timeout.TotalSeconds:0} s waiting for: {description}");
     }
 
-    public Task<int> CountRowsAsync(string database, string table) =>
-        ScalarAsync<int>($"SELECT COUNT(*) FROM {table};", database);
+    public Task<int> CountRowsAsync(string database, string table, ServerRegistration? server = null) =>
+        ScalarAsync<int>($"SELECT COUNT(*) FROM {table};", database, server);
 
-    public async Task CreateSourceDatabaseAsync(string database)
+    public async Task CreateSourceDatabaseAsync(string database, ServerRegistration? server = null)
     {
-        await DropDatabaseAsync(database);
-        await ExecAsync($"CREATE DATABASE {TSql.QuoteName(database)};");
+        await DropDatabaseAsync(database, server);
+        await ExecAsync($"CREATE DATABASE {TSql.QuoteName(database)};", server: server);
         await ExecAsync(
             """
             CREATE TABLE dbo.Customers (Id int IDENTITY PRIMARY KEY, Name nvarchar(100) NOT NULL);
@@ -165,15 +197,16 @@ public sealed class SqlServerFixture : IAsyncLifetime
             EXEC (N'CREATE SCHEMA archive');
             EXEC (N'CREATE TABLE archive.Orders (Id int PRIMARY KEY, Amount decimal(10,2) NOT NULL)');
             EXEC (N'INSERT archive.Orders VALUES (100, 1.00)');
-            """, database);
+            """, database, server);
     }
 
     /// <summary>
     /// Removes everything a test may have left behind for a database, even after a failure part-way:
-    /// its agent jobs, its replication metadata at the publisher and the distributor, and the
-    /// database itself. Safe to call for databases that do not exist.
+    /// its agent jobs and its replication metadata at the distributor (the main test server), its
+    /// replication metadata at the publisher, and the database itself. Safe to call for databases that
+    /// do not exist. <paramref name="server"/> is where the database lives (default: the main test server).
     /// </summary>
-    public async Task DropDatabaseAsync(string database)
+    public async Task DropDatabaseAsync(string database, ServerRegistration? server = null)
     {
         // REPLICATOR_TEST_KEEP=1 leaves everything in place, to investigate a failing test.
         if (Environment.GetEnvironmentVariable("REPLICATOR_TEST_KEEP") == "1")
@@ -181,8 +214,12 @@ public sealed class SqlServerFixture : IAsyncLifetime
             return;
         }
 
+        server ??= Server!;
         var literal = TSql.Literal(database);
         var name = TSql.QuoteName(database);
+        var publisher = TSql.Literal(await ScalarAsync<string>("SELECT @@SERVERNAME;", server: server));
+
+        // Agents run at the distributor, which is the main test server for every test publisher.
         await ExecAsync(
             $"""
             DECLARE @db sysname = {literal}, @job uniqueidentifier;
@@ -196,16 +233,24 @@ public sealed class SqlServerFixture : IAsyncLifetime
                     EXEC msdb.dbo.sp_stop_job @job_id = @job;
                 EXEC msdb.dbo.sp_delete_job @job_id = @job;
             END;
+            """);
 
+        await ExecAsync(
+            $"""
+            DECLARE @db sysname = {literal};
             IF DB_ID(@db) IS NOT NULL
             BEGIN
                 BEGIN TRY EXEC sys.sp_removedbreplication @dbname = @db; END TRY BEGIN CATCH END CATCH;
                 ALTER DATABASE {name} SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
                 DROP DATABASE {name};
             END;
+            """, server: server);
 
-            DECLARE @distdb sysname, @publisher sysname = @@SERVERNAME, @sql nvarchar(max);
-            EXEC sys.sp_helpdistributor @distribdb = @distdb OUTPUT;
+        await ExecAsync(
+            $"""
+            DECLARE @db sysname = {literal}, @publisher sysname = {publisher}, @distdb sysname, @sql nvarchar(max);
+            IF OBJECT_ID(N'msdb.dbo.MSdistpublishers', N'U') IS NOT NULL
+                SELECT @distdb = distribution_db FROM msdb.dbo.MSdistpublishers WHERE UPPER(name) = UPPER(@publisher);
             IF @distdb IS NOT NULL
             BEGIN
                 SET @sql = N'EXEC ' + QUOTENAME(@distdb) + N'.sys.sp_removedistpublisherdbreplication @publisher = @publisher, @publisher_db = @db;';
@@ -230,8 +275,8 @@ public sealed class SqlServerFixture : IAsyncLifetime
     public async Task<int> CountAgentJobsAsync(string database) =>
         await ScalarAsync<int>($"SELECT COUNT(*) FROM msdb.dbo.sysjobs WHERE CHARINDEX({TSql.Literal(database)}, name) > 0 AND category_id BETWEEN 10 AND 20");
 
-    public async Task<IReadOnlyList<ArticleSelection>> EligibleArticlesAsync(string database, ReplicationType type) =>
-        (await Inspector.GetTablesAsync(Server!, database))
+    public async Task<IReadOnlyList<ArticleSelection>> EligibleArticlesAsync(string database, ReplicationType type, ServerRegistration? server = null) =>
+        (await Inspector.GetTablesAsync(server ?? Server!, database))
             .Where(t => Core.Capabilities.ArticleEligibility.Evaluate(t, type).IsSupported)
             .Select(ArticleSelection.From)
             .ToList();

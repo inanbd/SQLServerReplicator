@@ -271,10 +271,11 @@ public static class PeerToPeerScriptBuilder
         if (node.CreateLogReaderAgent)
         {
             yield return StepFactory.Exec(p, db, $"Create the Log Reader Agent for {node.DisplayName}",
-                new ProcCall("sys.sp_addlogreader_agent")
-                    .Arg("job_login", r.AgentSecurity.JobLogin)
-                    .Secret("job_password", r.AgentSecurity.JobPassword, r.AgentSecurity.PasswordLabel)
-                    .Arg("publisher_security_mode", 1));
+                r.AgentSecurity.ApplyPublisherConnection(
+                    new ProcCall("sys.sp_addlogreader_agent")
+                        .Arg("job_login", r.AgentSecurity.JobLogin)
+                        .Secret("job_password", r.AgentSecurity.JobPassword, r.AgentSecurity.PasswordLabel),
+                    node.DisplayName));
         }
 
         var publication = new ProcCall("sys.sp_addpublication")
