@@ -115,6 +115,11 @@
                                        Command="{Binding AddSubscribersCommand}" CommandParameter="{Binding Selected}"
                                        Content="Add subscribers" Icon="{ui:SymbolIcon PeopleAdd24}" />
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                       Command="{Binding ChangeTablesCommand}" CommandParameter="{Binding Selected}"
+                                       Visibility="{Binding Selected.CanChangeTables, Converter={StaticResource BoolToVisibility}}"
+                                       Content="Change tables and filters…" Icon="{ui:SymbolIcon TableEdit24}"
+                                       ToolTip="Add or remove tables, or choose which rows and columns are replicated, without recreating the publication." />
+                            <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                                        Command="{Binding GenerateSnapshotCommand}" CommandParameter="{Binding Selected}"
                                        Content="Create a new snapshot" Icon="{ui:SymbolIcon Camera24}"
                                        ToolTip="Takes a fresh copy of the published tables. New or reinitialized subscribers start from it." />

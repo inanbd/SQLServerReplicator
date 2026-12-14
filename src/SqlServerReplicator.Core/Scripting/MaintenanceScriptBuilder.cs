@@ -93,7 +93,7 @@ public static class MaintenanceScriptBuilder
     /// subscribers may need that snapshot) or stop it (when the publication is going away).
     /// Does nothing when the agent is idle or lives on another server.
     /// </summary>
-    private static ScriptStep SnapshotAgentGuard(ScriptTarget publisher, string database, string publication, bool stop)
+    internal static ScriptStep SnapshotAgentGuard(ScriptTarget publisher, string database, string publication, bool stop)
     {
         var sql =
             "DECLARE @job_id uniqueidentifier = (SELECT TOP (1) j.job_id FROM dbo.syspublications AS p\n" +
@@ -210,6 +210,35 @@ public static class MaintenanceScriptBuilder
     }
 
     /// <summary>
+    /// Declares <c>@job_id</c> as the publication database's Log Reader Agent job when that job lives
+    /// on this server (a local distributor); otherwise <c>@job_id</c> is NULL. Runs in the publication database.
+    /// </summary>
+    private const string FindLogReaderJob =
+        "DECLARE @agents TABLE (id int, name nvarchar(100), publisher_security_mode smallint, publisher_login sysname NULL,\n" +
+        "    publisher_password nvarchar(524) NULL, job_id uniqueidentifier NULL, job_login nvarchar(512) NULL, job_password sysname NULL);\n" +
+        "INSERT INTO @agents EXEC sys.sp_helplogreader_agent;\n" +
+        "DECLARE @job_id uniqueidentifier = (SELECT TOP (1) a.job_id FROM @agents AS a JOIN msdb.dbo.sysjobs AS j ON j.job_id = a.job_id);\n";
+
+    /// <summary>
+    /// Pauses the database's Log Reader Agent for changes that need the transaction log to
+    /// themselves. Pair it with <see cref="ResumeLogReader"/>, which runs even if a step in between fails.
+    /// </summary>
+    internal static ScriptStep PauseLogReader(ScriptTarget publisher, string database) =>
+        StepFactory.Sql(publisher, database, "Pause the Log Reader Agent",
+            FindLogReaderJob +
+            $"IF @job_id IS NOT NULL AND {JobIsRunning}\n" +
+            "BEGIN\n" +
+            Indent(StopJobAndWait, "    ") +
+            "END;", continueOnError: true);
+
+    /// <summary>Starts the database's Log Reader Agent again; runs even after an earlier failure.</summary>
+    internal static ScriptStep ResumeLogReader(ScriptTarget publisher, string database) =>
+        StepFactory.Sql(publisher, database, "Start the Log Reader Agent again",
+            FindLogReaderJob +
+            $"IF @job_id IS NOT NULL AND NOT {JobIsRunning}\n" +
+            "    EXEC msdb.dbo.sp_start_job @job_id = @job_id;") with { AlwaysRun = true };
+
+    /// <summary>
     /// Runs in the publication database. Finds the database's Log Reader Agent job and stops it,
     /// but only when the publication being removed is the last transactional one and the job lives
     /// on this server (a local distributor). Otherwise it does nothing.
@@ -218,10 +247,7 @@ public static class MaintenanceScriptBuilder
         $"IF EXISTS (SELECT 1 FROM dbo.syspublications WHERE name = {publicationLiteral} AND repl_freq = 0)\n" +
         $"   AND NOT EXISTS (SELECT 1 FROM dbo.syspublications WHERE name <> {publicationLiteral} AND repl_freq = 0)\n" +
         "BEGIN\n" +
-        "    DECLARE @agents TABLE (id int, name nvarchar(100), publisher_security_mode smallint, publisher_login sysname NULL,\n" +
-        "        publisher_password nvarchar(524) NULL, job_id uniqueidentifier NULL, job_login nvarchar(512) NULL, job_password sysname NULL);\n" +
-        "    INSERT INTO @agents EXEC sys.sp_helplogreader_agent;\n" +
-        "    DECLARE @job_id uniqueidentifier = (SELECT TOP (1) a.job_id FROM @agents AS a JOIN msdb.dbo.sysjobs AS j ON j.job_id = a.job_id);\n" +
+        Indent(FindLogReaderJob, "    ") +
         $"    IF @job_id IS NOT NULL AND {JobIsRunning}\n" +
         "    BEGIN\n" +
         Indent(StopJobAndWait, "        ") +

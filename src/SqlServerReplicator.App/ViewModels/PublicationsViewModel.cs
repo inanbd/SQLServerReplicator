@@ -91,6 +91,17 @@ public sealed partial class PublicationsViewModel : ObservableObject, IPageViewM
         row is null ? Task.CompletedTask : _launcher.NewSubscriptionAsync(_catalog.FindByName(row.Status.Publisher), row.Status.PublisherDatabase, row.Name);
 
     [RelayCommand]
+    private Task ChangeTablesAsync(PublicationRow? row)
+    {
+        if (row is not { CanChangeTables: true } || _actions.RequireServer(row.Status.Publisher, "change this publication") is not { } publisher)
+        {
+            return Task.CompletedTask;
+        }
+
+        return _launcher.EditPublicationAsync(publisher, row.Status.PublisherDatabase, row.Name, row.Status.Type);
+    }
+
+    [RelayCommand]
     private async Task GenerateSnapshotAsync(PublicationRow? row)
     {
         if (row is null || _actions.RequireServer(row.Status.Publisher, "create a snapshot") is not { } publisher)

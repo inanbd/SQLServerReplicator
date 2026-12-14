@@ -1,5 +1,6 @@
 using Microsoft.Data.SqlClient;
 using SqlServerReplicator.Core.Models;
+using SqlServerReplicator.Core.Scripting;
 
 namespace SqlServerReplicator.SqlServer;
 
@@ -157,6 +158,145 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
 
         return new PublishingState(logReaderExists || hasTransactional, publications);
     }
+
+    /// <summary>The articles (tables) of a snapshot or transactional publication, with their filters.</summary>
+    public async Task<IReadOnlyList<ArticleInfo>> GetArticlesAsync(ServerRegistration server, string database, string publication, CancellationToken cancellationToken = default)
+    {
+        await using var connection = connections.Create(server, database);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(
+            """
+            SELECT a.artid, a.name, OBJECT_SCHEMA_NAME(a.objid) AS source_schema, OBJECT_NAME(a.objid) AS source_table,
+                   a.dest_owner, a.dest_table, CAST(a.filter_clause AS nvarchar(max)) AS filter_clause,
+                   (SELECT COUNT(*) FROM dbo.syssubscriptions AS s WHERE s.artid = a.artid AND s.srvid >= 0) AS subscription_count,
+                   (SELECT COUNT(*) FROM sys.columns AS c WHERE c.object_id = a.objid) AS table_columns
+            FROM dbo.sysarticles AS a
+            JOIN dbo.syspublications AS p ON p.pubid = a.pubid
+            WHERE p.name = @publication
+            ORDER BY source_schema, source_table;
+
+            SELECT ac.artid, c.name
+            FROM dbo.sysarticlecolumns AS ac
+            JOIN dbo.sysarticles AS a ON a.artid = ac.artid
+            JOIN dbo.syspublications AS p ON p.pubid = a.pubid
+            JOIN sys.columns AS c ON c.object_id = a.objid AND c.column_id = ac.colid
+            WHERE p.name = @publication
+            ORDER BY ac.artid, c.column_id;
+            """, connection);
+        command.Parameters.Add(new SqlParameter("@publication", System.Data.SqlDbType.NVarChar, 128) { Value = publication });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        var rows = new List<(int Id, string Name, string Schema, string Table, string? DestSchema, string? DestTable, string? Filter, int Subscriptions, int TableColumns)>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = new ColumnMap(reader);
+            rows.Add((row.Int("artid") ?? 0, row.String("name")!, row.String("source_schema") ?? "dbo", row.String("source_table") ?? row.String("name")!,
+                row.String("dest_owner"), row.String("dest_table"), row.String("filter_clause"), row.Int("subscription_count") ?? 0, row.Int("table_columns") ?? 0));
+        }
+
+        var columns = new Dictionary<int, List<string>>();
+        await reader.NextResultAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var id = reader.GetInt32(0);
+            if (!columns.TryGetValue(id, out var list))
+            {
+                columns[id] = list = [];
+            }
+
+            list.Add(reader.GetString(1));
+        }
+
+        return rows.Select(r =>
+        {
+            var published = columns.GetValueOrDefault(r.Id) ?? [];
+            return new ArticleInfo(
+                Name: r.Name,
+                SourceSchema: r.Schema,
+                SourceTable: r.Table,
+                DestinationSchema: string.IsNullOrEmpty(r.DestSchema) ? r.Schema : r.DestSchema,
+                DestinationTable: string.IsNullOrEmpty(r.DestTable) ? r.Table : r.DestTable,
+                RowFilter: string.IsNullOrWhiteSpace(r.Filter) ? null : r.Filter.Trim(),
+                Columns: published.Count > 0 && published.Count < r.TableColumns ? published : null,
+                SubscriptionCount: r.Subscriptions);
+        }).ToList();
+    }
+
+    /// <summary>The columns of a table, in table order.</summary>
+    public async Task<IReadOnlyList<ColumnInfo>> GetColumnsAsync(ServerRegistration server, string database, string schema, string table, CancellationToken cancellationToken = default)
+    {
+        await using var connection = connections.Create(server, database);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(
+            """
+            SELECT c.name, TYPE_NAME(c.user_type_id) AS type_name, c.max_length, c.precision, c.scale, c.is_nullable, c.is_identity, c.is_computed,
+                   CAST(CASE WHEN c.default_object_id <> 0 THEN 1 ELSE 0 END AS bit) AS has_default,
+                   CAST(CASE WHEN EXISTS (SELECT 1 FROM sys.index_columns AS ic JOIN sys.indexes AS i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+                                          WHERE i.is_primary_key = 1 AND ic.object_id = c.object_id AND ic.column_id = c.column_id)
+                        THEN 1 ELSE 0 END AS bit) AS is_pk
+            FROM sys.columns AS c
+            WHERE c.object_id = OBJECT_ID(QUOTENAME(@schema) + N'.' + QUOTENAME(@table))
+            ORDER BY c.column_id;
+            """, connection);
+        command.Parameters.Add(new SqlParameter("@schema", System.Data.SqlDbType.NVarChar, 128) { Value = schema });
+        command.Parameters.Add(new SqlParameter("@table", System.Data.SqlDbType.NVarChar, 128) { Value = table });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var list = new List<ColumnInfo>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = new ColumnMap(reader);
+            list.Add(new ColumnInfo(
+                Name: row.String("name")!,
+                TypeName: DescribeType(row.String("type_name") ?? "?", row.Int("max_length") ?? 0, row.Int("precision") ?? 0, row.Int("scale") ?? 0),
+                IsNullable: row.Bool("is_nullable"),
+                IsPrimaryKey: row.Bool("is_pk"),
+                IsIdentity: row.Bool("is_identity"),
+                IsComputed: row.Bool("is_computed"),
+                HasDefault: row.Bool("has_default")));
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// Checks a row filter against the table without running it (<c>sp_describe_first_result_set</c>
+    /// only compiles the query). Returns SQL Server's error message, or <c>null</c> when it is valid.
+    /// </summary>
+    public async Task<string?> ValidateRowFilterAsync(ServerRegistration server, string database, string schema, string table, string filter, CancellationToken cancellationToken = default)
+    {
+        if (FilterRules.ValidateRowFilter(filter) is { } ruleError)
+        {
+            return ruleError;
+        }
+
+        await using var connection = connections.Create(server, database);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand("EXEC sys.sp_describe_first_result_set @tsql = @query;", connection);
+        var query = $"SELECT 1 AS ok FROM {TSql.QuoteName(schema)}.{TSql.QuoteName(table)} WHERE ({filter.Trim()})";
+        command.Parameters.Add(new SqlParameter("@query", System.Data.SqlDbType.NVarChar, -1) { Value = query });
+        try
+        {
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+            }
+
+            return null;
+        }
+        catch (SqlException ex)
+        {
+            return ex.Message;
+        }
+    }
+
+    private static string DescribeType(string type, int maxLength, int precision, int scale) => type switch
+    {
+        "nvarchar" or "nchar" => maxLength == -1 ? $"{type}(max)" : $"{type}({maxLength / 2})",
+        "varchar" or "char" or "varbinary" or "binary" => maxLength == -1 ? $"{type}(max)" : $"{type}({maxLength})",
+        "decimal" or "numeric" => $"{type}({precision},{scale})",
+        "datetime2" or "time" or "datetimeoffset" => $"{type}({scale})",
+        _ => type,
+    };
 
     /// <summary>All snapshot and transactional publications on the server.</summary>
     public async Task<IReadOnlyList<PublicationInfo>> GetPublicationsAsync(ServerRegistration server, ServerInfo info, CancellationToken cancellationToken = default)

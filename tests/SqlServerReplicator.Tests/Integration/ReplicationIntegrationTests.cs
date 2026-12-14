@@ -353,12 +353,17 @@ public sealed class ReplicationIntegrationTests(SqlServerFixture sql)
             StepFactory.Sql(t, "master", "Optional failure", "RAISERROR('ignored', 16, 1);", continueOnError: true),
             StepFactory.Sql(t, "master", "Hard failure", "RAISERROR('Boom', 16, 1);"),
             StepFactory.Sql(t, "master", "Never runs", "SELECT 1;"),
+            StepFactory.Sql(t, "master", "Clean-up still runs", "PRINT N'cleaned up';") with { AlwaysRun = true },
+            StepFactory.Sql(t, "master", "Failing clean-up is only a warning", "RAISERROR('cleanup failed', 16, 1);") with { AlwaysRun = true },
         ]);
 
         var result = await sql.Runner.RunAsync(script, sql.Servers, cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.False(result.Succeeded);
-        Assert.Equal([StepState.Succeeded, StepState.Warning, StepState.Failed, StepState.Skipped], result.Steps.Select(s => s.State));
+        Assert.Equal(
+            [StepState.Succeeded, StepState.Warning, StepState.Failed, StepState.Skipped, StepState.Succeeded, StepState.Warning],
+            result.Steps.Select(s => s.State));
+        Assert.Contains("cleaned up", result.Log);
         Assert.Contains("Boom", result.ErrorMessage);
         Assert.DoesNotContain("it's secret", result.Log);
     }

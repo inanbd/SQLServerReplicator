@@ -283,14 +283,19 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
             <Grid Margin="0,0,0,10">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="280" />
+                    <ColumnDefinition Width="240" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <ui:TextBox Icon="{ui:SymbolIcon Search24}" PlaceholderText="Filter tables" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" />
-                <TextBlock Grid.Column="1" Margin="16,0" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding CountText}" />
+                <TextBlock Grid.Column="1" Margin="16,0" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding CountText}"
+                           TextTrimming="CharacterEllipsis" />
                 <StackPanel Grid.Column="2" Orientation="Horizontal">
                     <ui:Button Margin="0,0,8,0" Command="{Binding SelectAllCommand}" Content="Select all" />
                     <ui:Button Command="{Binding SelectNoneCommand}" Content="Select none" />
@@ -319,21 +324,104 @@
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="120" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="100" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
-                                    <CheckBox Content="{Binding Name}" IsChecked="{Binding IsSelected}" IsEnabled="{Binding IsEligible}" />
+                                    <CheckBox Content="{Binding Name}" IsChecked="{Binding IsSelected}" IsEnabled="{Binding CanToggle}" />
                                     <TextBlock Margin="28,0,0,0" FontSize="12" Foreground="{DynamicResource SystemFillColorCautionBrush}" Text="{Binding Reason}"
                                                TextWrapping="Wrap" Visibility="{Binding Reason, Converter={StaticResource EmptyToCollapsed}}" />
+                                    <TextBlock Margin="28,0,0,0" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding FilterText}"
+                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding FilterText}"
+                                               Visibility="{Binding FilterText, Converter={StaticResource EmptyToCollapsed}}" />
+                                    <TextBlock Margin="28,0,0,0" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"
+                                               Text="{Binding ChangeText}" Visibility="{Binding ChangeText, Converter={StaticResource EmptyToCollapsed}}" />
                                 </StackPanel>
-                                <TextBlock Grid.Column="1" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding RowsText}"
+                                <ui:Button Grid.Column="1" Margin="8,0" VerticalAlignment="Center" Appearance="Transparent"
+                                           Command="{Binding DataContext.EditFilterCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
+                                           Content="Filter…" Icon="{ui:SymbolIcon Filter24}" ToolTip="Choose which rows and columns of this table are replicated."
+                                           Visibility="{Binding CanFilter, Converter={StaticResource BoolToVisibility}}" />
+                                <TextBlock Grid.Column="2" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding RowsText}"
                                            TextAlignment="Right" />
                             </Grid>
                         </DataTemplate>
                     </ListBox.ItemTemplate>
                 </ListBox>
             </Border>
+            <ContentControl Grid.Row="0" Grid.RowSpan="2" Grid.Column="1" Width="360" Margin="16,0,0,0" Content="{Binding FilterEditor}" Focusable="False"
+                            Visibility="{Binding FilterEditor, Converter={StaticResource EmptyToCollapsed}}" />
         </Grid>
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type w:ArticleFilterEditor}">
+        <Border Padding="16" Style="{StaticResource Panel}">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Style="{StaticResource SectionTitle}" Text="{Binding TableName, StringFormat='Filter {0}'}" TextTrimming="CharacterEllipsis" />
+
+                <StackPanel Grid.Row="1">
+                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Only replicate rows where" />
+                    <TextBox MinHeight="56" AcceptsReturn="True" FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="12" TextWrapping="Wrap"
+                             Text="{Binding RowFilter, UpdateSourceTrigger=PropertyChanged}" ToolTip="A condition on this table's columns, as in a WHERE clause (without the word WHERE)." />
+                    <TextBlock Style="{StaticResource Hint}" Text="For example: [Region] = N'EU' AND [IsActive] = 1. Leave empty to replicate every row." />
+                </StackPanel>
+
+                <StackPanel Grid.Row="2" Margin="0,8,0,0" Orientation="Horizontal">
+                    <ui:Button Command="{Binding CheckCommand}" Content="Check filter" Icon="{ui:SymbolIcon CheckmarkCircle24}" />
+                    <ui:ProgressRing Width="18" Height="18" Margin="10,0,0,0" IsIndeterminate="True" Visibility="{Binding IsChecking, Converter={StaticResource BoolToVisibility}}" />
+                </StackPanel>
+                <TextBlock Grid.Row="3" Margin="0,6,0,0" FontSize="12" Text="{Binding CheckMessage}" TextWrapping="Wrap"
+                           Visibility="{Binding CheckMessage, Converter={StaticResource EmptyToCollapsed}}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Foreground" Value="{DynamicResource SystemFillColorSuccessBrush}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding CheckSucceeded}" Value="False">
+                                    <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+
+                <DockPanel Grid.Row="4" Margin="0,16,0,4" LastChildFill="False">
+                    <TextBlock VerticalAlignment="Center" Style="{StaticResource FieldLabel}" Margin="0" Text="Columns" />
+                    <TextBlock Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding ColumnsText}" />
+                    <ui:Button DockPanel.Dock="Right" Appearance="Transparent" Command="{Binding SelectAllColumnsCommand}" Content="All columns" />
+                </DockPanel>
+                <Border Grid.Row="5" MinHeight="120" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="4">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <ItemsControl Margin="8,4" ItemsSource="{Binding Columns}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate DataType="{x:Type w:ColumnChoice}">
+                                    <StackPanel Margin="0,2">
+                                        <CheckBox Content="{Binding Name}" IsChecked="{Binding IsSelected}" IsEnabled="{Binding IsEnabled}" />
+                                        <TextBlock Margin="28,0,0,0" FontSize="11" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Detail}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </Border>
+
+                <TextBlock Grid.Row="6" Margin="0,8,0,0" FontSize="12" Foreground="{DynamicResource SystemFillColorCriticalBrush}" Text="{Binding Problem}" TextWrapping="Wrap"
+                           Visibility="{Binding Problem, Converter={StaticResource EmptyToCollapsed}}" />
+                <DockPanel Grid.Row="7" Margin="0,12,0,0" LastChildFill="False">
+                    <ui:Button Appearance="Transparent" Command="{Binding ClearFiltersCommand}" Content="Remove filters" ToolTip="Replicate every row and column." />
+                    <ui:Button DockPanel.Dock="Right" Appearance="Primary" Command="{Binding ApplyCommand}" Content="Apply" />
+                    <ui:Button DockPanel.Dock="Right" Margin="0,0,8,0" Command="{Binding CancelCommand}" Content="Cancel" />
+                </DockPanel>
+            </Grid>
+        </Border>
     </DataTemplate>
 
     <DataTemplate DataType="{x:Type w:PublicationSettingsStep}">
