@@ -130,6 +130,8 @@ public static class SyncSql
     /// exist, or no longer match the row filter, come back as deletes. Changes whose context is
     /// @exclude (rows the engine itself wrote for the other side) are left out, so nothing echoes back.
     /// <paramref name="atMember"/> reads a member's copy of the table instead of the source's (two-way).
+    /// <paramref name="withCommitTime"/> adds when each change was committed; SQL Server records that
+    /// in UTC, so times from servers in different time zones compare correctly.
     /// </summary>
     public static string ChangesQuery(SyncTablePlan table, bool withCommitTime, bool atMember = false)
     {
