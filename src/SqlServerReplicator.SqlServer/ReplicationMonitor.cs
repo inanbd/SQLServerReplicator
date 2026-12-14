@@ -16,6 +16,13 @@ public sealed class ReplicationMonitor(ISqlConnectionFactory connections)
         AgentMessage? MessageFor(string? agent) =>
             agent is not null && messages.TryGetValue(agent, out var m) ? m : null;
 
+        // The monitor procedures report peer-to-peer publications as transactional.
+        var peerToPeer = await ReadPeerToPeerPublicationsAsync(connection, cancellationToken);
+        ReplicationType TypeOf(int monitorType, string? publisher, string? database, string? publication) =>
+            monitorType == 0 && peerToPeer.Contains(PeerKey(publisher, database, publication))
+                ? ReplicationType.PeerToPeer
+                : ReplicationTypeText.FromMonitorPublicationType(monitorType);
+
         var publications = new List<PublicationStatus>();
         await using (var command = new SqlCommand("sys.sp_replmonitorhelppublication", connection) { CommandType = System.Data.CommandType.StoredProcedure, CommandTimeout = 120 })
         {
@@ -33,7 +40,7 @@ public sealed class ReplicationMonitor(ISqlConnectionFactory connections)
                     Publisher = row.String("publisher") ?? distributor.ReplicationName ?? distributor.Address,
                     PublisherDatabase = row.String("publisher_db") ?? string.Empty,
                     Publication = row.String("publication") ?? string.Empty,
-                    Type = ReplicationTypeText.FromMonitorPublicationType(row.Int("publication_type") ?? 0),
+                    Type = TypeOf(row.Int("publication_type") ?? 0, row.String("publisher"), row.String("publisher_db"), row.String("publication")),
                     Status = (AgentRunState)(row.Int("status") ?? 0),
                     WarningFlags = row.Int("warning") ?? 0,
                     WorstLatencySeconds = row.Int("worst_latency"),
@@ -66,7 +73,7 @@ public sealed class ReplicationMonitor(ISqlConnectionFactory connections)
                     Publisher = row.String("publisher") ?? distributor.ReplicationName ?? distributor.Address,
                     PublisherDatabase = row.String("publisher_db") ?? string.Empty,
                     Publication = row.String("publication") ?? string.Empty,
-                    Type = ReplicationTypeText.FromMonitorPublicationType(row.Int("publication_type") ?? publicationType),
+                    Type = TypeOf(row.Int("publication_type") ?? publicationType, row.String("publisher"), row.String("publisher_db"), row.String("publication")),
                     Subscriber = row.String("subscriber") ?? string.Empty,
                     SubscriberDatabase = row.String("subscriber_db") ?? string.Empty,
                     Kind = row.Int("subtype") == 1 ? SubscriptionKind.Pull : SubscriptionKind.Push,
@@ -81,6 +88,43 @@ public sealed class ReplicationMonitor(ISqlConnectionFactory connections)
         }
 
         return (publications, subscriptions);
+    }
+
+    private static string PeerKey(string? publisher, string? database, string? publication) =>
+        $"{publisher?.ToUpperInvariant()}|{database?.ToUpperInvariant()}|{publication?.ToUpperInvariant()}";
+
+    /// <summary>Publications whose options mark them as peer-to-peer (bit 0x1), keyed by publisher, database and name.</summary>
+    private static async Task<HashSet<string>> ReadPeerToPeerPublicationsAsync(SqlConnection connection, CancellationToken cancellationToken)
+    {
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            await using var command = new SqlCommand(
+                """
+                -- Newer distributors map publisher_id through MSreplservers; older ones use sys.servers.
+                IF OBJECT_ID(N'dbo.MSreplservers', N'U') IS NOT NULL
+                    SELECT r.srvname AS publisher, p.publisher_db, p.publication
+                    FROM dbo.MSpublications AS p
+                    JOIN dbo.MSreplservers AS r ON r.srvid = p.publisher_id
+                    WHERE p.options & 1 = 1;
+                ELSE
+                    SELECT s.name AS publisher, p.publisher_db, p.publication
+                    FROM dbo.MSpublications AS p
+                    JOIN master.sys.servers AS s ON s.server_id = p.publisher_id
+                    WHERE p.options & 1 = 1;
+                """, connection) { CommandTimeout = 60 };
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                result.Add(PeerKey(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+            }
+        }
+        catch (SqlException)
+        {
+            // Without it peer-to-peer publications show as transactional, which is still correct data.
+        }
+
+        return result;
     }
 
     /// <summary>The newest history entry of every agent, keyed by agent (job) name.</summary>

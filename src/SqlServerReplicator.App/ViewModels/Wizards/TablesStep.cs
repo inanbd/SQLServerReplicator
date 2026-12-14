@@ -11,10 +11,11 @@ public sealed partial class TableItem : ObservableObject
     private readonly Capability _eligibility;
     private readonly Action _changed;
 
-    public TableItem(TableInfo table, Capability eligibility, ArticleSelection? current, Action changed)
+    public TableItem(TableInfo table, Capability eligibility, ArticleSelection? current, Action changed, bool allowFilters = true)
     {
         Table = table;
         _eligibility = eligibility;
+        AllowFilters = allowFilters;
         Current = current;
         _changed = changed;
         if (current is not null)
@@ -50,7 +51,10 @@ public sealed partial class TableItem : ObservableObject
     [NotifyPropertyChangedFor(nameof(FilterText), nameof(ChangeText))]
     private IReadOnlyList<string>? _columns;
 
-    public bool CanFilter => IsSelected && IsEligible;
+    /// <summary>Peer-to-peer replication copies whole tables, so it offers no filters.</summary>
+    public bool AllowFilters { get; }
+
+    public bool CanFilter => IsSelected && IsEligible && AllowFilters;
 
     public ArticleSelection ToSelection() =>
         ArticleSelection.From(Table) with
@@ -178,12 +182,13 @@ public sealed partial class TablesStep : WizardStep
             foreach (var table in _tables)
             {
                 var current = _current.FirstOrDefault(a => a.IsSameTable(table.Schema, table.Name));
-                var item = new TableItem(table, ArticleEligibility.Evaluate(table, _type()), current, Changed);
+                var item = new TableItem(table, ArticleEligibility.Evaluate(table, _type()), current, Changed,
+                    allowFilters: _type() != ReplicationType.PeerToPeer);
                 if (!firstLoad && previous.TryGetValue(item.Name, out var before))
                 {
                     item.IsSelected = before.IsSelected && item.CanToggle;
-                    item.RowFilter = before.RowFilter;
-                    item.Columns = before.Columns;
+                    item.RowFilter = item.AllowFilters ? before.RowFilter : null;
+                    item.Columns = item.AllowFilters ? before.Columns : null;
                 }
                 else if (current is null)
                 {

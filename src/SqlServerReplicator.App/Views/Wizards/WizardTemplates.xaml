@@ -262,8 +262,8 @@
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock FontSize="15" FontWeight="SemiBold" Text="{Binding Title}" />
                                     <Border Margin="8,0,0,0" Padding="8,1" VerticalAlignment="Center" Background="{DynamicResource SystemFillColorNeutralBackgroundBrush}"
-                                            CornerRadius="8" Visibility="{Binding IsComingSoon, Converter={StaticResource BoolToVisibility}}">
-                                        <TextBlock FontSize="11" Text="Coming soon" />
+                                            CornerRadius="8" Visibility="{Binding HasOwnWizard, Converter={StaticResource BoolToVisibility}}">
+                                        <TextBlock FontSize="11" Text="Sets up several servers" />
                                     </Border>
                                 </StackPanel>
                                 <TextBlock Style="{StaticResource Hint}" FontSize="13" Text="{Binding Summary}" />
@@ -273,6 +273,15 @@
                         </DataTemplate>
                     </ListBox.ItemTemplate>
                 </ListBox>
+                <Border Margin="0,8,0,0" Padding="14,12" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6"
+                        Visibility="{Binding IsPeerToPeer, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel>
+                        <TextBlock Text="Peer-to-peer creates the same publication on every node and connects them all, so it has a wizard of its own." TextWrapping="Wrap" />
+                        <ui:Button Margin="0,10,0,0" Appearance="Primary" Command="{Binding OpenPeerToPeerCommand}" Content="Open the peer-to-peer wizard"
+                                   Icon="{ui:SymbolIcon ArrowSync24}" />
+                    </StackPanel>
+                </Border>
             </StackPanel>
         </ScrollViewer>
     </DataTemplate>
@@ -460,6 +469,108 @@
 
                 <Expander Margin="0,20,0,0" Header="Advanced: agent security">
                     <ContentControl Margin="0,0,0,8" Content="{Binding AgentAccount}" Focusable="False" />
+                </Expander>
+            </StackPanel>
+        </ScrollViewer>
+    </DataTemplate>
+
+    <!--  ============================== Peer-to-peer ==============================  -->
+
+    <DataTemplate DataType="{x:Type w:PeerNodesStep}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel MaxWidth="760" Margin="0,0,16,16" HorizontalAlignment="Left">
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,8" Text="Nodes" />
+                <Border Margin="0,0,0,8" Padding="14,10" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6">
+                    <StackPanel Orientation="Horizontal">
+                        <ui:SymbolIcon Margin="0,0,10,0" VerticalAlignment="Top" FontSize="18" Symbol="Database24" />
+                        <TextBlock VerticalAlignment="Center" LineHeight="22" Text="{Binding SourceText}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+                <ItemsControl ItemsSource="{Binding Nodes}" Style="{StaticResource PlainItems}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type w:PeerNodeItem}">
+                            <Border Margin="0,0,0,8" Padding="14,10" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <ui:SymbolIcon Margin="0,0,10,0" VerticalAlignment="Center" FontSize="18" Symbol="Database24" />
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock FontWeight="SemiBold" Text="{Binding DisplayName}" />
+                                        <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Detail}" />
+                                    </StackPanel>
+                                    <ui:Button Grid.Column="2" VerticalAlignment="Center" Appearance="Transparent"
+                                               Command="{Binding DataContext.RemoveNodeCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                               CommandParameter="{Binding}" Icon="{ui:SymbolIcon Dismiss24}" ToolTip="Remove this node" />
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <Grid Margin="0,4,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="300" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="220" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Server" />
+                        <ComboBox ItemTemplate="{StaticResource ServerTemplate}" ItemsSource="{Binding Servers}" SelectedItem="{Binding NewServer}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Database" />
+                        <ui:TextBox Text="{Binding NewDatabase, UpdateSourceTrigger=PropertyChanged}" />
+                    </StackPanel>
+                    <ui:Button Grid.Column="4" VerticalAlignment="Bottom" Appearance="Primary" Command="{Binding AddNodeCommand}" Content="Add node"
+                               Icon="{ui:SymbolIcon Add24}" />
+                </Grid>
+                <TextBlock Margin="0,6,0,0" Foreground="{DynamicResource SystemFillColorCriticalBrush}" Text="{Binding AddError}" TextWrapping="Wrap"
+                           Visibility="{Binding AddError, Converter={StaticResource EmptyToCollapsed}}" />
+                <TextBlock Style="{StaticResource Hint}"
+                           Text="Every node needs Enterprise or Developer edition and SQL Server Agent. Each node sends its changes to every other node." />
+
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,24,0,8" Text="How do the new nodes get the data first?" />
+                <ListBox ItemTemplate="{StaticResource ChoiceTemplate}" ItemsSource="{Binding InitializationOptions}" SelectedValue="{Binding Initialization}"
+                         SelectedValuePath="Value" Style="{StaticResource ChoiceList}" />
+                <StackPanel Margin="32,4,0,0" Visibility="{Binding ShowBackupFile, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Backup file" />
+                    <ui:TextBox Text="{Binding BackupFile, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Hint}"
+                               Text="The source server writes this file and every new node reads it. When the nodes are on different machines, use a network share such as \\fileserver\replication\Sales_peer.bak. The new databases are created in each server's default data folder." />
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type w:PeerSettingsStep}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel MaxWidth="720" Margin="0,0,16,16" HorizontalAlignment="Left">
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Topology name" />
+                <ui:TextBox IsReadOnly="{Binding IsExtending}" Text="{Binding PublicationName, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Hint}" Text="Every node gets a publication with this name." />
+                <StackPanel Visibility="{Binding IsExtending, Converter={StaticResource InverseBoolToVisibility}}">
+                    <TextBlock Style="{StaticResource FieldLabel}" Text="Description (optional)" />
+                    <ui:TextBox PlaceholderText="What this topology is for" Text="{Binding PublicationDescription, UpdateSourceTrigger=PropertyChanged}" />
+                </StackPanel>
+
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,8" Text="When two nodes change the same row before they sync" />
+                <ListBox ItemTemplate="{StaticResource ChoiceTemplate}" ItemsSource="{Binding ConflictOptions}" SelectedValue="{Binding ConflictPolicy}"
+                         SelectedValuePath="Value" Style="{StaticResource ChoiceList}" />
+                <TextBlock Margin="0,4,0,0" FontSize="12" Foreground="{DynamicResource SystemFillColorCautionBrush}" Text="{Binding LastWriterNote}" TextWrapping="Wrap"
+                           Visibility="{Binding LastWriterNote, Converter={StaticResource EmptyToCollapsed}}" />
+
+                <Expander Margin="0,20,0,0" Header="Advanced: agent security and connections">
+                    <StackPanel Margin="0,0,0,8">
+                        <ContentControl Content="{Binding AgentAccount}" Focusable="False" />
+                        <ContentControl Margin="0,8,0,0" Content="{Binding NodeConnection}" Focusable="False" />
+                    </StackPanel>
                 </Expander>
             </StackPanel>
         </ScrollViewer>

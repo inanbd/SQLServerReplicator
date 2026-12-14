@@ -23,6 +23,8 @@
                 <ui:ProgressRing Width="18" Height="18" Margin="0,0,10,0" IsIndeterminate="True"
                                  Visibility="{Binding Overview.IsRefreshing, Converter={StaticResource BoolToVisibility}}" />
                 <ui:Button Margin="0,0,8,0" Command="{Binding RefreshCommand}" Content="Refresh" Icon="{ui:SymbolIcon ArrowClockwise24}" />
+                <ui:Button Margin="0,0,8,0" Command="{Binding NewPeerToPeerCommand}" Content="New peer-to-peer topology" Icon="{ui:SymbolIcon ArrowSync24}"
+                           ToolTip="Keep the same tables in sync on several servers, with changes allowed on every one (Enterprise edition)." />
                 <ui:Button Appearance="Primary" Command="{Binding NewPublicationCommand}" Content="New publication" Icon="{ui:SymbolIcon Add24}" />
             </StackPanel>
         </Grid>
@@ -113,7 +115,13 @@
                             <TextBlock Style="{StaticResource SectionTitle}" Text="Actions" />
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Appearance="Primary"
                                        Command="{Binding AddSubscribersCommand}" CommandParameter="{Binding Selected}"
+                                       Visibility="{Binding Selected.CanAddSubscribers, Converter={StaticResource BoolToVisibility}}"
                                        Content="Add subscribers" Icon="{ui:SymbolIcon PeopleAdd24}" />
+                            <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Appearance="Primary"
+                                       Command="{Binding AddNodesCommand}" CommandParameter="{Binding Selected}"
+                                       Visibility="{Binding Selected.IsPeerToPeer, Converter={StaticResource BoolToVisibility}}"
+                                       Content="Add nodes…" Icon="{ui:SymbolIcon Add24}"
+                                       ToolTip="Copy this node's data to more servers and connect them to every node in the topology." />
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                                        Command="{Binding ChangeTablesCommand}" CommandParameter="{Binding Selected}"
                                        Visibility="{Binding Selected.CanChangeTables, Converter={StaticResource BoolToVisibility}}"
@@ -126,6 +134,7 @@
                                        ToolTip="When the same row was changed in two places, one change wins. Review those cases and keep or swap the result." />
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                                        Command="{Binding GenerateSnapshotCommand}" CommandParameter="{Binding Selected}"
+                                       Visibility="{Binding Selected.CanCreateSnapshot, Converter={StaticResource BoolToVisibility}}"
                                        Content="Create a new snapshot" Icon="{ui:SymbolIcon Camera24}"
                                        ToolTip="Takes a fresh copy of the published tables. New or reinitialized subscribers start from it." />
                             <UniformGrid Margin="0,0,0,8" Columns="2" Visibility="{Binding Selected.IsTransactional, Converter={StaticResource BoolToVisibility}}">
@@ -136,7 +145,40 @@
                             </UniformGrid>
                             <ui:Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Appearance="Danger"
                                        Command="{Binding DeleteCommand}" CommandParameter="{Binding Selected}"
-                                       Content="Delete publication…" Icon="{ui:SymbolIcon Delete24}" />
+                                       Content="{Binding Selected.DeleteText}" Icon="{ui:SymbolIcon Delete24}" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Margin="0,12,0,0" Style="{StaticResource Panel}" Visibility="{Binding Selected.IsPeerToPeer, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="Peer-to-peer topology" />
+                            <TextBlock Style="{StaticResource Hint}" Text="Reading the topology…"
+                                       Visibility="{Binding IsLoadingTopology, Converter={StaticResource BoolToVisibility}}" />
+                            <TextBlock Style="{StaticResource Hint}" Foreground="{DynamicResource SystemFillColorCautionBrush}" Text="{Binding TopologyError}"
+                                       Visibility="{Binding TopologyError, Converter={StaticResource EmptyToCollapsed}}" />
+                            <Grid Visibility="{Binding Topology, Converter={StaticResource EmptyToCollapsed}}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="130" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <TextBlock Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Node ID" />
+                                <TextBlock Grid.Column="1" Margin="0,3" Text="{Binding Topology.NodeId}" />
+                                <TextBlock Grid.Row="1" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Conflicts" />
+                                <TextBlock Grid.Row="1" Grid.Column="1" Margin="0,3" Text="{Binding Topology.ConflictText}" TextWrapping="Wrap" />
+                                <TextBlock Grid.Row="2" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Sends changes to" />
+                                <ItemsControl Grid.Row="2" Grid.Column="1" Margin="0,3" ItemsSource="{Binding Topology.Peers}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding DisplayName}" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </Grid>
                         </StackPanel>
                     </Border>
 

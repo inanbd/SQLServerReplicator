@@ -124,17 +124,19 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
         await using (var command = new SqlCommand(
             """
             DECLARE @publications TABLE (name sysname, description nvarchar(255) NULL, repl_freq int, immediate_sync bit,
-                                         allow_push bit, allow_pull bit, article_count int, is_merge bit);
+                                         allow_push bit, allow_pull bit, article_count int, is_merge bit, is_p2p bit);
+            -- options bit 0x1 marks a peer-to-peer publication.
             IF OBJECT_ID(N'dbo.syspublications', N'U') IS NOT NULL
                 INSERT INTO @publications
                 SELECT p.name, p.description, p.repl_freq, p.immediate_sync, p.allow_push, p.allow_pull,
-                       (SELECT COUNT(*) FROM dbo.sysarticles AS a WHERE a.pubid = p.pubid), 0
+                       (SELECT COUNT(*) FROM dbo.sysarticles AS a WHERE a.pubid = p.pubid), 0,
+                       CAST(p.options & 1 AS bit)
                 FROM dbo.syspublications AS p;
             -- Subscriber databases list the merge publications they receive too; keep this server's own.
             IF OBJECT_ID(N'dbo.sysmergepublications', N'U') IS NOT NULL
                 INSERT INTO @publications
                 SELECT p.name, p.description, 0, 1, p.allow_push, p.allow_pull,
-                       (SELECT COUNT(*) FROM dbo.sysmergearticles AS a WHERE a.pubid = p.pubid), 1
+                       (SELECT COUNT(*) FROM dbo.sysmergearticles AS a WHERE a.pubid = p.pubid), 1, 0
                 FROM dbo.sysmergepublications AS p
                 WHERE UPPER(p.publisher) = UPPER(@@SERVERNAME) AND p.publisher_db = DB_NAME();
             SELECT * FROM @publications ORDER BY name;
@@ -148,7 +150,10 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
                     PublisherDatabase: database,
                     Name: row.String("name")!,
                     Description: row.String("description"),
-                    Type: row.Bool("is_merge") ? ReplicationType.Merge : row.Int("repl_freq") == 1 ? ReplicationType.Snapshot : ReplicationType.Transactional,
+                    Type: row.Bool("is_merge") ? ReplicationType.Merge
+                        : row.Bool("is_p2p") ? ReplicationType.PeerToPeer
+                        : row.Int("repl_freq") == 1 ? ReplicationType.Snapshot
+                        : ReplicationType.Transactional,
                     ImmediateSync: row.Bool("immediate_sync"),
                     AllowPush: row.Bool("allow_push"),
                     AllowPull: row.Bool("allow_pull"),
@@ -156,7 +161,7 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
             }
         }
 
-        var hasTransactional = publications.Any(p => p.Type == ReplicationType.Transactional);
+        var hasTransactional = publications.Any(p => p.Type is ReplicationType.Transactional or ReplicationType.PeerToPeer);
         bool logReaderExists;
         try
         {
@@ -234,6 +239,93 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
                 Columns: published.Count > 0 && published.Count < r.TableColumns ? published : null,
                 SubscriptionCount: r.Subscriptions);
         }).ToList();
+    }
+
+    /// <summary>The files of a database, so a restored copy can get its own file names.</summary>
+    public async Task<IReadOnlyList<DatabaseFile>> GetDatabaseFilesAsync(ServerRegistration server, string database, CancellationToken cancellationToken = default)
+    {
+        await using var connection = connections.Create(server, "master");
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(
+            "SELECT name, type FROM sys.master_files WHERE database_id = DB_ID(@db) ORDER BY file_id;", connection);
+        command.Parameters.Add(new SqlParameter("@db", System.Data.SqlDbType.NVarChar, 128) { Value = database });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var files = new List<DatabaseFile>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var kind = Convert.ToInt32(reader.GetValue(1)) switch
+            {
+                0 => DatabaseFileKind.Data,
+                1 => DatabaseFileKind.Log,
+                _ => DatabaseFileKind.Other,
+            };
+            files.Add(new DatabaseFile(reader.GetString(0), kind));
+        }
+
+        return files;
+    }
+
+    /// <summary>The server's default backup folder, or null when it can't be read.</summary>
+    public async Task<string?> GetDefaultBackupFolderAsync(ServerRegistration server, CancellationToken cancellationToken = default)
+    {
+        await using var connection = connections.Create(server, "master");
+        await connection.OpenAsync(cancellationToken);
+        return await TryScalarAsync<string>(connection,
+            "SELECT CAST(SERVERPROPERTY('InstanceDefaultBackupPath') AS nvarchar(4000));", cancellationToken);
+    }
+
+    /// <summary>
+    /// A peer-to-peer publication as one node sees it: its node ID, conflict settings, and the
+    /// nodes it sends changes to. Null when the publication isn't a peer-to-peer publication.
+    /// </summary>
+    public async Task<PeerTopology?> GetPeerTopologyAsync(ServerRegistration server, string database, string publication, CancellationToken cancellationToken = default)
+    {
+        await using var connection = connections.Create(server, database);
+        await connection.OpenAsync(cancellationToken);
+        int nodeId, options;
+        await using (var command = new SqlCommand(
+            "SELECT originator_id, options FROM dbo.syspublications WHERE name = @publication AND options & 1 = 1;", connection))
+        {
+            command.Parameters.Add(new SqlParameter("@publication", System.Data.SqlDbType.NVarChar, 128) { Value = publication });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return null;
+            }
+
+            var row = new ColumnMap(reader);
+            nodeId = row.Int("originator_id") ?? 0;
+            options = row.Int("options") ?? 0;
+        }
+
+        var peers = new List<PeerLink>();
+        await using (var command = new SqlCommand(
+            """
+            SELECT DISTINCT s.srvname, s.dest_db
+            FROM dbo.syssubscriptions AS s
+            JOIN dbo.sysarticles AS a ON a.artid = s.artid
+            JOIN dbo.syspublications AS p ON p.pubid = a.pubid
+            WHERE p.name = @publication AND s.srvid >= 0
+            ORDER BY s.srvname, s.dest_db;
+            """, connection))
+        {
+            command.Parameters.Add(new SqlParameter("@publication", System.Data.SqlDbType.NVarChar, 128) { Value = publication });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                peers.Add(new PeerLink(reader.GetString(0), reader.GetString(1)));
+            }
+        }
+
+        // Node IDs must never be reused, so new nodes start above every ID this topology has seen.
+        var highest = await TryScalarAsync<int?>(connection,
+            "SELECT MAX(originator_id) FROM dbo.MSpeer_originatorid_history;", cancellationToken) ?? nodeId;
+
+        // options: 0x10 = continue after a conflict, 0x100 = the most recent change wins.
+        return new PeerTopology(nodeId, (options & 0x10) != 0, (options & 0x100) != 0, peers)
+        {
+            HighestNodeIdUsed = Math.Max(highest, nodeId),
+        };
     }
 
     /// <summary>The columns of a table, in table order.</summary>

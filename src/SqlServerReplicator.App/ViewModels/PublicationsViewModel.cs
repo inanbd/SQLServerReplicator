@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows.Data;
 using SqlServerReplicator.App.Services;
 using SqlServerReplicator.Core.Scripting;
+using SqlServerReplicator.SqlServer;
 
 namespace SqlServerReplicator.App.ViewModels;
 
@@ -12,13 +13,18 @@ public sealed partial class PublicationsViewModel : ObservableObject, IPageViewM
     private readonly ServerCatalog _catalog;
     private readonly WizardLauncher _launcher;
     private readonly QuickActions _actions;
+    private readonly ServerInspector _inspector;
+    private readonly DialogService _dialogs;
 
-    public PublicationsViewModel(OverviewState overview, ServerCatalog catalog, WizardLauncher launcher, QuickActions actions)
+    public PublicationsViewModel(OverviewState overview, ServerCatalog catalog, WizardLauncher launcher, QuickActions actions,
+        ServerInspector inspector, DialogService dialogs)
     {
         _overview = overview;
         _catalog = catalog;
         _launcher = launcher;
         _actions = actions;
+        _inspector = inspector;
+        _dialogs = dialogs;
         View = CollectionViewSource.GetDefaultView(Items);
         View.Filter = o => o is PublicationRow r && (string.IsNullOrWhiteSpace(SearchText) ||
                                                      r.Name.Contains(SearchText, StringComparison.OrdinalIgnoreCase) ||
@@ -37,6 +43,16 @@ public sealed partial class PublicationsViewModel : ObservableObject, IPageViewM
     [ObservableProperty]
     private string? _searchText;
 
+    /// <summary>The selected peer-to-peer publication as its node sees it; null for other publications.</summary>
+    [ObservableProperty]
+    private PeerTopology? _topology;
+
+    [ObservableProperty]
+    private string? _topologyError;
+
+    [ObservableProperty]
+    private bool _isLoadingTopology;
+
     public bool IsEmpty => Items.Count == 0;
 
     partial void OnSearchTextChanged(string? value) => View.Refresh();
@@ -44,9 +60,16 @@ public sealed partial class PublicationsViewModel : ObservableObject, IPageViewM
     partial void OnSelectedChanged(PublicationRow? value)
     {
         SelectedSubscriptions.Clear();
+        Topology = null;
+        TopologyError = null;
         if (value is null)
         {
             return;
+        }
+
+        if (value.IsPeerToPeer)
+        {
+            _ = LoadTopologyAsync(value);
         }
 
         foreach (var sub in _overview.Current.Subscriptions.Where(s =>
@@ -80,15 +103,59 @@ public sealed partial class PublicationsViewModel : ObservableObject, IPageViewM
         OnPropertyChanged(nameof(IsEmpty));
     }
 
+    private async Task LoadTopologyAsync(PublicationRow row)
+    {
+        if (_catalog.FindByName(row.Status.Publisher) is not { } server)
+        {
+            TopologyError = $"Register {row.Status.Publisher} on the Servers page to see this node's topology.";
+            return;
+        }
+
+        IsLoadingTopology = true;
+        try
+        {
+            var topology = await Task.Run(() => _inspector.GetPeerTopologyAsync(server, row.Status.PublisherDatabase, row.Name));
+            if (Selected == row)
+            {
+                Topology = topology;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (Selected == row)
+            {
+                TopologyError = SqlErrorTranslator.ToFriendlyMessage(ex);
+            }
+        }
+        finally
+        {
+            IsLoadingTopology = false;
+        }
+    }
+
     [RelayCommand]
     private Task RefreshAsync() => _overview.RefreshAsync();
+
+    [RelayCommand]
+    private Task NewPeerToPeerAsync() => _launcher.NewPeerToPeerAsync();
 
     [RelayCommand]
     private Task NewPublicationAsync() => _launcher.NewPublicationAsync();
 
     [RelayCommand]
     private Task AddSubscribersAsync(PublicationRow? row) =>
-        row is null ? Task.CompletedTask : _launcher.NewSubscriptionAsync(_catalog.FindByName(row.Status.Publisher), row.Status.PublisherDatabase, row.Name);
+        row is not { CanAddSubscribers: true } ? Task.CompletedTask : _launcher.NewSubscriptionAsync(_catalog.FindByName(row.Status.Publisher), row.Status.PublisherDatabase, row.Name);
+
+    [RelayCommand]
+    private Task AddNodesAsync(PublicationRow? row)
+    {
+        if (row is not { IsPeerToPeer: true } || _actions.RequireServer(row.Status.Publisher, "add nodes to this topology") is not { } publisher)
+        {
+            return Task.CompletedTask;
+        }
+
+        return _launcher.AddPeerNodesAsync(publisher, row.Status.PublisherDatabase, row.Name);
+    }
 
     [RelayCommand]
     private Task ChangeTablesAsync(PublicationRow? row)
@@ -160,12 +227,55 @@ public sealed partial class PublicationsViewModel : ObservableObject, IPageViewM
             return;
         }
 
+        if (row.IsPeerToPeer)
+        {
+            await RemoveNodeAsync(row, publisher);
+            return;
+        }
+
         await _actions.RunAsync(
             MaintenanceScriptBuilder.DropPublication(ScriptTarget.For(publisher), row.Status.PublisherDatabase, row.Name, row.Status.Type),
             $"Publication '{row.Name}' and its subscriptions were removed.",
             $"Remove publication '{row.Name}'?",
             $"This stops replication of {row.Location} to all {row.SubscriptionText}. The copied data stays in the subscriber databases, but it will no longer be updated.\n\nThis can't be undone.",
             "Remove publication",
+            destructive: true);
+    }
+
+    /// <summary>
+    /// Takes a peer-to-peer node out of its topology. The other nodes are changed too when they are
+    /// registered; the confirmation names the ones that aren't.
+    /// </summary>
+    private async Task RemoveNodeAsync(PublicationRow row, ServerRegistration publisher)
+    {
+        PeerTopology? topology;
+        try
+        {
+            topology = await Task.Run(() => _inspector.GetPeerTopologyAsync(publisher, row.Status.PublisherDatabase, row.Name));
+        }
+        catch (Exception ex)
+        {
+            _dialogs.ShowError("Couldn't read the topology", SqlErrorTranslator.ToFriendlyMessage(ex));
+            return;
+        }
+
+        var peers = (topology?.Peers ?? [])
+            .Select(p => (Peer: p, Server: _catalog.FindByName(p.Server) is { } s ? ScriptTarget.For(s) : null))
+            .ToList();
+        var unknown = peers.Where(p => p.Server is null).Select(p => p.Peer.DisplayName).ToList();
+        var node = $"{row.Status.Publisher}.{row.Status.PublisherDatabase}";
+        var message =
+            $"{node} stops sending its changes to the other nodes, and they stop sending theirs to it. The data in {row.Status.PublisherDatabase} stays as it is." +
+            (unknown.Count > 0
+                ? $"\n\nThese nodes aren't registered in this app, so their link to {node} must be removed there: {string.Join(", ", unknown)}."
+                : string.Empty) +
+            "\n\nThis can't be undone.";
+        await _actions.RunAsync(
+            PeerToPeerScriptBuilder.RemoveNode(ScriptTarget.For(publisher), row.Status.Publisher, row.Status.PublisherDatabase, row.Name, peers),
+            $"{node} was removed from '{row.Name}'.",
+            $"Remove {node} from '{row.Name}'?",
+            message,
+            "Remove node",
             destructive: true);
     }
 }

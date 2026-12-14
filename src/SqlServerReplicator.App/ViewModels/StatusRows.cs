@@ -14,12 +14,19 @@ public sealed class PublicationRow(PublicationStatus status)
     public DateTime? LastSync => Status.LastSync;
     public int SubscriptionCount => Status.SubscriptionCount;
     public string SubscriptionText => Status.SubscriptionCount == 1 ? "1 subscriber" : $"{Status.SubscriptionCount} subscribers";
-    public bool IsTransactional => Status.Type == ReplicationType.Transactional;
+    /// <summary>Has a Log Reader Agent (transactional and peer-to-peer publications).</summary>
+    public bool IsTransactional => Status.Type is ReplicationType.Transactional or ReplicationType.PeerToPeer;
 
     /// <summary>Tables and filters can be changed by the app for snapshot and transactional publications.</summary>
     public bool CanChangeTables => Status.Type is ReplicationType.Transactional or ReplicationType.Snapshot;
 
     public bool IsMerge => Status.Type == ReplicationType.Merge;
+    public bool IsPeerToPeer => Status.Type == ReplicationType.PeerToPeer;
+
+    /// <summary>Peer-to-peer nodes are added with the peer-to-peer wizard and start without snapshots.</summary>
+    public bool CanAddSubscribers => !IsPeerToPeer;
+    public bool CanCreateSnapshot => !IsPeerToPeer;
+    public string DeleteText => IsPeerToPeer ? "Remove this node from the topology…" : "Delete publication…";
     public string? SnapshotMessage => Format(Status.SnapshotAgentMessage);
     public string? LogReaderMessage => Format(Status.LogReaderAgentMessage);
 
@@ -40,6 +47,11 @@ public sealed class SubscriptionRow(SubscriptionStatus status)
     public string Source => $"{Status.Publication} — {Status.Publisher} · {Status.PublisherDatabase}";
     public string TypeText => $"{Status.Type.DisplayName()}, {(Status.Kind == SubscriptionKind.Push ? "push" : "pull")}";
     public string AgentText => Status.Type.SubscriptionAgentName();
+
+    /// <summary>Links between peer-to-peer nodes are managed from the publication (remove the node instead).</summary>
+    public bool IsPeerToPeer => Status.Type == ReplicationType.PeerToPeer;
+    public bool CanReinitialize => !IsPeerToPeer;
+    public bool CanRemove => !IsPeerToPeer;
     public HealthLevel Health => Status.Health;
     public string StateText => Status.Status.Describe();
     public string? WarningText => MonitorText.DescribeWarnings(Status.WarningFlags);

@@ -32,6 +32,13 @@ public sealed class WizardLauncher(IServiceProvider services)
     public Task<bool> NewPublicationAsync(ServerRegistration? server = null, string? database = null) =>
         ShowAsync(new PublicationWizard(Context, server, database));
 
+    public Task<bool> NewPeerToPeerAsync(ServerRegistration? server = null, string? database = null) =>
+        ShowAsync(new PeerToPeerWizard(Context, server, database));
+
+    /// <summary>Adds nodes to the peer-to-peer topology of a publication.</summary>
+    public Task<bool> AddPeerNodesAsync(ServerRegistration publisher, string database, string publication) =>
+        ShowAsync(new PeerToPeerWizard(Context, publisher, database, publication));
+
     public Task<bool> NewSubscriptionAsync(ServerRegistration? publisher = null, string? database = null, string? publication = null) =>
         ShowAsync(new SubscriptionWizard(Context, publisher, database, publication));
 

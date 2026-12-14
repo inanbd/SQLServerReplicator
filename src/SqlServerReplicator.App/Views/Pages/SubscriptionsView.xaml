@@ -143,10 +143,14 @@
                             </UniformGrid>
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                                        Command="{Binding ReinitializeCommand}" CommandParameter="{Binding Selected}"
+                                       Visibility="{Binding Selected.CanReinitialize, Converter={StaticResource BoolToVisibility}}"
                                        Content="Reinitialize (reload from a fresh snapshot)…" Icon="{ui:SymbolIcon ArrowReset24}" />
                             <ui:Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Appearance="Danger"
                                        Command="{Binding DeleteCommand}" CommandParameter="{Binding Selected}"
+                                       Visibility="{Binding Selected.CanRemove, Converter={StaticResource BoolToVisibility}}"
                                        Content="Remove subscription…" Icon="{ui:SymbolIcon Delete24}" />
+                            <TextBlock Style="{StaticResource Hint}" Visibility="{Binding Selected.IsPeerToPeer, Converter={StaticResource BoolToVisibility}}"
+                                       Text="This is a link between two peer-to-peer nodes. To take a node out, select its publication on the Publications page and remove the node there." />
                         </StackPanel>
                     </Border>
 
