@@ -88,6 +88,8 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
               AND t.name NOT IN (N'sysdiagrams', N'MSreplication_subscriptions', N'MSsubscription_agents',
                                  N'MSreplication_objects', N'MSsavedforeignkeys', N'MSsavedforeignkeycolumns',
                                  N'MSsavedforeignkeyextendedproperties', N'MSsnapshotdeliveryprogress')
+              -- The Sync Engine's progress and conflict tables.
+              AND NOT (s.name = N'replicator' AND t.name IN (N'sync_state', N'sync_conflicts'))
             ORDER BY s.name, t.name;
             """, connection);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

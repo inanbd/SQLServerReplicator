@@ -4,6 +4,7 @@
     <Project Path="src/SqlServerReplicator.Core/SqlServerReplicator.Core.csproj" />
     <Project Path="src/SqlServerReplicator.SqlServer/SqlServerReplicator.SqlServer.csproj" />
     <Project Path="src/SqlServerReplicator.Storage/SqlServerReplicator.Storage.csproj" />
+    <Project Path="src/SqlServerReplicator.Sync/SqlServerReplicator.Sync.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/SqlServerReplicator.Tests/SqlServerReplicator.Tests.csproj" />

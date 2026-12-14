@@ -19,5 +19,6 @@
     <ProjectReference Include="..\..\src\SqlServerReplicator.Core\SqlServerReplicator.Core.csproj" />
     <ProjectReference Include="..\..\src\SqlServerReplicator.SqlServer\SqlServerReplicator.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\SqlServerReplicator.Storage\SqlServerReplicator.Storage.csproj" />
+    <ProjectReference Include="..\..\src\SqlServerReplicator.Sync\SqlServerReplicator.Sync.csproj" />
   </ItemGroup>
 </Project>
