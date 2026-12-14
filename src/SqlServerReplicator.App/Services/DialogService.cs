@@ -24,6 +24,10 @@ public sealed class DialogService
     public bool Confirm(string title, string message, string confirmText, bool destructive = false) =>
         MessageWindow.Show(Owner, title, message, MessageKind.Question, confirmText, "Cancel", destructive);
 
+    /// <summary>Asks a question with two named answers. Returns true for the first.</summary>
+    public bool Choose(string title, string message, string yesText, string noText, bool destructive = false) =>
+        MessageWindow.Show(Owner, title, message, MessageKind.Question, yesText, noText, destructive);
+
     public void ShowMessage(string title, string message, MessageKind kind = MessageKind.Info) =>
         MessageWindow.Show(Owner, title, message, kind, "OK", null, false);
 

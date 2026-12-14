@@ -4,15 +4,16 @@ using SqlServerReplicator.Storage;
 
 // SQL Server Replicator Agent: runs the sync groups as a Windows service.
 //   SqlServerReplicator.Agent.exe                      run (as the service, or in a console for troubleshooting)
-//   SqlServerReplicator.Agent.exe install --allow-user <SID>
-//   SqlServerReplicator.Agent.exe uninstall [--remove-data]
+//   SqlServerReplicator.Agent.exe install --allow-user <SID> [--result <file>]
+//   SqlServerReplicator.Agent.exe start [--result <file>]
+//   SqlServerReplicator.Agent.exe uninstall [--remove-data] [--result <file>]
 if (!OperatingSystem.IsWindows())
 {
     Console.Error.WriteLine("The SQL Server Replicator Agent runs on Windows.");
     return 1;
 }
 
-if (args.Length > 0 && args[0] is "install" or "uninstall")
+if (args.Length > 0 && args[0] is "install" or "start" or "uninstall")
 {
     return ServiceInstaller.Run(args);
 }

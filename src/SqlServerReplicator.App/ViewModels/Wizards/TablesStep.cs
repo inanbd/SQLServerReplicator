@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows.Data;
 using SqlServerReplicator.Core.Capabilities;
 using SqlServerReplicator.Core.Scripting;
+using SqlServerReplicator.Core.Sync;
 
 namespace SqlServerReplicator.App.ViewModels.Wizards;
 
@@ -81,6 +82,17 @@ public sealed partial class TableItem : ObservableObject
     partial void OnColumnsChanged(IReadOnlyList<string>? value) => _changed();
 }
 
+/// <summary>Which tables qualify, whether they can be filtered, and which column rules filters follow.</summary>
+public sealed record TableRules(string Key, Func<TableInfo, Capability> Evaluate, bool AllowFilters, ReplicationType ColumnRules)
+{
+    public static TableRules For(ReplicationType type) =>
+        new(type.ToString(), t => ArticleEligibility.Evaluate(t, type), type != ReplicationType.PeerToPeer, type);
+
+    /// <summary>The Sync Engine: a primary key is needed, and only one-way sync filters.</summary>
+    public static TableRules ForSync(SyncDirection direction) =>
+        new($"sync-{direction}", t => ArticleEligibility.EvaluateForSync(t), direction == SyncDirection.OneWay, ReplicationType.Transactional);
+}
+
 /// <summary>
 /// Choose the tables to replicate and, per table, filter rows and columns. Used both when creating
 /// a publication and when changing the tables of an existing one.
@@ -90,14 +102,14 @@ public sealed partial class TablesStep : WizardStep
     private readonly WizardContext _context;
     private readonly Func<ServerRegistration> _server;
     private readonly Func<string> _database;
-    private readonly Func<ReplicationType> _type;
+    private readonly Func<TableRules> _rules;
     private readonly Func<Task<IReadOnlyList<ArticleSelection>>>? _loadCurrent;
     private readonly string _description;
     private readonly Dictionary<string, IReadOnlyList<ColumnInfo>> _columnCache = new(StringComparer.OrdinalIgnoreCase);
     private (Guid Server, string Database)? _loadedFor;
     private IReadOnlyList<TableInfo> _tables = [];
     private IReadOnlyList<ArticleSelection> _current = [];
-    private ReplicationType? _evaluatedFor;
+    private string? _evaluatedFor;
 
     /// <param name="loadCurrent">When changing an existing publication: reads the tables it replicates today.</param>
     public TablesStep(
@@ -107,11 +119,22 @@ public sealed partial class TablesStep : WizardStep
         Func<ReplicationType> type,
         Func<Task<IReadOnlyList<ArticleSelection>>>? loadCurrent = null,
         string? description = null)
+        : this(context, server, database, () => TableRules.For(type()), loadCurrent, description)
+    {
+    }
+
+    public TablesStep(
+        WizardContext context,
+        Func<ServerRegistration> server,
+        Func<string> database,
+        Func<TableRules> rules,
+        Func<Task<IReadOnlyList<ArticleSelection>>>? loadCurrent = null,
+        string? description = null)
     {
         _context = context;
         _server = server;
         _database = database;
-        _type = type;
+        _rules = rules;
         _loadCurrent = loadCurrent;
         _description = description ?? "Choose the tables to replicate. Use Filter to replicate only some rows or columns of a table.";
         View = CollectionViewSource.GetDefaultView(Items);
@@ -173,7 +196,8 @@ public sealed partial class TablesStep : WizardStep
             FilterEditor = null;
         }
 
-        if (_evaluatedFor != _type())
+        var rules = _rules();
+        if (_evaluatedFor != rules.Key)
         {
             // Keep the user's choices and filters when they go back and change the replication type.
             var previous = Items.ToDictionary(i => i.Name, i => (i.IsSelected, i.RowFilter, i.Columns), StringComparer.OrdinalIgnoreCase);
@@ -182,8 +206,7 @@ public sealed partial class TablesStep : WizardStep
             foreach (var table in _tables)
             {
                 var current = _current.FirstOrDefault(a => a.IsSameTable(table.Schema, table.Name));
-                var item = new TableItem(table, ArticleEligibility.Evaluate(table, _type()), current, Changed,
-                    allowFilters: _type() != ReplicationType.PeerToPeer);
+                var item = new TableItem(table, rules.Evaluate(table), current, Changed, allowFilters: rules.AllowFilters);
                 if (!firstLoad && previous.TryGetValue(item.Name, out var before))
                 {
                     item.IsSelected = before.IsSelected && item.CanToggle;
@@ -199,7 +222,7 @@ public sealed partial class TablesStep : WizardStep
                 Items.Add(item);
             }
 
-            _evaluatedFor = _type();
+            _evaluatedFor = rules.Key;
             Changed();
         }
     }
@@ -246,7 +269,7 @@ public sealed partial class TablesStep : WizardStep
             _columnCache[item.Name] = columns;
         }
 
-        FilterEditor = new ArticleFilterEditor(item, columns, _type(),
+        FilterEditor = new ArticleFilterEditor(item, columns, _rules().ColumnRules,
             filter => WizardHelpers.OffUiThread(() => _context.Inspector.ValidateRowFilterAsync(server, database, item.Table.Schema, item.Table.Name, filter)),
             () =>
             {

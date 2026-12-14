@@ -7,8 +7,10 @@ using SqlServerReplicator.Sync.Agent;
 namespace SqlServerReplicator.Agent;
 
 /// <summary>
-/// Installs, updates and removes the agent's Windows service. The app runs these verbs elevated
-/// (one UAC prompt): <c>install --allow-user &lt;SID&gt;</c> and <c>uninstall [--remove-data]</c>.
+/// Installs, updates, starts and removes the agent's Windows service. The app runs these verbs
+/// elevated (one UAC prompt): <c>install --allow-user &lt;SID&gt;</c>, <c>start</c> and
+/// <c>uninstall [--remove-data]</c>. With <c>--result &lt;file&gt;</c> the outcome is also written to
+/// that file, because the app can't read the output of an elevated process.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class ServiceInstaller
@@ -22,24 +24,47 @@ internal static class ServiceInstaller
 
     public static int Run(string[] args)
     {
+        var result = Values(args, "--result").FirstOrDefault();
+        int code;
+        string message;
         try
         {
             if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
             {
-                Console.Error.WriteLine("Run this as an administrator.");
-                return 5;
+                (code, message) = (5, "Installing the agent needs administrator rights.");
             }
-
-            return args[0] == "install" ? Install(args) : Uninstall(args);
+            else
+            {
+                (code, message) = args[0] switch
+                {
+                    "install" => Install(args),
+                    "start" => Start(),
+                    _ => Uninstall(args),
+                };
+            }
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine(ex.Message);
-            return 1;
+            (code, message) = (1, ex.Message);
         }
+
+        (code == 0 ? Console.Out : Console.Error).WriteLine(message);
+        if (result is not null)
+        {
+            try
+            {
+                File.WriteAllText(result, message);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The console still has it.
+            }
+        }
+
+        return code;
     }
 
-    private static int Install(string[] args)
+    private static (int, string) Install(string[] args)
     {
         var allowed = Values(args, "--allow-user");
         var exists = Find() is not null;
@@ -83,14 +108,27 @@ internal static class ServiceInstaller
 
         // Restart after a crash: after 1 minute, then 1 minute, then 5 minutes; forget failures after a day.
         Sc("failure", AgentProtocol.ServiceName, "reset=", "86400", "actions=", "restart/60000/restart/60000/restart/300000");
-        using var service = Find()!;
-        service.Start();
-        service.WaitForStatus(ServiceControllerStatus.Running, ServiceTimeout);
-        Console.WriteLine($"{AgentProtocol.ServiceDisplayName} is installed and running.");
-        return 0;
+        Start();
+        return (0, $"{AgentProtocol.ServiceDisplayName} is installed and running.");
     }
 
-    private static int Uninstall(string[] args)
+    private static (int, string) Start()
+    {
+        using var service = Find() ?? throw new InvalidOperationException($"{AgentProtocol.ServiceDisplayName} isn't installed.");
+        if (service.Status != ServiceControllerStatus.Running)
+        {
+            if (service.Status is ServiceControllerStatus.Stopped or ServiceControllerStatus.Paused)
+            {
+                service.Start();
+            }
+
+            service.WaitForStatus(ServiceControllerStatus.Running, ServiceTimeout);
+        }
+
+        return (0, $"{AgentProtocol.ServiceDisplayName} is running.");
+    }
+
+    private static (int, string) Uninstall(string[] args)
     {
         if (Find() is not null)
         {
@@ -109,8 +147,7 @@ internal static class ServiceInstaller
             Directory.Delete(AgentOptions.DefaultDataFolder, recursive: true);
         }
 
-        Console.WriteLine($"{AgentProtocol.ServiceDisplayName} is removed.");
-        return 0;
+        return (0, $"{AgentProtocol.ServiceDisplayName} is removed.");
     }
 
     private static ServiceController? Find() =>

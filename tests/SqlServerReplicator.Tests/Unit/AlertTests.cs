@@ -41,6 +41,29 @@ public class AlertMonitorTests
     }
 
     [Fact]
+    public void Sync_destinations_and_the_sync_agent_are_watched_too()
+    {
+        var monitor = new AlertMonitor();
+        var options = new AlertOptions();
+        var (group, member) = (Guid.NewGuid(), Guid.NewGuid());
+        ReplicationOverview Sync(HealthLevel health, string? error = null, SyncAgentHealth? agent = null) => new([], [], [], Start)
+        {
+            Syncs = [new SyncDestinationStatus(group, member, "Orders", "SQL01.Shop", "SQL02.ShopCopy", health, "Up to date", error)],
+            SyncAgent = agent ?? new SyncAgentHealth(HealthLevel.Healthy, "Running"),
+        };
+
+        Assert.Empty(monitor.Process(Sync(HealthLevel.Healthy), options, Start));
+        var failed = Assert.Single(monitor.Process(Sync(HealthLevel.Error, "Login failed"), options, Start.AddMinutes(1)));
+        Assert.Equal("Sync 'Orders' to SQL02.ShopCopy has a problem", failed.Title);
+        Assert.Equal("Login failed", failed.Message);
+        Assert.Equal(AlertLevel.Recovered, Assert.Single(monitor.Process(Sync(HealthLevel.Healthy), options, Start.AddMinutes(2))).Level);
+
+        var stopped = Assert.Single(monitor.Process(Sync(HealthLevel.Unknown, agent: new SyncAgentHealth(HealthLevel.Error, "The service is stopped.")), options, Start.AddMinutes(3)));
+        Assert.Equal("The Sync Agent isn't working", stopped.Title);
+        Assert.Equal("The service is stopped.", stopped.Message);
+    }
+
+    [Fact]
     public void A_failure_is_reported_once_and_its_recovery_once()
     {
         var monitor = new AlertMonitor();

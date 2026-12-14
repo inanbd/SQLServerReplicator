@@ -137,6 +137,7 @@ public partial class App : Application
         // App services
         services.AddSingleton<AppSettings>();
         services.AddSingleton<ServerCatalog>();
+        services.AddSingleton<SyncAgentService>();
         services.AddSingleton<OverviewState>();
         services.AddSingleton<ScriptExecutionService>();
         services.AddSingleton<DialogService>();

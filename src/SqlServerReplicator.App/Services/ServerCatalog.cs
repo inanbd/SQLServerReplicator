@@ -16,6 +16,9 @@ public sealed class ServerCatalog(IServerRepository repository, ServerInspector 
     /// <summary>Raised after servers are added, changed or removed.</summary>
     public event EventHandler? Changed;
 
+    /// <summary>Raised after a server is added or changed, with its new details.</summary>
+    public event EventHandler<ServerRegistration>? Saved;
+
     public async Task LoadAsync()
     {
         var servers = await repository.GetAllAsync();
@@ -43,6 +46,7 @@ public sealed class ServerCatalog(IServerRepository repository, ServerInspector 
 
         _info.TryRemove(server.Id, out _);
         Changed?.Invoke(this, EventArgs.Empty);
+        Saved?.Invoke(this, server);
     }
 
     public async Task RemoveAsync(ServerRegistration server)
