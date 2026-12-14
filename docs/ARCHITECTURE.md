@@ -1,0 +1,207 @@
+# Architecture
+
+SQL Server Replicator is a WPF desktop app on .NET 10. It drives SQL Server's own replication
+through the documented replication system stored procedures. This page explains how the pieces
+fit together and why they were built that way.
+
+## Projects
+
+```
+                 ┌──────────────────────────────┐
+                 │  SqlServerReplicator.App     │  WPF, WPF-UI (Fluent), CommunityToolkit.Mvvm,
+                 │  views, view models, wizards │  Microsoft.Extensions.DependencyInjection
+                 └──────┬──────────────┬────────┘
+                        │              │
+      ┌─────────────────▼───┐    ┌─────▼──────────────────┐
+      │ ….SqlServer         │    │ ….Storage              │
+      │ inspect, run, watch │    │ SQLite + Windows DPAPI │
+      │ Microsoft.Data.     │    │ Microsoft.Data.Sqlite  │
+      │ SqlClient           │    │ ProtectedData          │
+      └─────────┬───────────┘    └─────┬──────────────────┘
+                │                      │
+              ┌─▼──────────────────────▼─┐
+              │ SqlServerReplicator.Core │  no dependencies: models, rules, script builders
+              └──────────────────────────┘
+```
+
+| Project | Responsibility |
+| --- | --- |
+| **Core** | Models (servers, publications, tables, monitoring); capability rules (what each edition and version can do); table eligibility; prerequisite checks; and the **script builders**, which turn a request ("publish these tables to those servers") into an ordered list of T-SQL steps. Pure .NET with no I/O, so all of it is unit-tested. |
+| **SqlServer** | Everything that talks to SQL Server. `ServerInspector` reads a server's version, edition, Agent state, distribution role, databases and tables. `ScriptRunner` executes scripts. `ReplicationMonitor` and `ReplicationOverviewService` read replication health. `SqlErrorTranslator` turns errors into plain language. |
+| **Storage** | The local store in `%LOCALAPPDATA%\SQLServerReplicator\replicator.db`: registered servers, the activity log and settings. Passwords are encrypted with DPAPI before they are written. |
+| **App** | The WPF shell, pages, wizards and services that glue it together. |
+
+## Why T-SQL procedures instead of RMO
+
+Replication Management Objects (RMO) is the classic .NET API for replication. It is tied to
+.NET Framework and to specific SQL Server client versions. The replication system procedures
+(`sp_adddistributor`, `sp_addpublication`, `sp_addsubscription` and so on) are the supported
+interface underneath RMO and SQL Server Management Studio. Building on them directly means:
+
+- One code path for SQL Server 2016 through 2025 and Azure SQL Managed Instance.
+- Every change is a readable script. The Review page shows it, users can save it as a SQLCMD
+  script for change control, and the activity log keeps it.
+- Nothing extra to install on the servers.
+
+## Scripts: build, review, run
+
+```
+Wizard answers ──► *ScriptBuilder ──► ReplicationScript ──► Review page ──► ScriptRunner
+                   (Core)             ordered ScriptSteps    preview/export   (SqlServer)
+```
+
+**`ScriptStep`** is one batch on one server: a target server, a database, a plain-English
+description, the SQL, optional secrets, a timeout and a `ContinueOnError` flag. Steps that
+belong to different servers can be mixed in one `ReplicationScript`. The bulk wizard, for
+example, configures a publisher and several subscribers in one run.
+
+**`ProcCall`** builds `EXEC` statements with named arguments. Values are written as properly
+escaped Unicode literals (`TSql.Literal`) and names are quoted with `TSql.QuoteName`.
+**Secrets never appear in script text.** A password becomes a SQL parameter
+(`@__secret_N__`) whose value travels separately:
+
+- `ToDisplayText()` shows it as `N'********'` for previews and the activity log.
+- `ToSqlCmdScript()` turns it into a `:setvar SECRET_N ""` for the user to fill in. Each step
+  gets its own `:CONNECT`, and steps allowed to fail run under `:on error ignore`.
+- `ScriptRunner` passes the real value as a `SqlParameter`.
+
+**`ScriptRunner`** runs the steps in order, each on a fresh connection to its server and database:
+
+- `PRINT` and informational messages are collected into the step's log.
+- The first failure stops the run. The remaining steps are marked *Skipped*, and the error
+  is translated into plain language.
+- A `ContinueOnError` step that fails is marked *Warning* and the run continues. Best-effort
+  steps use this, such as cleanup at a subscriber or pausing an agent before a removal.
+- Cancelling is honoured **between** steps. A step that has started always finishes, so a
+  replication procedure is never cut off halfway. A cancelled run is reported as cancelled,
+  never as a success.
+
+Builders also check their input. Names follow SQL Server's replication rules (`NameRules`), and
+a request for a feature that isn't built yet, such as merge, throws `NotSupportedException`
+rather than producing a half-working script.
+
+## Knowing what a server can do
+
+Before a wizard offers a choice, `ReplicationCapabilities` answers questions such as "can this
+server publish transactional replication?" or "can it be a pull subscriber?". Each answer is a
+`Capability` with a plain reason when it is "no". The rules encode SQL Server's documented limits:
+
+- Express and Azure SQL Database can only be **push** subscribers. They cannot publish or
+  distribute.
+- Standard edition has no peer-to-peer.
+- Azure SQL Managed Instance supports transactional and snapshot replication only.
+- A distributor must be Standard, Enterprise (Developer) or Managed Instance.
+
+`ArticleEligibility` explains why a table can't be published. For example, transactional
+replication needs a primary key, and snapshot replication does not. `PrerequisiteChecker`
+looks for the problems that otherwise surface much later as agent failures:
+
+- SQL Server Agent is not running.
+- The login is missing `sysadmin` or `db_owner`.
+- The database has an invalid owner. The publication wizard adds a step to fix this.
+- No distributor is configured.
+- The server was registered by an IP address or alias instead of its `@@SERVERNAME`.
+
+## Monitoring
+
+`ReplicationOverviewService` asks every registered server, up to six at a time, whether it is a
+distributor. On each distribution database it calls `sp_replmonitorhelppublication` and
+`sp_replmonitorhelpsubscription` with `@publisher = NULL`, so one query covers every publisher
+that uses that distributor. The results become `PublicationStatus` and `SubscriptionStatus`
+rows with a health level and agent names. A server that can't be reached becomes a *problem*
+entry with a friendly message instead of failing the whole refresh.
+
+In the app, `OverviewState` holds the latest overview. It refreshes it on a timer (30 seconds
+by default; configurable, 0 turns it off) and after every action, so the Dashboard,
+Publications and Subscriptions pages always show the same data.
+
+## Agent jobs and timing
+
+Replication agents are SQL Server Agent jobs, and Agent works asynchronously. The integration
+tests surfaced several timing issues that are now handled in `MaintenanceScriptBuilder`:
+
+- **Stop** waits until the job has really stopped, up to a minute. `sp_stop_job` only sends
+  a request. Agent also refuses to stop a job whose start is still *pending*, so the stop is
+  sent once the job has actually started.
+- **Start** and **Stop** do nothing when the job is already in that state, so pressing a
+  button twice is harmless.
+- **Removing a publication** stops its Snapshot Agent first. If it is the database's last
+  transactional publication, it also stops the Log Reader Agent, because SQL Server refuses
+  to remove it while the Log Reader is connected. Publishing is switched off for the
+  database when no publications are left.
+- **Removing a subscription** waits for a snapshot that is still being generated. SQL Server
+  refuses the removal during a snapshot, and other subscribers may need that snapshot, so the
+  app waits instead of stopping it.
+
+Job state comes from `msdb.dbo.sysjobactivity` for the current Agent session, so leftover rows
+from before an Agent restart are ignored.
+
+## The app
+
+The app is **view-model-first MVVM**. `NavigationService` switches the current page view
+model, and implicit `DataTemplate`s choose the view. This keeps view models free of WPF types
+and easy to reason about. Services are registered with `Microsoft.Extensions.DependencyInjection`.
+
+| Service | Role |
+| --- | --- |
+| `ServerCatalog` | Registered servers plus their latest inspection results. |
+| `OverviewState` | Shared monitoring data, refreshed on a timer and after every action. |
+| `ScriptExecutionService` | Runs a script, records it in the activity log and shows the result. |
+| `QuickActions` | One-click maintenance (start/stop agents, reinitialize, remove) with confirmation, a notification and a refresh afterwards. |
+| `WizardLauncher`, `DialogService` | Open wizards and dialogs. |
+| `ThemeService`, `ToastService`, `AppSettings` | Light/dark/system theme, notifications, preferences. |
+
+### Wizards
+
+Every wizard derives from `WizardViewModel`. It is a list of steps with Back/Next, a step rail,
+a loading overlay, and a single **Problem** line that says why *Next* is disabled. Steps load
+what they need from the servers when they are entered, for example the table list. The last
+two steps are always the same:
+
+1. **Review**: the full script with masked passwords, plus *Copy* and *Save as SQLCMD script*.
+2. **Apply** (`ExecutionStep`): runs the script with live per-step progress. *Stop* cancels
+   between steps. When it finishes, the wizard offers a sensible next action, for example
+   *Add subscribers* after creating a publication.
+
+| Wizard | Steps |
+| --- | --- |
+| Set up distribution | Server → Options → Review → Apply |
+| New publication | Source → Replication type → Tables → Settings → Review → Apply |
+| New subscription | Publication → Subscribers → Options → Review → Apply |
+| Replicate databases (bulk) | Source → Destinations → Options → Review → Apply |
+
+The bulk wizard uses `BulkReplicationPlanner`. It checks the whole plan up front: every
+database has tables to replicate, names are valid, each database gets its own destination, and
+nothing replicates into itself. It then builds a single script that
+publishes each selected database and subscribes every destination.
+
+## Security
+
+- **Passwords at rest** are encrypted with Windows DPAPI (`CurrentUser` scope, with
+  app-specific entropy). The database file is useless to another Windows account or machine.
+- **Passwords in transit to scripts** are SQL parameters, never literals. They are masked in
+  every preview and log, and become SQLCMD variables in exported scripts.
+- **Connections** use `Encrypt=Mandatory` by default (`Strict` is available). *Trust server
+  certificate* is a visible, per-server choice, not a silent default.
+- **Replication agents** run under the SQL Server Agent service account by default. A
+  Windows account can be entered per agent; its password is handled like any other secret.
+- The app connects with `Application Name=SQL Server Replicator`, so its sessions are easy to
+  spot in server monitoring.
+
+## Testing
+
+- **Unit tests** cover capabilities, naming rules, schedules, every script builder, script
+  output (masking, SQLCMD export, error handling), storage (with a fake protector) and error
+  translation.
+- **Integration tests** (`tests/…/Integration`) run against a real SQL Server when
+  `REPLICATOR_TEST_SQL_SERVER` is set. They exercise the same builders and runner the app uses:
+  - transactional replication end to end (initial snapshot, live changes, the monitor, agent
+    start and stop, reinitialization, removal during a snapshot);
+  - snapshot replication of tables without primary keys;
+  - pull subscriptions and the bulk planner;
+  - removal while agents are busy;
+  - the runner's secret handling, stop-at-first-error and cancellation;
+  - friendly errors for unreachable servers.
+
+  The fixture removes every database, agent job and distributor entry it creates, even after
+  a failure. The tests are serialized because they share the server's distributor.
