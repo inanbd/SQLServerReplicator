@@ -143,10 +143,19 @@ public sealed class ReplicationScript
             sb.AppendLine();
             sb.AppendLine($"-- Step {number++}: {step.Description}");
             sb.AppendLine($":CONNECT {step.Target.Address}");
+            if (step.ContinueOnError)
+            {
+                sb.AppendLine(":on error ignore");
+            }
+
             sb.AppendLine($"USE {TSql.QuoteName(step.Database)};");
             sb.AppendLine("GO");
             sb.AppendLine(sql.TrimEnd());
             sb.AppendLine("GO");
+            if (step.ContinueOnError)
+            {
+                sb.AppendLine(":on error exit");
+            }
         }
 
         return sb.ToString();
