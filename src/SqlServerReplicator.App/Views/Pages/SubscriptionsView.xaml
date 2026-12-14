@@ -160,6 +160,78 @@
                             <TextBlock Style="{StaticResource Hint}" FontSize="13" Text="{Binding Selected.LastMessage, TargetNullValue='No messages yet'}" />
                         </StackPanel>
                     </Border>
+
+                    <Border Margin="0,12,0,0" Style="{StaticResource Panel}" Visibility="{Binding Details.Pending, Converter={StaticResource EmptyToCollapsed}}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="Waiting at the distributor" />
+                            <TextBlock FontSize="13" Text="{Binding Details.Pending.Text}" TextWrapping="Wrap" />
+                            <TextBlock Style="{StaticResource Hint}"
+                                       Text="Changes already read from the publisher that this subscriber hasn't received yet. A number that keeps growing means the agent can't keep up or isn't running." />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Margin="0,12,0,0" Style="{StaticResource Panel}" Visibility="{Binding LatencySummary, Converter={StaticResource EmptyToCollapsed}}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="Delivery delay" />
+                            <Polyline Height="48" Margin="0,4,0,8" Points="{Binding LatencyPoints}" Stretch="Fill"
+                                      Stroke="{DynamicResource AccentFillColorDefaultBrush}" StrokeLineJoin="Round" StrokeThickness="2"
+                                      Visibility="{Binding LatencyPoints, Converter={StaticResource EmptyToCollapsed}}" />
+                            <TextBlock Style="{StaticResource Hint}" Text="{Binding LatencySummary}" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Margin="0,12,0,0" Style="{StaticResource Panel}" Visibility="{Binding Details.Sessions, Converter={StaticResource EmptyToCollapsed}}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="Recent synchronizations" />
+                            <TextBlock Style="{StaticResource Hint}" Margin="0,0,0,8" Text="Changes uploaded from the subscriber (↑) and downloaded from the publisher (↓) in each merge session." />
+                            <ItemsControl ItemsSource="{Binding Details.Sessions}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,3">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="110" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding StartTime, Converter={StaticResource RelativeTime}}" />
+                                            <TextBlock Grid.Column="1" Text="{Binding ChangesText}" TextWrapping="Wrap" />
+                                            <TextBlock Grid.Column="2" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding DurationSeconds, StringFormat='{}{0} s'}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Margin="0,12,0,0" Style="{StaticResource Panel}">
+                        <StackPanel>
+                            <DockPanel>
+                                <ui:Button DockPanel.Dock="Right" Padding="6" Appearance="Transparent" Command="{Binding RefreshDetailsCommand}"
+                                           Icon="{ui:SymbolIcon ArrowSync24}" ToolTip="Read the history again" />
+                                <TextBlock Style="{StaticResource SectionTitle}" Text="Agent history" />
+                            </DockPanel>
+                            <TextBlock Style="{StaticResource Hint}" Text="Reading the history…"
+                                       Visibility="{Binding IsLoadingDetails, Converter={StaticResource BoolToVisibility}}" />
+                            <TextBlock Foreground="{DynamicResource SystemFillColorCriticalBrush}" Text="{Binding DetailsError}" TextWrapping="Wrap"
+                                       Visibility="{Binding DetailsError, Converter={StaticResource EmptyToCollapsed}}" />
+                            <ItemsControl ItemsSource="{Binding Details.History}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,4">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="110" />
+                                                <ColumnDefinition Width="80" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Time, Converter={StaticResource RelativeTime}}" />
+                                            <TextBlock Grid.Column="1" Text="{Binding StatusText}" />
+                                            <TextBlock Grid.Column="2" FontSize="12" Text="{Binding Message}" TextWrapping="Wrap" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </ScrollViewer>
         </Grid>

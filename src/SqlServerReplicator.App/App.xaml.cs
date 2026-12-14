@@ -68,6 +68,7 @@ public partial class App : Application
         services.AddSingleton<ServerInspector>();
         services.AddSingleton<ScriptRunner>();
         services.AddSingleton<ReplicationMonitor>();
+        services.AddSingleton<ReplicationDetailsReader>();
         services.AddSingleton<ReplicationOverviewService>();
         services.AddSingleton<MergeConflictReader>();
 

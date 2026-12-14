@@ -78,7 +78,7 @@ public static class MaintenanceScriptBuilder
     /// current Agent session only, so rows left behind by an Agent restart are not mistaken for
     /// running jobs.
     /// </summary>
-    private const string JobIsRunning =
+    internal const string JobIsRunning =
         "EXISTS (SELECT 1 FROM msdb.dbo.sysjobactivity AS ja\n" +
         "        WHERE ja.job_id = @job_id\n" +
         "          AND ja.session_id = (SELECT MAX(s.session_id) FROM msdb.dbo.syssessions AS s)\n" +

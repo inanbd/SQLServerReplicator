@@ -81,7 +81,9 @@
                     <TextBlock Style="{StaticResource Term}" Text="Agents" />
                     <TextBlock Style="{StaticResource Definition}" Text="SQL Server Agent jobs that do the work: the Snapshot Agent creates snapshots, the Log Reader Agent reads changes from the publisher's log, the Distribution Agent delivers them (in peer-to-peer, from every node to every other node), and for merge the Merge Agent exchanges changes in both directions." />
                     <TextBlock Style="{StaticResource Term}" Text="Delay (latency)" />
-                    <TextBlock Style="{StaticResource Definition}" Text="How long a change takes to reach the subscriber. A few seconds is normal for transactional replication." />
+                    <TextBlock Style="{StaticResource Definition}" Text="How long a change takes to reach the subscriber. A few seconds is normal for transactional replication. &#x201C;Measure delay now&#x201D; on the Publications page sends a tracer token, a tiny marker that travels like a change, and times each leg of its trip." />
+                    <TextBlock Style="{StaticResource Term}" Text="Waiting at the distributor" />
+                    <TextBlock Style="{StaticResource Definition}" Text="Changes the distributor holds for a transactional subscriber that it hasn't delivered yet. A growing number means the Distribution Agent is paused or can't keep up." />
                     <TextBlock Style="{StaticResource Term}" Text="Reinitialize" />
                     <TextBlock Style="{StaticResource Definition}" Text="Reloads a subscriber from a new snapshot. Use it to recover when a subscriber falls too far behind or its data no longer matches." />
                 </StackPanel>
