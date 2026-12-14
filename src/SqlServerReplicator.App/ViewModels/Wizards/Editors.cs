@@ -91,19 +91,41 @@ public sealed partial class AgentAccountEditor(Action changed) : ObservableObjec
 
     public bool ShowCredentials => Mode == AgentAccountMode.WindowsAccount;
 
+    /// <summary>
+    /// The publisher's remote distributor, or null. With a remote distributor the Log Reader and Snapshot
+    /// Agents run there and sign in to the publisher over the network, so how they sign in can be chosen.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowPublisherConnection), nameof(PublisherConnectionHint))]
+    private string? _remoteDistributor;
+
+    public bool ShowPublisherConnection => RemoteDistributor is not null;
+
+    public string? PublisherConnectionHint => RemoteDistributor is null
+        ? null
+        : $"The publisher uses the distributor on {RemoteDistributor}, so the agents sign in to the publisher over the network, separately from the distributor.";
+
+    public ConnectionCredentialEditor PublisherConnection { get; } = new("Connection to the publisher",
+        "Needed when the agents on the distributor can't sign in to the publisher with Windows authentication, for example across untrusted domains or with SQL Server on Linux.",
+        changed);
+
     public string? Problem => Mode == AgentAccountMode.WindowsAccount && (string.IsNullOrWhiteSpace(Login) || !Login.Contains('\\'))
         ? "Agent account: enter the Windows account as DOMAIN\\user."
         : Mode == AgentAccountMode.WindowsAccount && string.IsNullOrEmpty(Password)
             ? "Agent account: enter the password for the Windows account."
-            : null;
+            : ShowPublisherConnection ? PublisherConnection.Problem : null;
 
-    public AgentSecurity ToSecurity() => Mode == AgentAccountMode.WindowsAccount
+    public AgentSecurity ToSecurity() => (Mode == AgentAccountMode.WindowsAccount
         ? new AgentSecurity(AgentAccountMode.WindowsAccount, Login!.Trim(), Password)
-        : AgentSecurity.ServiceAccount;
+        : AgentSecurity.ServiceAccount) with
+    {
+        PublisherConnection = ShowPublisherConnection ? PublisherConnection.ToCredential() : ConnectionCredential.Impersonate,
+    };
 
     partial void OnModeChanged(AgentAccountMode value) => changed();
     partial void OnLoginChanged(string? value) => changed();
     partial void OnPasswordChanged(string? value) => changed();
+    partial void OnRemoteDistributorChanged(string? value) => changed();
 }
 
 /// <summary>Edits how an agent signs in to another server (Windows impersonation or a SQL login).</summary>

@@ -274,6 +274,80 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
             "SELECT CAST(SERVERPROPERTY('InstanceDefaultBackupPath') AS nvarchar(4000));", cancellationToken);
     }
 
+    /// <summary>The distribution databases a distributor hosts and the publishers it serves.</summary>
+    public async Task<DistributorDetails> GetDistributorDetailsAsync(ServerRegistration server, CancellationToken cancellationToken = default)
+    {
+        await using var connection = connections.Create(server, "master");
+        await connection.OpenAsync(cancellationToken);
+        var serverName = await TryScalarAsync<string>(connection, "SELECT @@SERVERNAME;", cancellationToken) ?? server.Address;
+
+        var databases = new List<string>();
+        await using (var command = new SqlCommand("SELECT name FROM sys.databases WHERE is_distributor = 1 ORDER BY name;", connection))
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                databases.Add(reader.GetString(0));
+            }
+        }
+
+        var publishers = new List<DistributorPublisher>();
+        await using (var command = new SqlCommand(
+            """
+            IF OBJECT_ID(N'msdb.dbo.MSdistpublishers', N'U') IS NOT NULL
+                SELECT name, distribution_db, working_directory, active FROM msdb.dbo.MSdistpublishers ORDER BY name;
+            """, connection))
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var row = new ColumnMap(reader);
+                publishers.Add(new DistributorPublisher(
+                    row.String("name") ?? string.Empty,
+                    row.String("distribution_db") ?? string.Empty,
+                    row.String("working_directory"),
+                    row.Bool("active")));
+            }
+        }
+
+        return new DistributorDetails(serverName, databases, publishers);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="password"/> is the distributor's administrative password (the password of its
+    /// <c>distributor_admin</c> login), checked without changing anything. Null when the login doesn't exist
+    /// or the check isn't allowed (it needs the sysadmin role).
+    /// </summary>
+    public async Task<bool?> CheckDistributorPasswordAsync(ServerRegistration server, string password, CancellationToken cancellationToken = default)
+    {
+        await using var connection = connections.Create(server, "master");
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(
+            "SELECT PWDCOMPARE(@password, password_hash) FROM sys.sql_logins WHERE name = N'distributor_admin';", connection);
+        command.Parameters.Add(new SqlParameter("@password", System.Data.SqlDbType.NVarChar, 128) { Value = password });
+        try
+        {
+            var value = await command.ExecuteScalarAsync(cancellationToken);
+            return value is null or DBNull ? null : Convert.ToInt32(value, System.Globalization.CultureInfo.InvariantCulture) == 1;
+        }
+        catch (SqlException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether a system procedure has a parameter, to use options that only newer versions offer.</summary>
+    public async Task<bool> HasProcedureParameterAsync(ServerRegistration server, string procedure, string parameter, CancellationToken cancellationToken = default)
+    {
+        await using var connection = connections.Create(server, "master");
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(
+            "SELECT COUNT(*) FROM sys.all_parameters WHERE object_id = OBJECT_ID(@procedure) AND name = @parameter;", connection);
+        command.Parameters.Add(new SqlParameter("@procedure", System.Data.SqlDbType.NVarChar, 256) { Value = procedure });
+        command.Parameters.Add(new SqlParameter("@parameter", System.Data.SqlDbType.NVarChar, 128) { Value = parameter.StartsWith('@') ? parameter : "@" + parameter });
+        return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture) > 0;
+    }
+
     /// <summary>
     /// A peer-to-peer publication as one node sees it: its node ID, conflict settings, and the
     /// nodes it sends changes to. Null when the publication isn't a peer-to-peer publication.

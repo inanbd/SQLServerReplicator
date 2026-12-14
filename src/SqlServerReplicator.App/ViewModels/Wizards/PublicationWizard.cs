@@ -432,6 +432,7 @@ public sealed partial class PublicationSettingsStep : WizardStep
 
     public override Task OnEnterAsync()
     {
+        AgentAccount.RemoteDistributor = WizardHelpers.RemoteDistributorOf(_source.Info);
         var suggestion = NameRules.SuggestPublicationName(_source.SelectedDatabase!.Name);
         if (string.IsNullOrWhiteSpace(PublicationName) || PublicationName == _suggestedName)
         {

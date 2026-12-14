@@ -85,10 +85,11 @@ public static class PublicationScriptBuilder
         if (transactional && request.CreateLogReaderAgent)
         {
             yield return StepFactory.Exec(p, db, $"Create the Log Reader Agent for '{db}'",
-                new ProcCall("sys.sp_addlogreader_agent")
-                    .Arg("job_login", request.AgentSecurity.JobLogin)
-                    .Secret("job_password", request.AgentSecurity.JobPassword, request.AgentSecurity.PasswordLabel)
-                    .Arg("publisher_security_mode", 1));
+                request.AgentSecurity.ApplyPublisherConnection(
+                    new ProcCall("sys.sp_addlogreader_agent")
+                        .Arg("job_login", request.AgentSecurity.JobLogin)
+                        .Secret("job_password", request.AgentSecurity.JobPassword, request.AgentSecurity.PasswordLabel),
+                    p.DisplayName));
         }
 
         var addPublication = new ProcCall("sys.sp_addpublication")
@@ -124,8 +125,8 @@ public static class PublicationScriptBuilder
         request.SnapshotSchedule.ApplyTo(snapshotAgent, onDemandType: 1);
         snapshotAgent
             .Arg("job_login", request.AgentSecurity.JobLogin)
-            .Secret("job_password", request.AgentSecurity.JobPassword, request.AgentSecurity.PasswordLabel)
-            .Arg("publisher_security_mode", 1);
+            .Secret("job_password", request.AgentSecurity.JobPassword, request.AgentSecurity.PasswordLabel);
+        request.AgentSecurity.ApplyPublisherConnection(snapshotAgent, request.Publisher.DisplayName);
         return StepFactory.Exec(request.Publisher, request.Database,
             $"Create the Snapshot Agent ({request.SnapshotSchedule.Describe().ToLowerInvariant()})", snapshotAgent);
     }

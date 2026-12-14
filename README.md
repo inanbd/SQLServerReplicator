@@ -83,8 +83,8 @@ dotnet test --project tests/SqlServerReplicator.Tests
 ```
 
 The unit tests need nothing else. The **integration tests** set up real replication end to end:
-distribution, transactional, snapshot, pull and bulk replication, the monitor, agent control,
-reinitialization and removal. They run only when you point them at a SQL Server you don't mind
+distribution, transactional, snapshot, merge, peer-to-peer, pull and bulk replication, a remote
+distributor, the monitor, agent control, reinitialization and removal. They run only when you point them at a SQL Server you don't mind
 changing. Otherwise they are skipped.
 
 | Variable | Meaning |
@@ -92,6 +92,7 @@ changing. Otherwise they are skipped.
 | `REPLICATOR_TEST_SQL_SERVER` | Server to test against, for example `localhost`. Use a disposable or developer instance with SQL Server Agent running. |
 | `REPLICATOR_TEST_SQL_USER` | SQL login with `sysadmin`. Leave it unset to use Windows authentication. |
 | `REPLICATOR_TEST_SQL_PASSWORD` | Password for that login. |
+| `REPLICATOR_TEST_SQL_SERVER2` | Optional second server, for the remote distributor test. It must not have distribution set up, must accept the same login, and both servers must reach each other by their `@@SERVERNAME`. The test publishes on it through the first server's distributor, then disconnects it again. |
 
 The tests configure the server as its own distributor if it isn't one yet. They create
 databases named `ReplTest_*` and remove them, with their agent jobs, when they finish. To run

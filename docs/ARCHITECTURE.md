@@ -99,8 +99,39 @@ looks for the problems that otherwise surface much later as agent failures:
 - SQL Server Agent is not running.
 - The login is missing `sysadmin` or `db_owner`.
 - The database has an invalid owner. The publication wizard adds a step to fix this.
-- No distributor is configured.
+- No distributor is configured. With a remote distributor the publisher's own SQL Server Agent
+  doesn't matter, because the agents run on the distributor.
 - The server was registered by an IP address or alias instead of its `@@SERVERNAME`.
+
+## Remote distributors
+
+A publisher can use a distributor on another server (`RemoteDistributorScriptBuilder`). The
+order matters, and the integration test against two servers settled the details:
+
+1. On the distributor: set it up first if it isn't one yet, set its administrative password
+   (`sp_changedistributor_password`) when that is safe, and register the publisher
+   (`sp_adddistpublisher`).
+2. On the publisher: `sp_adddistributor` with the administrative password. It calls
+   `sp_helpdistributor` on the distributor over the new `repl_distributor` link, so the
+   distributor must already list the publisher.
+
+The administrative password is the password of the distributor's `distributor_admin` login.
+Every remote publisher stores it in its link, so changing it disconnects the others. The
+wizard checks the entered password with `PWDCOMPARE` (as a parameter, without changing
+anything). When it doesn't match and other publishers use the distributor, the review blocks;
+when no other publisher depends on it, the new password is set.
+
+SQL Server 2025 encrypts the link with the OLE DB driver 19 and validates the certificate, so a
+default installation's self-signed certificate fails with "SSL Provider: The handle specified
+is invalid". `sp_adddistributor` has `@trust_distributor_certificate` on those versions. The
+wizard detects the parameter (`sys.all_parameters`) and offers the option, on by default, with
+a note on the review page.
+
+The Log Reader and Snapshot Agents (and push Merge Agents) then run on the distributor and sign
+in to the publisher over the network. `AgentSecurity.PublisherConnection` chooses how; the
+wizards offer it only when the publisher's distributor is remote. "Stop using the remote
+distributor" on the Servers page runs `sp_dropdistributor` on the publisher and
+`sp_dropdistpublisher` on the distributor.
 
 ## Monitoring
 

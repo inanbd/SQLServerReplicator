@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows.Data;
 using SqlServerReplicator.App.Services;
 using SqlServerReplicator.Core.Capabilities;
+using SqlServerReplicator.Core.Scripting;
 using SqlServerReplicator.SqlServer;
 
 namespace SqlServerReplicator.App.ViewModels;
@@ -63,7 +64,11 @@ public sealed partial class ServerItemViewModel(ServerRegistration registration)
             var roles = new List<string>();
             if (Info.IsOwnDistributor || Info.Distributor.LocalDistributionDatabases.Count > 0)
             {
-                roles.Add("Distributor");
+                roles.Add(Info.Distributor.HasRemotePublishers ? "Distributor for other servers too" : "Distributor");
+            }
+            else if (Info.UsesRemoteDistributor)
+            {
+                roles.Add($"Uses the distributor on {Info.Distributor.DistributorServer}");
             }
 
             var published = Info.Databases.Count(d => d.HasAnyPublication);
@@ -93,6 +98,8 @@ public sealed partial class ServerItemViewModel(ServerRegistration registration)
 
     public bool CanSetUpDistribution => Info is not null && !Info.Distributor.IsInstalled && ReplicationCapabilities.CanDistribute(Info).IsSupported;
 
+    public bool CanStopUsingDistributor => Info?.UsesRemoteDistributor == true;
+
     public void Update(ServerRegistration registration)
     {
         Registration = registration;
@@ -113,6 +120,7 @@ public sealed partial class ServerItemViewModel(ServerRegistration registration)
         OnPropertyChanged(nameof(CapabilityText));
         OnPropertyChanged(nameof(UserDatabases));
         OnPropertyChanged(nameof(CanSetUpDistribution));
+        OnPropertyChanged(nameof(CanStopUsingDistributor));
     }
 }
 
@@ -124,15 +132,17 @@ public sealed partial class ServersViewModel : ObservableObject, IPageViewModel
     private readonly DialogService _dialogs;
     private readonly ToastService _toast;
     private readonly OverviewState _overview;
+    private readonly QuickActions _actions;
     private bool _checkedOnce;
 
-    public ServersViewModel(ServerCatalog catalog, WizardLauncher launcher, DialogService dialogs, ToastService toast, OverviewState overview)
+    public ServersViewModel(ServerCatalog catalog, WizardLauncher launcher, DialogService dialogs, ToastService toast, OverviewState overview, QuickActions actions)
     {
         _catalog = catalog;
         _launcher = launcher;
         _dialogs = dialogs;
         _toast = toast;
         _overview = overview;
+        _actions = actions;
         View = CollectionViewSource.GetDefaultView(Items);
         View.GroupDescriptions.Add(new PropertyGroupDescription(nameof(ServerItemViewModel.GroupName)));
         View.Filter = o => o is ServerItemViewModel s && (string.IsNullOrWhiteSpace(SearchText) ||
@@ -279,6 +289,43 @@ public sealed partial class ServersViewModel : ObservableObject, IPageViewModel
 
     [RelayCommand]
     private Task SetUpDistributionAsync(ServerItemViewModel? item) => _launcher.SetUpDistributionAsync(item?.Registration);
+
+    /// <summary>Stops a publisher from using its remote distributor, for example to move it to another one.</summary>
+    [RelayCommand]
+    private async Task StopUsingDistributorAsync(ServerItemViewModel? item)
+    {
+        if (item?.Info is not { UsesRemoteDistributor: true } info)
+        {
+            return;
+        }
+
+        var distributorName = info.Distributor.DistributorServer!;
+        var published = info.Databases.Where(d => d.HasAnyPublication).Select(d => d.Name).ToList();
+        if (published.Count > 0)
+        {
+            _dialogs.ShowError("Remove the publications first",
+                $"{item.Name} still publishes {string.Join(", ", published)} through the distributor on {distributorName}. " +
+                "Remove those publications on the Publications page, then try again.");
+            return;
+        }
+
+        var distributor = _catalog.FindByName(distributorName);
+        var message =
+            $"{item.Name} will no longer use the distributor on {distributorName}, and can't publish until distribution is set up again." +
+            (distributor is null
+                ? $"\n\n{distributorName} isn't registered in this app, so it keeps {info.ServerName} in its list of publishers. Remove it there with sp_dropdistpublisher."
+                : string.Empty);
+        if (await _actions.RunAsync(
+                RemoteDistributorScriptBuilder.Disconnect(ScriptTarget.For(item.Registration), info.ServerName,
+                    distributor is null ? null : ScriptTarget.For(distributor), distributorName),
+                $"{item.Name} no longer uses the distributor on {distributorName}.",
+                $"Stop using the distributor on {distributorName}?",
+                message,
+                "Stop using it"))
+        {
+            await CheckAsync(item);
+        }
+    }
 
     [RelayCommand]
     private Task ReplicateFromAsync(ServerItemViewModel? item) => _launcher.ReplicateDatabasesAsync(item?.Registration);

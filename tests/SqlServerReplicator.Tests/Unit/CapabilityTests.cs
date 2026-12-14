@@ -161,6 +161,20 @@ public class PrerequisiteCheckerTests
     }
 
     [Fact]
+    public void Publisher_with_a_remote_distributor_does_not_need_its_own_sql_server_agent()
+    {
+        var remote = new DistributorInfo(true, "DIST01", false, false, false, []);
+        var checks = PrerequisiteChecker.CheckPublisher(
+            TestData.Server(agent: AgentServiceState.Stopped, distributor: remote, databases: TestData.Database("Sales")),
+            TestData.Target(), "Sales", ReplicationType.Transactional, "SQL01");
+
+        Assert.DoesNotContain(checks, c => c.Title.Contains("Agent is stopped"));
+        var distribution = Assert.Single(checks, c => c.Title.Contains("distributor on DIST01"));
+        Assert.Equal(CheckSeverity.Info, distribution.Severity);
+        Assert.Contains("SQL Server Agent must be running on that server", distribution.Detail);
+    }
+
+    [Fact]
     public void Missing_distribution_blocks_non_sysadmins()
     {
         var checks = PrerequisiteChecker.CheckPublisher(TestData.Server(sysAdmin: false, databases: TestData.Database("Sales")), TestData.Target(), "Sales",

@@ -73,6 +73,9 @@ public sealed class SubscriptionWizard : WizardViewModel
                 SubscriberConnection = _options.SubscriberConnection.ToCredential(),
                 DistributorReplicationName = distributor,
                 DistributorConnection = _options.DistributorConnection.ToCredential(),
+                PublisherConnection = kind == SubscriptionKind.Pull && _options.AgentAccount.ShowPublisherConnection
+                    ? _options.AgentAccount.PublisherConnection.ToCredential()
+                    : null,
                 PublicationImmediateSync = publication.ImmediateSync,
             }));
             summary.Add(new("Subscriber", $"{item.Server.EffectiveName} → database {item.DestinationDatabase.Trim()}{(item.CreateDatabase && !info.IsAzureSqlDatabase ? " (created if missing)" : string.Empty)}"));
@@ -396,8 +399,18 @@ public sealed partial class SubscriptionOptionsStep : WizardStep
     public ConnectionCredentialEditor SubscriberConnection { get; }
     public ConnectionCredentialEditor DistributorConnection { get; }
 
+    /// <summary>
+    /// The Merge Agent signs in to the publisher: from the distributor (push) or from the subscriber (pull).
+    /// With a remote distributor that is a different server than the distributor, so it gets its own sign-in.
+    /// </summary>
+    private void RefreshPublisherConnection() =>
+        AgentAccount.RemoteDistributor = _publication.SelectedPublication?.Type == ReplicationType.Merge
+            ? WizardHelpers.RemoteDistributorOf(_publication.Info)
+            : null;
+
     public override Task OnEnterAsync()
     {
+        RefreshPublisherConnection();
         var type = _publication.SelectedPublication?.Type ?? ReplicationType.Transactional;
         if (_scheduleFor != type)
         {

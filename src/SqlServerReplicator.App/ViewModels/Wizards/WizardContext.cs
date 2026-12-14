@@ -33,6 +33,10 @@ internal static class WizardHelpers
 
     public static async Task<T> OffUiThread<T>(Func<Task<T>> work) => await Task.Run(work);
 
+    /// <summary>The server's remote distributor, or null when it is its own distributor (or has none).</summary>
+    public static string? RemoteDistributorOf(ServerInfo? info) =>
+        info is { UsesRemoteDistributor: true } ? info.Distributor.DistributorServer : null;
+
     /// <summary>"3: dbo.Customers, dbo.Orders, sales.Regions" (at most eight names).</summary>
     public static string DescribeTables(IReadOnlyCollection<ArticleSelection> articles) =>
         DescribeNames(articles.Select(a => a.QualifiedName).ToList());

@@ -75,14 +75,34 @@ public enum AgentAccountMode
     WindowsAccount,
 }
 
-/// <summary>The account replication agent jobs run under.</summary>
+/// <summary>The account replication agent jobs run under, and how they sign in to the publisher.</summary>
 public sealed record AgentSecurity(AgentAccountMode Mode, string? Login = null, string? Password = null)
 {
     public static AgentSecurity ServiceAccount { get; } = new(AgentAccountMode.SqlAgentServiceAccount);
 
+    /// <summary>
+    /// How agents that run at the distributor (Log Reader, Snapshot and push Merge Agents) connect to the
+    /// publisher. Only matters with a remote distributor; a local distributor is the publisher itself.
+    /// </summary>
+    public ConnectionCredential PublisherConnection { get; init; } = ConnectionCredential.Impersonate;
+
     internal string? JobLogin => Mode == AgentAccountMode.WindowsAccount ? Login : null;
     internal string? JobPassword => Mode == AgentAccountMode.WindowsAccount ? Password : null;
     internal string PasswordLabel => $"Password for Windows account '{Login}' that runs the replication agents";
+
+    /// <summary>Adds <c>@publisher_security_mode</c> (and the SQL login, if one is used) to an agent procedure call.</summary>
+    internal ProcCall ApplyPublisherConnection(ProcCall call, string publisherName)
+    {
+        call.Arg("publisher_security_mode", PublisherConnection.SecurityMode);
+        if (PublisherConnection.Mode == ConnectionCredentialMode.SqlLogin)
+        {
+            call.Arg("publisher_login", PublisherConnection.SqlLoginName)
+                .Secret("publisher_password", PublisherConnection.SqlPassword,
+                    $"Password for SQL login '{PublisherConnection.Login}' on publisher {publisherName}");
+        }
+
+        return call;
+    }
 }
 
 public enum ConnectionCredentialMode

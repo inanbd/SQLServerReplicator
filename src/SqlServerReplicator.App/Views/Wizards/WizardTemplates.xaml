@@ -129,6 +129,10 @@
                     <ui:PasswordBox Password="{Binding Password, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="Password" />
                 </StackPanel>
             </Grid>
+            <StackPanel Visibility="{Binding ShowPublisherConnection, Converter={StaticResource BoolToVisibility}}">
+                <ContentControl Margin="0,8,0,0" Content="{Binding PublisherConnection}" />
+                <TextBlock Style="{StaticResource Hint}" Text="{Binding PublisherConnectionHint}" />
+            </StackPanel>
         </StackPanel>
     </DataTemplate>
 
@@ -162,13 +166,26 @@
     <DataTemplate DataType="{x:Type w:DistributionServerStep}">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
             <StackPanel Margin="0,0,16,16">
-                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Server" />
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Publisher" />
                 <ComboBox MinWidth="360" HorizontalAlignment="Left" ItemTemplate="{StaticResource ServerTemplate}" ItemsSource="{Binding Servers}"
                           SelectedItem="{Binding SelectedServer}" />
-                <TextBlock Style="{StaticResource Hint}"
-                           Text="Distribution stores changes on their way to subscribers. Setting it up creates a 'distribution' database and turns on publishing for this server." />
-                <TextBlock Margin="0,20,0,8" Style="{StaticResource SectionTitle}" Text="Readiness" Visibility="{Binding Checks, Converter={StaticResource EmptyToCollapsed}}" />
-                <ItemsControl ItemsSource="{Binding Checks}" />
+                <TextBlock Style="{StaticResource Hint}" Text="The server whose databases will be published." />
+                <ItemsControl Margin="0,8,0,0" ItemsSource="{Binding Checks}" />
+
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,4" Text="Distributor" />
+                <TextBlock Style="{StaticResource Hint}" Margin="0,0,0,8"
+                           Text="The distributor stores changes on their way to subscribers in a 'distribution' database, and runs most of the replication agents." />
+                <ListBox ItemTemplate="{StaticResource ChoiceTemplate}" ItemsSource="{Binding LocationOptions}" SelectedValue="{Binding Location}"
+                         SelectedValuePath="Value" Style="{StaticResource ChoiceList}" />
+                <StackPanel Margin="32,0,0,0" Visibility="{Binding IsRemote, Converter={StaticResource BoolToVisibility}}">
+                    <ComboBox MinWidth="360" HorizontalAlignment="Left" ItemTemplate="{StaticResource ServerTemplate}" ItemsSource="{Binding OtherServers}"
+                              SelectedItem="{Binding Distributor}" />
+                    <TextBlock Style="{StaticResource Hint}"
+                               Text="If that server isn't a distributor yet, it is set up as one first. Missing from the list? Add it on the Servers page." />
+                    <TextBlock Margin="0,8,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Checking the distributor…"
+                               Visibility="{Binding IsCheckingDistributor, Converter={StaticResource BoolToVisibility}}" />
+                    <ItemsControl Margin="0,8,0,0" ItemsSource="{Binding DistributorChecks}" />
+                </StackPanel>
             </StackPanel>
         </ScrollViewer>
     </DataTemplate>
@@ -176,36 +193,64 @@
     <DataTemplate DataType="{x:Type w:DistributionOptionsStep}">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
             <StackPanel MaxWidth="640" Margin="0,0,16,16" HorizontalAlignment="Left">
-                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Distribution database name" />
-                <ui:TextBox Text="{Binding DistributionDatabase, UpdateSourceTrigger=PropertyChanged}" />
+                <StackPanel Visibility="{Binding ShowExistingDistributorOptions, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Distribution database" />
+                    <ComboBox MinWidth="240" HorizontalAlignment="Left" ItemsSource="{Binding DistributionDatabases}" SelectedItem="{Binding SelectedDistributionDatabase}" />
+                    <TextBlock Style="{StaticResource Hint}" Text="The database on the distributor that stores this publisher's changes until the subscribers receive them." />
 
-                <TextBlock Style="{StaticResource FieldLabel}" Text="Snapshot folder" />
-                <ui:TextBox Icon="{ui:SymbolIcon Folder24}" Text="{Binding SnapshotFolder, UpdateSourceTrigger=PropertyChanged}" />
-                <TextBlock Style="{StaticResource Hint}"
-                           Text="Snapshot files are written here. A local folder works for push subscriptions. For pull subscriptions use a network share (\\server\share) that the agents can read." />
+                    <TextBlock Style="{StaticResource FieldLabel}" Text="Snapshot folder" />
+                    <ui:TextBox Icon="{ui:SymbolIcon Folder24}" Text="{Binding SnapshotFolder, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Hint}"
+                               Text="The Snapshot Agent runs on the distributor and writes this publisher's snapshots here, so the path is as the distributor sees it. For pull subscriptions use a network share (\\server\share) that the subscribers can read." />
+                </StackPanel>
 
-                <Grid Margin="0,4,0,0">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="16" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel>
-                        <TextBlock Style="{StaticResource FieldLabel}" Text="Keep changes for (hours)" />
-                        <ui:TextBox Text="{Binding MaxRetentionHours, UpdateSourceTrigger=PropertyChanged}" />
-                        <TextBlock Style="{StaticResource Hint}" Text="A subscriber that is offline longer than this must be reinitialized." />
+                <StackPanel Visibility="{Binding ShowNewDistributorOptions, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Margin="0,0,0,8" Style="{StaticResource SectionTitle}" Text="{Binding NewDistributorTitle}"
+                               Visibility="{Binding NewDistributorTitle, Converter={StaticResource EmptyToCollapsed}}" />
+                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Distribution database name" />
+                    <ui:TextBox Text="{Binding DistributionDatabase, UpdateSourceTrigger=PropertyChanged}" />
+
+                    <TextBlock Style="{StaticResource FieldLabel}" Text="Snapshot folder" />
+                    <ui:TextBox Icon="{ui:SymbolIcon Folder24}" Text="{Binding SnapshotFolder, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Hint}"
+                               Text="Snapshot files are written here. A local folder works for push subscriptions. For pull subscriptions use a network share (\\server\share) that the agents can read." />
+
+                    <Grid Margin="0,4,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="16" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource FieldLabel}" Text="Keep changes for (hours)" />
+                            <ui:TextBox Text="{Binding MaxRetentionHours, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBlock Style="{StaticResource Hint}" Text="A subscriber that is offline longer than this must be reinitialized." />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Style="{StaticResource FieldLabel}" Text="Keep agent history for (hours)" />
+                            <ui:TextBox Text="{Binding HistoryRetentionHours, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBlock Style="{StaticResource Hint}" Text="Used for the status and messages shown in this app." />
+                        </StackPanel>
+                    </Grid>
+
+                    <CheckBox Margin="0,20,0,0" Content="Protect stored replication passwords with a database master key (recommended)"
+                              IsChecked="{Binding CreateMasterKey}" />
+                    <TextBlock Margin="28,0,0,0" Style="{StaticResource Hint}"
+                               Text="Recent SQL Server updates (2019 CU31, 2022 CU18, 2025) expect a master key in the distribution database. A strong random password is generated; you don't need to remember it." />
+                </StackPanel>
+
+                <StackPanel Visibility="{Binding IsRemote, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,4" Text="Distributor's administrative password" />
+                    <ui:PasswordBox Password="{Binding AdministratorPassword, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="Password" />
+                    <TextBlock Style="{StaticResource Hint}" Text="{Binding PasswordHint}" />
+
+                    <StackPanel Visibility="{Binding SupportsCertificateOption, Converter={StaticResource BoolToVisibility}}">
+                        <CheckBox Margin="0,20,0,0" Content="Trust the distributor's certificate without validating it"
+                                  IsChecked="{Binding TrustDistributorCertificate}" />
+                        <TextBlock Margin="28,0,0,0" Style="{StaticResource Hint}"
+                                   Text="This version of SQL Server encrypts the connection to the distributor and checks its certificate. A new installation has a self-signed certificate that fails the check, so leave this on unless the distributor has a certificate from a trusted authority." />
                     </StackPanel>
-                    <StackPanel Grid.Column="2">
-                        <TextBlock Style="{StaticResource FieldLabel}" Text="Keep agent history for (hours)" />
-                        <ui:TextBox Text="{Binding HistoryRetentionHours, UpdateSourceTrigger=PropertyChanged}" />
-                        <TextBlock Style="{StaticResource Hint}" Text="Used for the status and messages shown in this app." />
-                    </StackPanel>
-                </Grid>
-
-                <CheckBox Margin="0,20,0,0" Content="Protect stored replication passwords with a database master key (recommended)"
-                          IsChecked="{Binding CreateMasterKey}" />
-                <TextBlock Margin="28,0,0,0" Style="{StaticResource Hint}"
-                           Text="Recent SQL Server updates (2019 CU31, 2022 CU18, 2025) expect a master key in the distribution database. A strong random password is generated; you don't need to remember it." />
+                </StackPanel>
             </StackPanel>
         </ScrollViewer>
     </DataTemplate>
