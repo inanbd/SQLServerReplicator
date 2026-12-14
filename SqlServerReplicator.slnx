@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SqlServerReplicator.App/SqlServerReplicator.App.csproj" />
+    <Project Path="src/SqlServerReplicator.Core/SqlServerReplicator.Core.csproj" />
+    <Project Path="src/SqlServerReplicator.SqlServer/SqlServerReplicator.SqlServer.csproj" />
+    <Project Path="src/SqlServerReplicator.Storage/SqlServerReplicator.Storage.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SqlServerReplicator.Tests/SqlServerReplicator.Tests.csproj" />
+  </Folder>
+</Solution>

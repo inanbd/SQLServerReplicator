@@ -1,0 +1,49 @@
+using System.Windows;
+using Microsoft.Win32;
+using SqlServerReplicator.App.ViewModels;
+using SqlServerReplicator.App.ViewModels.Wizards;
+using SqlServerReplicator.App.Views;
+
+namespace SqlServerReplicator.App.Services;
+
+public enum MessageKind
+{
+    Info,
+    Warning,
+    Error,
+    Question,
+}
+
+/// <summary>Opens dialogs and windows on behalf of view models.</summary>
+public sealed class DialogService
+{
+    private static Window? Owner =>
+        Application.Current?.Windows.OfType<Window>().FirstOrDefault(w => w.IsActive) ?? Application.Current?.MainWindow;
+
+    /// <summary>Asks the user to confirm an action. Returns true when they click the confirm button.</summary>
+    public bool Confirm(string title, string message, string confirmText, bool destructive = false) =>
+        MessageWindow.Show(Owner, title, message, MessageKind.Question, confirmText, "Cancel", destructive);
+
+    public void ShowMessage(string title, string message, MessageKind kind = MessageKind.Info) =>
+        MessageWindow.Show(Owner, title, message, kind, "OK", null, false);
+
+    public void ShowError(string title, string message) => ShowMessage(title, message, MessageKind.Error);
+
+    public string? AskSaveFile(string defaultName, string filter)
+    {
+        var dialog = new SaveFileDialog { FileName = defaultName, Filter = filter, AddExtension = true };
+        return dialog.ShowDialog(Owner) == true ? dialog.FileName : null;
+    }
+
+    public bool ShowWizard(WizardViewModel wizard)
+    {
+        var window = new WizardWindow(wizard) { Owner = Owner };
+        return window.ShowDialog() == true;
+    }
+
+    public bool ShowServerEditor(ServerEditorViewModel editor)
+    {
+        var window = new ServerEditorWindow(editor) { Owner = Owner };
+        return window.ShowDialog() == true;
+    }
+}

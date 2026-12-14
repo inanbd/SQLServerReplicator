@@ -1,0 +1,57 @@
+using Microsoft.Extensions.DependencyInjection;
+using SqlServerReplicator.App.ViewModels;
+using SqlServerReplicator.App.ViewModels.Wizards;
+using SqlServerReplicator.SqlServer;
+
+namespace SqlServerReplicator.App.Services;
+
+/// <summary>Opens the wizards and dialogs that change servers, so every page starts them the same way.</summary>
+public sealed class WizardLauncher(IServiceProvider services)
+{
+    private WizardContext Context => new(
+        services.GetRequiredService<ServerCatalog>(),
+        services.GetRequiredService<ServerInspector>(),
+        services.GetRequiredService<ScriptExecutionService>(),
+        services.GetRequiredService<DialogService>(),
+        this);
+
+    private DialogService Dialogs => services.GetRequiredService<DialogService>();
+
+    /// <summary>Opens the server editor for a new server. Returns the saved server, or null.</summary>
+    public Task<ServerRegistration?> AddServerAsync() => EditServerAsync(null);
+
+    public Task<ServerRegistration?> EditServerAsync(ServerRegistration? existing)
+    {
+        var editor = new ServerEditorViewModel(services.GetRequiredService<ServerCatalog>(), existing);
+        return Task.FromResult(Dialogs.ShowServerEditor(editor) ? editor.Saved : null);
+    }
+
+    public Task<bool> SetUpDistributionAsync(ServerRegistration? server = null) =>
+        ShowAsync(new DistributionWizard(Context, server));
+
+    public Task<bool> NewPublicationAsync(ServerRegistration? server = null, string? database = null) =>
+        ShowAsync(new PublicationWizard(Context, server, database));
+
+    public Task<bool> NewSubscriptionAsync(ServerRegistration? publisher = null, string? database = null, string? publication = null) =>
+        ShowAsync(new SubscriptionWizard(Context, publisher, database, publication));
+
+    public Task<bool> ReplicateDatabasesAsync(ServerRegistration? source = null) =>
+        ShowAsync(new BulkReplicationWizard(Context, source));
+
+    private async Task<bool> ShowAsync(WizardViewModel wizard)
+    {
+        if (services.GetRequiredService<ServerCatalog>().Servers.Count == 0)
+        {
+            Dialogs.ShowMessage("Add a server first", "Register at least one SQL Server instance on the Servers page before setting up replication.");
+            return false;
+        }
+
+        var changed = Dialogs.ShowWizard(wizard);
+        if (changed)
+        {
+            await services.GetRequiredService<OverviewState>().RefreshAsync();
+        }
+
+        return changed;
+    }
+}

@@ -1,0 +1,285 @@
+using System.ComponentModel;
+using System.Windows.Data;
+using SqlServerReplicator.App.Services;
+using SqlServerReplicator.Core.Capabilities;
+using SqlServerReplicator.SqlServer;
+
+namespace SqlServerReplicator.App.ViewModels;
+
+public enum ConnectionState
+{
+    Unknown,
+    Checking,
+    Online,
+    Offline,
+}
+
+public sealed partial class ServerItemViewModel(ServerRegistration registration) : ObservableObject
+{
+    public ServerRegistration Registration { get; private set; } = registration;
+    public string Name => Registration.EffectiveName;
+    public string Address => Registration.Address;
+    public string GroupName => string.IsNullOrWhiteSpace(Registration.Group) ? "Servers" : Registration.Group!;
+
+    [ObservableProperty]
+    private ConnectionState _state;
+
+    [ObservableProperty]
+    private ServerInfo? _info;
+
+    [ObservableProperty]
+    private string? _error;
+
+    public string Detail => Info is not null
+        ? $"{Info.VersionName} · {Info.Edition}"
+        : Registration.VersionText is not null ? $"{Registration.VersionText} · {Registration.EditionText}" : "Not checked yet";
+
+    public string StatusText => State switch
+    {
+        ConnectionState.Checking => "Checking…",
+        ConnectionState.Online => "Online",
+        ConnectionState.Offline => "Unreachable",
+        _ => "Not checked",
+    };
+
+    public HealthLevel Health => State switch
+    {
+        ConnectionState.Online => HealthLevel.Healthy,
+        ConnectionState.Offline => HealthLevel.Error,
+        _ => HealthLevel.Unknown,
+    };
+
+    public string RolesText
+    {
+        get
+        {
+            if (Info is null)
+            {
+                return string.Empty;
+            }
+
+            var roles = new List<string>();
+            if (Info.IsOwnDistributor || Info.Distributor.LocalDistributionDatabases.Count > 0)
+            {
+                roles.Add("Distributor");
+            }
+
+            var published = Info.Databases.Count(d => d.HasAnyPublication);
+            if (published > 0)
+            {
+                roles.Add(published == 1 ? "Publishes 1 database" : $"Publishes {published} databases");
+            }
+
+            var subscribed = Info.Databases.Count(d => d.IsSubscribed);
+            if (subscribed > 0)
+            {
+                roles.Add(subscribed == 1 ? "Receives 1 database" : $"Receives {subscribed} databases");
+            }
+
+            if (Info.AgentState == AgentServiceState.Stopped)
+            {
+                roles.Add("SQL Server Agent stopped");
+            }
+
+            return roles.Count == 0 ? "Not replicating yet" : string.Join(" · ", roles);
+        }
+    }
+
+    public string CapabilityText => Info is null ? string.Empty : ServerEditorViewModel.DescribeRoles(Info);
+
+    public IReadOnlyList<DatabaseInfo> UserDatabases => Info?.Databases.Where(d => d.IsUserDatabase).ToList() ?? [];
+
+    public bool CanSetUpDistribution => Info is not null && !Info.Distributor.IsInstalled && ReplicationCapabilities.CanDistribute(Info).IsSupported;
+
+    public void Update(ServerRegistration registration)
+    {
+        Registration = registration;
+        OnPropertyChanged(string.Empty);
+    }
+
+    partial void OnStateChanged(ConnectionState value)
+    {
+        OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(Health));
+    }
+
+    partial void OnInfoChanged(ServerInfo? value)
+    {
+        OnPropertyChanged(nameof(Detail));
+        OnPropertyChanged(nameof(RolesText));
+        OnPropertyChanged(nameof(CapabilityText));
+        OnPropertyChanged(nameof(UserDatabases));
+        OnPropertyChanged(nameof(CanSetUpDistribution));
+    }
+}
+
+/// <summary>The registered SQL Server instances, grouped, with their status and roles.</summary>
+public sealed partial class ServersViewModel : ObservableObject, IPageViewModel
+{
+    private readonly ServerCatalog _catalog;
+    private readonly WizardLauncher _launcher;
+    private readonly DialogService _dialogs;
+    private readonly ToastService _toast;
+    private readonly OverviewState _overview;
+    private bool _checkedOnce;
+
+    public ServersViewModel(ServerCatalog catalog, WizardLauncher launcher, DialogService dialogs, ToastService toast, OverviewState overview)
+    {
+        _catalog = catalog;
+        _launcher = launcher;
+        _dialogs = dialogs;
+        _toast = toast;
+        _overview = overview;
+        View = CollectionViewSource.GetDefaultView(Items);
+        View.GroupDescriptions.Add(new PropertyGroupDescription(nameof(ServerItemViewModel.GroupName)));
+        View.Filter = o => o is ServerItemViewModel s && (string.IsNullOrWhiteSpace(SearchText) ||
+                                                           s.Name.Contains(SearchText, StringComparison.OrdinalIgnoreCase) ||
+                                                           s.Address.Contains(SearchText, StringComparison.OrdinalIgnoreCase));
+        catalog.Changed += (_, _) => Sync();
+        Sync();
+    }
+
+    public ObservableCollection<ServerItemViewModel> Items { get; } = [];
+    public ICollectionView View { get; }
+
+    [ObservableProperty]
+    private ServerItemViewModel? _selected;
+
+    [ObservableProperty]
+    private string? _searchText;
+
+    public bool IsEmpty => Items.Count == 0;
+
+    partial void OnSearchTextChanged(string? value) => View.Refresh();
+
+    public async Task OnNavigatedToAsync()
+    {
+        if (!_checkedOnce)
+        {
+            _checkedOnce = true;
+            await CheckAllAsync();
+        }
+    }
+
+    private void Sync()
+    {
+        foreach (var removed in Items.Where(i => _catalog.Find(i.Registration.Id) is null).ToList())
+        {
+            Items.Remove(removed);
+        }
+
+        foreach (var server in _catalog.Servers)
+        {
+            var existing = Items.FirstOrDefault(i => i.Registration.Id == server.Id);
+            if (existing is null)
+            {
+                Items.Add(new ServerItemViewModel(server) { Info = _catalog.GetCachedInfo(server.Id) });
+            }
+            else
+            {
+                existing.Update(server);
+            }
+        }
+
+        View.Refresh();
+        Selected ??= Items.FirstOrDefault();
+        OnPropertyChanged(nameof(IsEmpty));
+    }
+
+    [RelayCommand]
+    private async Task CheckAllAsync()
+    {
+        using var gate = new SemaphoreSlim(4);
+        await Task.WhenAll(Items.ToList().Select(async item =>
+        {
+            await gate.WaitAsync();
+            try
+            {
+                await CheckAsync(item);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }));
+    }
+
+    [RelayCommand]
+    private async Task CheckAsync(ServerItemViewModel? item)
+    {
+        if (item is null)
+        {
+            return;
+        }
+
+        item.State = ConnectionState.Checking;
+        item.Error = null;
+        try
+        {
+            item.Info = await _catalog.InspectAsync(item.Registration);
+            item.State = ConnectionState.Online;
+        }
+        catch (Exception ex)
+        {
+            item.State = ConnectionState.Offline;
+            item.Error = SqlErrorTranslator.ToFriendlyMessage(ex);
+        }
+    }
+
+    [RelayCommand]
+    private async Task AddAsync()
+    {
+        var server = await _launcher.AddServerAsync();
+        if (server is not null)
+        {
+            var item = Items.FirstOrDefault(i => i.Registration.Id == server.Id);
+            Selected = item;
+            await CheckAsync(item);
+            _toast.Show("Server added", $"{server.EffectiveName} was added.");
+            await _overview.RefreshAsync();
+        }
+    }
+
+    [RelayCommand]
+    private async Task EditAsync(ServerItemViewModel? item)
+    {
+        if (item is null)
+        {
+            return;
+        }
+
+        if (await _launcher.EditServerAsync(item.Registration) is not null)
+        {
+            await CheckAsync(Items.FirstOrDefault(i => i.Registration.Id == item.Registration.Id));
+        }
+    }
+
+    [RelayCommand]
+    private async Task RemoveAsync(ServerItemViewModel? item)
+    {
+        if (item is null)
+        {
+            return;
+        }
+
+        if (!_dialogs.Confirm("Remove server",
+                $"Remove {item.Name} from this app?\n\nThis only removes it from the list. Replication on the server keeps running and nothing on the server is changed.",
+                "Remove"))
+        {
+            return;
+        }
+
+        await _catalog.RemoveAsync(item.Registration);
+        _toast.Show("Server removed", $"{item.Name} was removed from the list.", ToastKind.Info);
+        await _overview.RefreshAsync();
+    }
+
+    [RelayCommand]
+    private Task SetUpDistributionAsync(ServerItemViewModel? item) => _launcher.SetUpDistributionAsync(item?.Registration);
+
+    [RelayCommand]
+    private Task ReplicateFromAsync(ServerItemViewModel? item) => _launcher.ReplicateDatabasesAsync(item?.Registration);
+
+    [RelayCommand]
+    private Task NewPublicationAsync(ServerItemViewModel? item) => _launcher.NewPublicationAsync(item?.Registration);
+}
