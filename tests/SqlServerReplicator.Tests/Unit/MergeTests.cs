@@ -29,7 +29,7 @@ public class MergePublicationTests
             "EXEC sys.sp_addpublication_snapshot",
             "EXEC sys.sp_addmergearticle",
             "EXEC sys.sp_addmergearticle",
-            "EXEC sys.sp_startpublication_snapshot",
+            "DECLARE @job_id uniqueidentifier;", // then sp_startpublication_snapshot
         ], script.Steps.Select(s => s.Sql.Split('\n')[0]).ToList());
         Assert.Contains("@optname = N'merge publish'", script.Steps[0].Sql);
         Assert.DoesNotContain(script.Steps, s => s.Sql.Contains("logreader", StringComparison.OrdinalIgnoreCase));

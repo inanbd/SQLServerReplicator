@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Windows.Data;
 using SqlServerReplicator.App.Services;
 using SqlServerReplicator.Core.Scripting;
@@ -15,9 +16,15 @@ public sealed partial class PublicationsViewModel : ObservableObject, IPageViewM
     private readonly QuickActions _actions;
     private readonly ServerInspector _inspector;
     private readonly DialogService _dialogs;
+    private readonly ReplicationDetailsReader _details;
+    private CancellationTokenSource? _measurement;
+    private int _historyVersion;
+
+    /// <summary>How long "Measure delay" waits for the token before reporting where it got stuck.</summary>
+    private static readonly TimeSpan MeasureTimeout = TimeSpan.FromSeconds(90);
 
     public PublicationsViewModel(OverviewState overview, ServerCatalog catalog, WizardLauncher launcher, QuickActions actions,
-        ServerInspector inspector, DialogService dialogs)
+        ServerInspector inspector, DialogService dialogs, ReplicationDetailsReader details)
     {
         _overview = overview;
         _catalog = catalog;
@@ -25,6 +32,7 @@ public sealed partial class PublicationsViewModel : ObservableObject, IPageViewM
         _actions = actions;
         _inspector = inspector;
         _dialogs = dialogs;
+        _details = details;
         View = CollectionViewSource.GetDefaultView(Items);
         View.Filter = o => o is PublicationRow r && (string.IsNullOrWhiteSpace(SearchText) ||
                                                      r.Name.Contains(SearchText, StringComparison.OrdinalIgnoreCase) ||
@@ -53,19 +61,58 @@ public sealed partial class PublicationsViewModel : ObservableObject, IPageViewM
     [ObservableProperty]
     private bool _isLoadingTopology;
 
+    /// <summary>The legs of the last tracer token's trip.</summary>
+    public ObservableCollection<TracerTokenStep> DelaySteps { get; } = [];
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(MeasureDelayCommand))]
+    private bool _isMeasuringDelay;
+
+    [ObservableProperty]
+    private string? _delaySummary;
+
+    [ObservableProperty]
+    private string? _delayError;
+
+    /// <summary>Recent history of the Log Reader Agent (transactional) or the Snapshot Agent (the others).</summary>
+    [ObservableProperty]
+    private IReadOnlyList<AgentHistoryEntry> _history = [];
+
+    [ObservableProperty]
+    private string? _historyTitle;
+
+    [ObservableProperty]
+    private string? _historyError;
+
+    [ObservableProperty]
+    private bool _isLoadingHistory;
+
     public bool IsEmpty => Items.Count == 0;
 
     partial void OnSearchTextChanged(string? value) => View.Refresh();
 
-    partial void OnSelectedChanged(PublicationRow? value)
+    partial void OnSelectedChanged(PublicationRow? oldValue, PublicationRow? newValue)
     {
+        var value = newValue;
         SelectedSubscriptions.Clear();
         Topology = null;
         TopologyError = null;
+        if (oldValue?.Status.Key != newValue?.Status.Key)
+        {
+            // A refresh replaces the row with an equal one; only a different publication ends the measurement.
+            StopMeasuring();
+            History = [];
+            HistoryError = null;
+        }
+
         if (value is null)
         {
+            HistoryTitle = null;
             return;
         }
+
+        HistoryTitle = value.IsTransactional ? "Log Reader Agent history" : "Snapshot Agent history";
+        _ = LoadHistoryAsync(value);
 
         if (value.IsPeerToPeer)
         {
@@ -130,6 +177,134 @@ public sealed partial class PublicationsViewModel : ObservableObject, IPageViewM
         finally
         {
             IsLoadingTopology = false;
+        }
+    }
+
+    private async Task LoadHistoryAsync(PublicationRow row)
+    {
+        var version = ++_historyVersion;
+        var agent = row.IsTransactional ? row.Status.LogReaderAgentName : row.Status.SnapshotAgentName;
+        if (agent is null)
+        {
+            History = [];
+            return;
+        }
+
+        if (_catalog.Find(row.Status.DistributorServerId) is not { } distributor)
+        {
+            return;
+        }
+
+        IsLoadingHistory = true;
+        try
+        {
+            var kind = row.IsTransactional ? AgentKind.LogReader : AgentKind.Snapshot;
+            var history = await Task.Run(() => _details.GetAgentHistoryAsync(distributor, row.Status.DistributionDatabase, kind, agent));
+            if (version == _historyVersion)
+            {
+                History = history;
+                HistoryError = null;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (version == _historyVersion)
+            {
+                HistoryError = SqlErrorTranslator.ToFriendlyMessage(ex);
+            }
+        }
+        finally
+        {
+            if (version == _historyVersion)
+            {
+                IsLoadingHistory = false;
+            }
+        }
+    }
+
+    private void StopMeasuring()
+    {
+        _measurement?.Cancel();
+        _measurement = null;
+        IsMeasuringDelay = false;
+        DelaySteps.Clear();
+        DelaySummary = null;
+        DelayError = null;
+    }
+
+    private bool CanMeasureDelay(PublicationRow? row) => !IsMeasuringDelay;
+
+    /// <summary>
+    /// Writes a tracer token into the publication and follows it to the distributor and each subscriber,
+    /// which measures the real delay instead of the agents' estimate.
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanMeasureDelay))]
+    private async Task MeasureDelayAsync(PublicationRow? row)
+    {
+        if (row is not { IsTransactional: true } || _actions.RequireServer(row.Status.Publisher, "measure the delay") is not { } publisher)
+        {
+            return;
+        }
+
+        StopMeasuring();
+        var cts = _measurement = new CancellationTokenSource();
+        var database = row.Status.PublisherDatabase;
+        var publication = row.Name;
+        var expected = row.SubscriptionCount;
+        IsMeasuringDelay = true;
+        DelaySummary = "Sending a tracer token…";
+        try
+        {
+            var id = await Task.Run(() => _details.PostTracerTokenAsync(publisher, database, publication, cts.Token));
+            var clock = Stopwatch.StartNew();
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), cts.Token);
+                var result = await Task.Run(() => _details.GetTracerTokenAsync(publisher, database, publication, id, cts.Token));
+                var gaveUp = clock.Elapsed >= MeasureTimeout;
+                cts.Token.ThrowIfCancellationRequested();
+                DelaySteps.Clear();
+                foreach (var step in result.Describe(row.Status.Publisher, gaveUp))
+                {
+                    DelaySteps.Add(step);
+                }
+
+                DelaySummary = result.Summarize(expected, clock.Elapsed, gaveUp);
+                if (gaveUp || result.IsComplete(expected))
+                {
+                    break;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (_measurement == cts)
+            {
+                DelaySummary = null;
+                DelayError = SqlErrorTranslator.ToFriendlyMessage(ex);
+            }
+        }
+        finally
+        {
+            if (_measurement == cts)
+            {
+                _measurement = null;
+                IsMeasuringDelay = false;
+            }
+
+            cts.Dispose();
+        }
+    }
+
+    [RelayCommand]
+    private async Task RefreshHistoryAsync()
+    {
+        if (Selected is { } row)
+        {
+            await LoadHistoryAsync(row);
         }
     }
 

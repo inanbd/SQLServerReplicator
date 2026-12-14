@@ -1,7 +1,10 @@
 using System.ComponentModel;
+using System.Windows;
 using System.Windows.Data;
+using System.Windows.Media;
 using SqlServerReplicator.App.Services;
 using SqlServerReplicator.Core.Scripting;
+using SqlServerReplicator.SqlServer;
 
 namespace SqlServerReplicator.App.ViewModels;
 
@@ -12,13 +15,17 @@ public sealed partial class SubscriptionsViewModel : ObservableObject, IPageView
     private readonly ServerCatalog _catalog;
     private readonly WizardLauncher _launcher;
     private readonly QuickActions _actions;
+    private readonly ReplicationDetailsReader _detailsReader;
+    private int _detailsVersion;
 
-    public SubscriptionsViewModel(OverviewState overview, ServerCatalog catalog, WizardLauncher launcher, QuickActions actions)
+    public SubscriptionsViewModel(OverviewState overview, ServerCatalog catalog, WizardLauncher launcher, QuickActions actions,
+        ReplicationDetailsReader detailsReader)
     {
         _overview = overview;
         _catalog = catalog;
         _launcher = launcher;
         _actions = actions;
+        _detailsReader = detailsReader;
         View = CollectionViewSource.GetDefaultView(Items);
         View.Filter = o => o is SubscriptionRow r && (string.IsNullOrWhiteSpace(SearchText) ||
                                                       r.Name.Contains(SearchText, StringComparison.OrdinalIgnoreCase) ||
@@ -36,9 +43,115 @@ public sealed partial class SubscriptionsViewModel : ObservableObject, IPageView
     [ObservableProperty]
     private string? _searchText;
 
+    /// <summary>Pending commands, agent history and merge sessions of the selected subscription.</summary>
+    [ObservableProperty]
+    private SubscriptionDetails? _details;
+
+    [ObservableProperty]
+    private bool _isLoadingDetails;
+
+    [ObservableProperty]
+    private string? _detailsError;
+
+    /// <summary>The delivery delay over the recent agent history, oldest first; null when there is nothing to draw.</summary>
+    [ObservableProperty]
+    private PointCollection? _latencyPoints;
+
+    [ObservableProperty]
+    private string? _latencySummary;
+
     public bool IsEmpty => Items.Count == 0;
 
     partial void OnSearchTextChanged(string? value) => View.Refresh();
+
+    // The overview refresh replaces the rows; the details are reloaded then too, without clearing them first.
+    partial void OnSelectedChanged(SubscriptionRow? oldValue, SubscriptionRow? newValue) =>
+        _ = LoadDetailsAsync(newValue, clear: oldValue?.Status.Key != newValue?.Status.Key);
+
+    private async Task LoadDetailsAsync(SubscriptionRow? row, bool clear)
+    {
+        var version = ++_detailsVersion;
+        if (clear)
+        {
+            Details = null;
+            DetailsError = null;
+            ShowLatency(null);
+        }
+
+        if (row is null || _catalog.Find(row.Status.DistributorServerId) is not { } distributor)
+        {
+            IsLoadingDetails = false;
+            return;
+        }
+
+        IsLoadingDetails = Details is null;
+        try
+        {
+            var details = await Task.Run(() => _detailsReader.GetSubscriptionDetailsAsync(distributor, row.Status));
+            if (version == _detailsVersion)
+            {
+                Details = details;
+                DetailsError = null;
+                ShowLatency(details);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (version == _detailsVersion)
+            {
+                DetailsError = SqlErrorTranslator.ToFriendlyMessage(ex);
+            }
+        }
+        finally
+        {
+            if (version == _detailsVersion)
+            {
+                IsLoadingDetails = false;
+            }
+        }
+    }
+
+    private void ShowLatency(SubscriptionDetails? details)
+    {
+        var values = details?.History
+            .Where(h => h.LatencyMilliseconds is not null)
+            .Reverse()
+            .Select(h => h.LatencyMilliseconds!.Value)
+            .ToList() ?? [];
+        if (values.Count < 2)
+        {
+            LatencyPoints = null;
+            LatencySummary = null;
+            return;
+        }
+
+        var highest = values.Max();
+        LatencySummary = highest == 0
+            ? $"No delay in the last {values.Count} agent reports."
+            : $"Latest {FormatMilliseconds(values[^1])} · highest {FormatMilliseconds(highest)} over the last {values.Count} agent reports.";
+
+        // A flat line has no height to stretch, so only draw when the delay varies.
+        if (values.Distinct().Count() < 2)
+        {
+            LatencyPoints = null;
+            return;
+        }
+
+        var points = new PointCollection(values.Count);
+        for (var i = 0; i < values.Count; i++)
+        {
+            points.Add(new Point(i, highest - values[i]));
+        }
+
+        points.Freeze();
+        LatencyPoints = points;
+    }
+
+    private static string FormatMilliseconds(int milliseconds) =>
+        milliseconds < 1000 ? $"{milliseconds} ms" : MonitorText.FormatLatency(milliseconds / 1000);
+
+    [RelayCommand]
+    private Task RefreshDetailsAsync() => LoadDetailsAsync(Selected, clear: false);
 
     public async Task OnNavigatedToAsync()
     {

@@ -136,6 +136,14 @@ public sealed class MergeIntegrationTests(SqlServerFixture sql)
             Assert.Equal(91m, await sql.ScalarAsync<decimal>("SELECT Amount FROM dbo.Orders WHERE Id = 1", source));
             Assert.Equal(92m, await sql.ScalarAsync<decimal>("SELECT Amount FROM dbo.Orders WHERE Id = 2", source));
 
+            // The push subscription's recent sessions show what moved each way, and the conflicts.
+            var sessions = await new ReplicationDetailsReader(sql.Connections)
+                .GetSubscriptionDetailsAsync(sql.Server!, subscriptions.Single(s => s.Kind == SubscriptionKind.Push), cancellationToken: ct);
+            Assert.Null(sessions.Pending);
+            Assert.NotEmpty(sessions.History);
+            Assert.Contains(sessions.Sessions, s => s.Uploaded > 0);
+            Assert.Contains(sessions.Sessions, s => s.Conflicts > 0);
+
             var reader = new MergeConflictReader(sql.Connections);
             var conflicts = await reader.GetConflictsAsync(sql.Server!, source, publication, ct);
             Assert.Equal(2, conflicts.Count);

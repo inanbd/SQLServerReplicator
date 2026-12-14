@@ -93,7 +93,7 @@ public class PublicationScriptBuilderTests
             "EXEC sys.sp_addarticle",
             "EXEC sys.sp_addarticle",
             "EXEC sys.sp_addarticle",
-            "EXEC sys.sp_startpublication_snapshot",
+            "DECLARE @job_id uniqueidentifier;", // then sp_startpublication_snapshot
         ], descriptions);
         Assert.Equal("master", script.Steps[0].Database);
         Assert.All(script.Steps.Skip(1), s => Assert.Equal("Sales", s.Database));
@@ -522,5 +522,16 @@ public class BulkReplicationPlannerTests
         Assert.Contains(errors, e => e.Contains("at least one destination"));
         Assert.Contains(errors, e => e.Contains("no tables"));
         Assert.Contains(errors, e => e.Contains("reserved"));
+    }
+
+    [Fact]
+    public void Starting_a_snapshot_leaves_a_run_in_progress_alone()
+    {
+        var sql = PublicationScriptBuilder.StartSnapshot(TestData.Target(), "SalesDb", "Sales").Sql;
+
+        Assert.Contains("FROM dbo.syspublications WHERE name = N'Sales';", sql);
+        Assert.Contains("WHERE name = N'Sales' AND UPPER(publisher) = UPPER(@@SERVERNAME)", sql);
+        Assert.Contains("ELSE\nEXEC sys.sp_startpublication_snapshot\n    @publication = N'Sales';", sql);
+        Assert.True(sql.IndexOf("msdb.dbo.sysjobactivity", StringComparison.Ordinal) < sql.IndexOf("sp_startpublication_snapshot", StringComparison.Ordinal));
     }
 }

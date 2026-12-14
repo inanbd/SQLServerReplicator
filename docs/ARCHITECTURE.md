@@ -27,7 +27,7 @@ fit together and why they were built that way.
 | Project | Responsibility |
 | --- | --- |
 | **Core** | Models (servers, publications, tables, monitoring); capability rules (what each edition and version can do); table eligibility; prerequisite checks; and the **script builders**, which turn a request ("publish these tables to those servers") into an ordered list of T-SQL steps. Pure .NET with no I/O, so all of it is unit-tested. |
-| **SqlServer** | Everything that talks to SQL Server. `ServerInspector` reads a server's version, edition, Agent state, distribution role, databases and tables. `ScriptRunner` executes scripts. `ReplicationMonitor` and `ReplicationOverviewService` read replication health. `SqlErrorTranslator` turns errors into plain language. |
+| **SqlServer** | Everything that talks to SQL Server. `ServerInspector` reads a server's version, edition, Agent state, distribution role, databases and tables. `ScriptRunner` executes scripts. `ReplicationMonitor` and `ReplicationOverviewService` read replication health, and `ReplicationDetailsReader` reads the details of one publication or subscription. `SqlErrorTranslator` turns errors into plain language. |
 | **Storage** | The local store in `%LOCALAPPDATA%\SQLServerReplicator\replicator.db`: registered servers, the activity log and settings. Passwords are encrypted with DPAPI before they are written. |
 | **App** | The WPF shell, pages, wizards and services that glue it together. |
 
@@ -146,6 +146,21 @@ In the app, `OverviewState` holds the latest overview. It refreshes it on a time
 by default; configurable, 0 turns it off) and after every action, so the Dashboard,
 Publications and Subscriptions pages always show the same data.
 
+The details of one item are read only when it is selected, by `ReplicationDetailsReader`:
+
+- **Waiting at the distributor**: `sp_replmonitorsubscriptionpendingcmds` gives the commands
+  not yet delivered to a transactional subscriber and an estimate of how long they take.
+- **Agent history**: the latest rows of `MSdistribution_history`, `MSlogreader_history`,
+  `MSsnapshot_history` or `MSmerge_history` for the agent. The Subscriptions page also draws
+  the delivery delay the Distribution Agent recorded as a small line chart.
+- **Merge sessions**: `MSmerge_sessions` gives what each synchronization uploaded and
+  downloaded and how many conflicts it met.
+- **Tracer tokens** ("Measure delay now"): `sp_posttracertoken` writes a marker into the
+  publication's log, and `sp_helptracertokenhistory` is polled every two seconds for up to 90
+  seconds. The result splits the delay into publisher → distributor and distributor →
+  each subscriber, so a slow leg points at its agent. If the token doesn't arrive, the
+  message says which leg it is stuck on.
+
 ## Agent jobs and timing
 
 Replication agents are SQL Server Agent jobs, and Agent works asynchronously. The integration
@@ -163,6 +178,11 @@ tests surfaced several timing issues that are now handled in `MaintenanceScriptB
 - **Removing a subscription** waits for a snapshot that is still being generated. SQL Server
   refuses the removal during a snapshot, and other subscribers may need that snapshot, so the
   app waits instead of stopping it.
+- **Starting a snapshot** while the Snapshot Agent is still running (for example right after a
+  reinitialization) lets that run finish instead of failing. Agent refuses the second request
+  from an extended procedure, which TRY…CATCH can't intercept, so the script reads the job ID
+  the publication records (`snapshot_jobid`) and checks the job first. With a remote
+  distributor the job isn't visible from the publisher, and the request is sent as before.
 
 Job state comes from `msdb.dbo.sysjobactivity` for the current Agent session, so leftover rows
 from before an Agent restart are ignored.
@@ -227,7 +247,8 @@ publishes each selected database and subscribes every destination.
 - **Integration tests** (`tests/…/Integration`) run against a real SQL Server when
   `REPLICATOR_TEST_SQL_SERVER` is set. They exercise the same builders and runner the app uses:
   - transactional replication end to end (initial snapshot, live changes, the monitor, agent
-    start and stop, reinitialization, removal during a snapshot);
+    history, commands waiting while the agent is paused, a tracer token, agent start and stop,
+    reinitialization, removal during a snapshot);
   - snapshot replication of tables without primary keys;
   - pull subscriptions and the bulk planner;
   - removal while agents are busy;

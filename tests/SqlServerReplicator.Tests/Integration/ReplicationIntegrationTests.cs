@@ -113,15 +113,41 @@ public sealed class ReplicationIntegrationTests(SqlServerFixture sql)
             Assert.NotEqual(HealthLevel.Error, sub.Health);
             Assert.False(string.IsNullOrEmpty(sub.AgentName));
 
+            // The details behind the overview: every agent has history, and a tracer token
+            // travels to the subscriber and reports the delay of each leg.
+            var details = new ReplicationDetailsReader(sql.Connections);
+            Assert.NotEmpty((await details.GetSubscriptionDetailsAsync(sql.Server!, sub, cancellationToken: ct)).History);
+            Assert.NotEmpty(await details.GetAgentHistoryAsync(sql.Server!, pub.DistributionDatabase, AgentKind.LogReader, pub.LogReaderAgentName!, cancellationToken: ct));
+            Assert.NotEmpty(await details.GetAgentHistoryAsync(sql.Server!, pub.DistributionDatabase, AgentKind.Snapshot, pub.SnapshotAgentName!, cancellationToken: ct));
+            var token = await details.PostTracerTokenAsync(sql.Server!, source, publication, ct);
+            TracerTokenResult? traced = null;
+            await SqlServerFixture.WaitUntilAsync(
+                async () => (traced = await details.GetTracerTokenAsync(sql.Server!, source, publication, token, ct)).IsComplete(1),
+                SyncTimeout, "tracer token");
+            var arrived = Assert.Single(traced!.Subscribers);
+            Assert.Equal(copy, arrived.SubscriberDatabase, ignoreCase: true);
+            Assert.True(arrived.OverallLatencySeconds >= traced.DistributorLatencySeconds);
+            await details.DeleteTracerTokenAsync(sql.Server!, source, publication, token, ct);
+
             // The UI's "Pause" and "Start syncing" control the distribution agent job.
             // Stop waits until the job has really stopped, so starting straight afterwards works,
             // and starting a job that is already running is harmless.
             await sql.RunAsync(MaintenanceScriptBuilder.StopAgentJob(sql.Target, sub.AgentName!, "distribution agent"));
             Assert.False(await sql.IsJobRunningAsync(sub.AgentName!));
+
+            // While it is paused, changes wait at the distributor; once it runs again, they drain.
+            await sql.ExecAsync("INSERT dbo.Customers (Name) VALUES (N'While paused');", source);
+            await SqlServerFixture.WaitUntilAsync(
+                async () => (await details.GetSubscriptionDetailsAsync(sql.Server!, sub, cancellationToken: ct)).Pending?.Count > 0,
+                SyncTimeout, "commands waiting at the distributor");
             await sql.RunAsync(MaintenanceScriptBuilder.StopAgentJob(sql.Target, sub.AgentName!, "distribution agent"));
             await sql.RunAsync(MaintenanceScriptBuilder.StartAgentJob(sql.Target, sub.AgentName!, "distribution agent"));
             await sql.RunAsync(MaintenanceScriptBuilder.StartAgentJob(sql.Target, sub.AgentName!, "distribution agent"));
             await SqlServerFixture.WaitUntilAsync(() => sql.IsJobRunningAsync(sub.AgentName!), SyncTimeout, "distribution agent restart");
+            await SqlServerFixture.WaitUntilAsync(
+                async () => (await details.GetSubscriptionDetailsAsync(sql.Server!, sub, cancellationToken: ct)).Pending?.Count == 0 &&
+                            await sql.ScalarAsync<int>("SELECT COUNT(*) FROM dbo.Customers WHERE Name = N'While paused'", copy) == 1,
+                SyncTimeout, "waiting commands to drain");
 
             // Reinitialize reloads the subscriber from a new snapshot: a row deleted only at the subscriber comes back.
             await sql.ExecAsync("DELETE dbo.Customers WHERE Name = N'Ada';", copy);

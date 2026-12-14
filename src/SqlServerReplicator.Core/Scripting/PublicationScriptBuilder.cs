@@ -131,9 +131,29 @@ public static class PublicationScriptBuilder
             $"Create the Snapshot Agent ({request.SnapshotSchedule.Describe().ToLowerInvariant()})", snapshotAgent);
     }
 
-    public static ScriptStep StartSnapshot(ScriptTarget publisher, string database, string publication) =>
-        StepFactory.Exec(publisher, database, $"Start generating the snapshot for '{publication}'",
-            new ProcCall("sys.sp_startpublication_snapshot").Arg("publication", publication));
+    /// <summary>
+    /// Starts the Snapshot Agent. When the agent is already generating a snapshot, that run is left
+    /// to finish: SQL Server Agent would refuse the request, and it reports the refusal in a way
+    /// TRY…CATCH can't handle. The publication records its agent's job; the job's state can be read
+    /// when the distributor is this server (with a remote distributor the request is simply sent).
+    /// </summary>
+    public static ScriptStep StartSnapshot(ScriptTarget publisher, string database, string publication)
+    {
+        var name = TSql.Literal(publication);
+        return StepFactory.Build(publisher, database, $"Start generating the snapshot for '{publication}'",
+        [
+            "DECLARE @job_id uniqueidentifier;\n" +
+            "IF OBJECT_ID(N'dbo.syspublications') IS NOT NULL\n" +
+            $"    SELECT @job_id = CONVERT(uniqueidentifier, snapshot_jobid) FROM dbo.syspublications WHERE name = {name};\n" +
+            "IF @job_id IS NULL AND OBJECT_ID(N'dbo.sysmergepublications') IS NOT NULL\n" +
+            "    SELECT @job_id = CONVERT(uniqueidentifier, snapshot_jobid) FROM dbo.sysmergepublications\n" +
+            $"    WHERE name = {name} AND UPPER(publisher) = UPPER(@@SERVERNAME) AND publisher_db = DB_NAME();\n" +
+            $"IF @job_id IS NOT NULL AND {MaintenanceScriptBuilder.JobIsRunning}\n" +
+            "    PRINT N'The Snapshot Agent is already generating a snapshot; that run will be used.';\n" +
+            "ELSE",
+            new ProcCall("sys.sp_startpublication_snapshot").Arg("publication", publication),
+        ]);
+    }
 
     /// <summary>Article names must be unique in a publication; tables with the same name in different schemas get a schema prefix.</summary>
     public static IEnumerable<(ArticleSelection Article, string Name)> AssignArticleNames(IEnumerable<ArticleSelection> articles)
