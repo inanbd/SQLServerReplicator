@@ -164,6 +164,16 @@ public abstract partial class WizardViewModel : ObservableObject
 
     protected virtual Task OnFollowUpAsync() => Task.CompletedTask;
 
+    /// <summary>Closes this wizard without changes and then runs <paramref name="next"/>, e.g. to open another wizard.</summary>
+    protected async Task CloseAndThenAsync(Func<Task> next)
+    {
+        CloseRequested?.Invoke(this, false);
+
+        // Let this window's modal loop finish before the next wizard opens.
+        await Task.Yield();
+        await next();
+    }
+
     private async Task GoToAsync(WizardStep step)
     {
         if (CurrentStep is not null)

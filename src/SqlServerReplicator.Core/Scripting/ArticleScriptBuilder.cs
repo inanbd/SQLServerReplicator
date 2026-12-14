@@ -139,7 +139,7 @@ public static class ArticleScriptBuilder
         ExistingTableAction existingTableAction,
         bool publicationIsLive)
     {
-        var transactional = type == ReplicationType.Transactional;
+        var transactional = type is ReplicationType.Transactional or ReplicationType.PeerToPeer;
         var add = new ProcCall("sys.sp_addarticle")
             .Arg("publication", publication)
             .Arg("article", articleName)

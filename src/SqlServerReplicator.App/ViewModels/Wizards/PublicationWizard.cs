@@ -20,7 +20,8 @@ public sealed class PublicationWizard : WizardViewModel
     {
         _context = context;
         _source = new PublicationSourceStep(context, server, database);
-        _type = new PublicationTypeStep(_source);
+        _type = new PublicationTypeStep(_source, () => CloseAndThenAsync(() =>
+            context.Launcher.NewPeerToPeerAsync(_source.SelectedServer, _source.SelectedDatabase?.Name)));
         _tables = new TablesStep(context, () => _source.SelectedServer!, () => _source.SelectedDatabase!.Name, () => _type.SelectedType);
         _settings = new PublicationSettingsStep(_source, _type);
         _review = new ReviewStep("Create publication", BuildAsync, context.Dialogs);
@@ -292,10 +293,11 @@ public sealed partial class PublicationSourceStep : WizardStep
 
 public sealed record ReplicationTypeOption(ReplicationType Type, string Title, string Summary, bool IsAvailable, string? UnavailableReason)
 {
-    public bool IsComingSoon => !Type.IsSetupSupported();
+    /// <summary>Peer-to-peer sets up several servers at once, so it has a wizard of its own.</summary>
+    public bool HasOwnWizard => Type == ReplicationType.PeerToPeer;
 }
 
-public sealed partial class PublicationTypeStep(PublicationSourceStep source) : WizardStep
+public sealed partial class PublicationTypeStep(PublicationSourceStep source, Func<Task>? openPeerToPeer = null) : WizardStep
 {
     public override string Title => "Replication type";
     public override string Description => "How should the copies be kept up to date?";
@@ -303,7 +305,10 @@ public sealed partial class PublicationTypeStep(PublicationSourceStep source) : 
     public ObservableCollection<ReplicationTypeOption> Options { get; } = [];
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsPeerToPeer))]
     private ReplicationType _selectedType = ReplicationType.Transactional;
+
+    public bool IsPeerToPeer => SelectedType == ReplicationType.PeerToPeer;
 
     public override Task OnEnterAsync()
     {
@@ -311,8 +316,9 @@ public sealed partial class PublicationTypeStep(PublicationSourceStep source) : 
         foreach (var type in Enum.GetValues<ReplicationType>())
         {
             var capability = source.Info is null ? Capability.Yes : ReplicationCapabilities.CanPublish(source.Info, type);
-            var available = type.IsSetupSupported() && capability.IsSupported;
-            var reason = !type.IsSetupSupported()
+            var ownWizard = type == ReplicationType.PeerToPeer && openPeerToPeer is not null;
+            var available = (type.IsSetupSupported() || ownWizard) && capability.IsSupported;
+            var reason = !type.IsSetupSupported() && !ownWizard
                 ? "Coming in a later version of this app."
                 : capability.Reason;
             Options.Add(new ReplicationTypeOption(type, type.DisplayName(), type.Summary(), available, reason));
@@ -327,10 +333,23 @@ public sealed partial class PublicationTypeStep(PublicationSourceStep source) : 
         return Task.CompletedTask;
     }
 
+    partial void OnSelectedTypeChanged(ReplicationType value) => Validate();
+
+    [RelayCommand]
+    private async Task OpenPeerToPeerAsync()
+    {
+        if (openPeerToPeer is not null)
+        {
+            await openPeerToPeer();
+        }
+    }
+
     protected override string? GetProblem() =>
         Options.FirstOrDefault(o => o.Type == SelectedType) is { IsAvailable: false } option
             ? option.UnavailableReason ?? "This type isn't available."
-            : null;
+            : IsPeerToPeer
+                ? "Peer-to-peer topologies are set up with their own wizard."
+                : null;
 }
 
 public sealed partial class PublicationSettingsStep : WizardStep

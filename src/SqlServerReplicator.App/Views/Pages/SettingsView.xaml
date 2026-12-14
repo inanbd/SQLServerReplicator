@@ -72,12 +72,14 @@
                     <TextBlock Style="{StaticResource Definition}" Text="Replaces the subscriber's copy with a fresh full copy on a schedule. Simple, works without primary keys, best for small or rarely changing data." />
                     <TextBlock Style="{StaticResource Term}" Text="Merge replication" />
                     <TextBlock Style="{StaticResource Definition}" Text="Two-way sync: the publisher and each subscriber can change data, and the changes are merged when they synchronize. Good for branch offices and laptops that work offline." />
+                    <TextBlock Style="{StaticResource Term}" Text="Peer-to-peer replication" />
+                    <TextBlock Style="{StaticResource Definition}" Text="Several databases (nodes) that each accept changes and send them to all the others within seconds. Every node holds the full data. Best for spreading load or keeping copies in several locations. Needs Enterprise or Developer edition, and every node gets a unique node ID." />
                     <TextBlock Style="{StaticResource Term}" Text="Conflict" />
                     <TextBlock Style="{StaticResource Definition}" Text="The same row was changed in two places between syncs. One version wins by the rule you chose; the other is kept so you can review it and swap it in if needed." />
                     <TextBlock Style="{StaticResource Term}" Text="Push and pull" />
                     <TextBlock Style="{StaticResource Definition}" Text="With push, the distributor sends changes (managed in one place). With pull, each subscriber fetches them (less load on the distributor). Push is the usual choice." />
                     <TextBlock Style="{StaticResource Term}" Text="Agents" />
-                    <TextBlock Style="{StaticResource Definition}" Text="SQL Server Agent jobs that do the work: the Snapshot Agent creates snapshots, the Log Reader Agent reads changes from the publisher's log, the Distribution Agent delivers them, and for merge the Merge Agent exchanges changes in both directions." />
+                    <TextBlock Style="{StaticResource Definition}" Text="SQL Server Agent jobs that do the work: the Snapshot Agent creates snapshots, the Log Reader Agent reads changes from the publisher's log, the Distribution Agent delivers them (in peer-to-peer, from every node to every other node), and for merge the Merge Agent exchanges changes in both directions." />
                     <TextBlock Style="{StaticResource Term}" Text="Delay (latency)" />
                     <TextBlock Style="{StaticResource Definition}" Text="How long a change takes to reach the subscriber. A few seconds is normal for transactional replication." />
                     <TextBlock Style="{StaticResource Term}" Text="Reinitialize" />
@@ -91,7 +93,7 @@
                     <TextBlock FontWeight="SemiBold" Text="SQL Server Replicator" />
                     <TextBlock Style="{StaticResource Hint}" Text="{Binding Version, StringFormat='Version {0}'}" />
                     <TextBlock Style="{StaticResource Hint}"
-                               Text="Supports SQL Server 2016 to 2025 and Azure SQL Managed Instance as publishers, and Azure SQL Database and Express as subscribers. Peer-to-peer replication is coming in a later version." />
+                               Text="Supports SQL Server 2016 to 2025 and Azure SQL Managed Instance as publishers, and Azure SQL Database and Express as subscribers. Peer-to-peer topologies need Enterprise or Developer edition on every node." />
                 </StackPanel>
             </Border>
         </StackPanel>
