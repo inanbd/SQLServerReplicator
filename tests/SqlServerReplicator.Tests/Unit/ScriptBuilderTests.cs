@@ -187,9 +187,9 @@ public class PublicationScriptBuilderTests
     }
 
     [Fact]
-    public void Merge_publications_are_rejected_for_now()
+    public void Peer_to_peer_publications_are_rejected_for_now()
     {
-        Assert.ThrowsAny<Exception>(() => PublicationScriptBuilder.Build(Request(ReplicationType.Merge)));
+        Assert.ThrowsAny<Exception>(() => PublicationScriptBuilder.Build(Request(ReplicationType.PeerToPeer)));
     }
 
     [Fact]
@@ -315,9 +315,9 @@ public class SubscriptionScriptBuilderTests
     }
 
     [Fact]
-    public void Merge_subscriptions_are_not_supported_yet()
+    public void Peer_to_peer_subscriptions_are_not_supported_yet()
     {
-        Assert.Throws<NotSupportedException>(() => SubscriptionScriptBuilder.Build(Request() with { PublicationType = ReplicationType.Merge }));
+        Assert.Throws<NotSupportedException>(() => SubscriptionScriptBuilder.Build(Request() with { PublicationType = ReplicationType.PeerToPeer }));
     }
 }
 

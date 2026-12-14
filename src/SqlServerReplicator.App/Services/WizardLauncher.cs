@@ -41,6 +41,13 @@ public sealed class WizardLauncher(IServiceProvider services)
     public Task<bool> ReplicateDatabasesAsync(ServerRegistration? source = null) =>
         ShowAsync(new BulkReplicationWizard(Context, source));
 
+    /// <summary>Opens the conflict viewer of a merge publication.</summary>
+    public void ShowConflicts(ServerRegistration publisher, string database, string publication) =>
+        Dialogs.ShowConflicts(new ConflictsViewModel(
+            services.GetRequiredService<MergeConflictReader>(),
+            services.GetRequiredService<QuickActions>(),
+            publisher, database, publication));
+
     private async Task<bool> ShowAsync(WizardViewModel wizard)
     {
         if (services.GetRequiredService<ServerCatalog>().Servers.Count == 0)

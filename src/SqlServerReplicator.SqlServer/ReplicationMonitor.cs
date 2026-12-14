@@ -101,6 +101,13 @@ public sealed class ReplicationMonitor(ISqlConnectionFactory connections)
             SELECT a.name, h.runstatus, h.[time], h.comments, e.error_text
             FROM dbo.MSsnapshot_agents AS a
             OUTER APPLY (SELECT TOP (1) runstatus, [time], comments, error_id FROM dbo.MSsnapshot_history WITH (NOLOCK) WHERE agent_id = a.id ORDER BY [timestamp] DESC) AS h
+            OUTER APPLY (SELECT TOP (1) error_text FROM dbo.MSrepl_errors WITH (NOLOCK) WHERE id = h.error_id AND h.error_id <> 0 ORDER BY [time] DESC) AS e
+            UNION ALL
+            -- Merge history keeps the run status per session.
+            SELECT a.name, s.runstatus, h.[time], h.comments, e.error_text
+            FROM dbo.MSmerge_agents AS a
+            OUTER APPLY (SELECT TOP (1) session_id, [time], comments, error_id FROM dbo.MSmerge_history WITH (NOLOCK) WHERE agent_id = a.id ORDER BY [timestamp] DESC) AS h
+            OUTER APPLY (SELECT TOP (1) runstatus FROM dbo.MSmerge_sessions WITH (NOLOCK) WHERE session_id = h.session_id) AS s
             OUTER APPLY (SELECT TOP (1) error_text FROM dbo.MSrepl_errors WITH (NOLOCK) WHERE id = h.error_id AND h.error_id <> 0 ORDER BY [time] DESC) AS e;
             """;
 

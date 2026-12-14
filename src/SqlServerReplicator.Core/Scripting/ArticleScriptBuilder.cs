@@ -87,7 +87,8 @@ public static class FilterRules
     }
 
     /// <summary>Returns a friendly error, or <c>null</c> when the column selection is acceptable.</summary>
-    public static string? ValidateColumns(IReadOnlyList<ColumnInfo> tableColumns, IReadOnlyList<string>? selected)
+    public static string? ValidateColumns(IReadOnlyList<ColumnInfo> tableColumns, IReadOnlyList<string>? selected,
+        ReplicationType type = ReplicationType.Transactional)
     {
         if (selected is null)
         {
@@ -100,10 +101,16 @@ public static class FilterRules
         }
 
         var chosen = selected.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var missingKey = tableColumns.Where(c => c.IsRequired && !chosen.Contains(c.Name)).Select(c => c.Name).ToList();
+        var missingKey = tableColumns.Where(c => c.IsPrimaryKey && !chosen.Contains(c.Name)).Select(c => c.Name).ToList();
         if (missingKey.Count > 0)
         {
             return $"Primary key columns must be replicated: {string.Join(", ", missingKey)}.";
+        }
+
+        var missingRequired = tableColumns.Where(c => c.IsRequiredFor(type) && !chosen.Contains(c.Name)).Select(c => c.Name).ToList();
+        if (missingRequired.Count > 0)
+        {
+            return $"Merge replication needs every NOT NULL column that has no default, so rows added at subscribers can be inserted here: {string.Join(", ", missingRequired)}.";
         }
 
         var unknown = selected.Where(c => !tableColumns.Any(t => string.Equals(t.Name, c, StringComparison.OrdinalIgnoreCase))).ToList();

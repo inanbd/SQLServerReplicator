@@ -102,6 +102,17 @@ public sealed partial class PublicationsViewModel : ObservableObject, IPageViewM
     }
 
     [RelayCommand]
+    private void ViewConflicts(PublicationRow? row)
+    {
+        if (row is not { IsMerge: true } || _actions.RequireServer(row.Status.Publisher, "read the conflicts of this publication") is not { } publisher)
+        {
+            return;
+        }
+
+        _launcher.ShowConflicts(publisher, row.Status.PublisherDatabase, row.Name);
+    }
+
+    [RelayCommand]
     private async Task GenerateSnapshotAsync(PublicationRow? row)
     {
         if (row is null || _actions.RequireServer(row.Status.Publisher, "create a snapshot") is not { } publisher)
@@ -150,7 +161,7 @@ public sealed partial class PublicationsViewModel : ObservableObject, IPageViewM
         }
 
         await _actions.RunAsync(
-            MaintenanceScriptBuilder.DropPublication(ScriptTarget.For(publisher), row.Status.PublisherDatabase, row.Name),
+            MaintenanceScriptBuilder.DropPublication(ScriptTarget.For(publisher), row.Status.PublisherDatabase, row.Name, row.Status.Type),
             $"Publication '{row.Name}' and its subscriptions were removed.",
             $"Remove publication '{row.Name}'?",
             $"This stops replication of {row.Location} to all {row.SubscriptionText}. The copied data stays in the subscriber databases, but it will no longer be updated.\n\nThis can't be undone.",

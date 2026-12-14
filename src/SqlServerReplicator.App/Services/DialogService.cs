@@ -42,6 +42,12 @@ public sealed class DialogService
         return window.Succeeded;
     }
 
+    public void ShowConflicts(ConflictsViewModel conflicts)
+    {
+        var window = new ConflictsWindow(conflicts) { Owner = Owner };
+        window.ShowDialog();
+    }
+
     public bool ShowServerEditor(ServerEditorViewModel editor)
     {
         var window = new ServerEditorWindow(editor) { Owner = Owner };

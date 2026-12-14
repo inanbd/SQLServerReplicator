@@ -43,9 +43,10 @@ public sealed class PublicationWizard : WizardViewModel
         var target = ScriptTarget.For(server);
         var info = await _context.Catalog.InspectAsync(server);
         var db = info.FindDatabase(database) ?? throw new InvalidOperationException($"Database '{database}' no longer exists.");
-        var state = db.IsPublished
+        var state = db.HasAnyPublication
             ? await WizardHelpers.OffUiThread(() => _context.Inspector.GetPublishingStateAsync(server, database))
             : PublishingState.Empty;
+        var merge = type == ReplicationType.Merge;
 
         var checks = PrerequisiteChecker.CheckPublisher(info, target, database, type, server.Address).ToList();
         var script = new ReplicationScript($"Create publication '{_settings.PublicationName.Trim()}' on {server.EffectiveName}");
@@ -87,14 +88,20 @@ public sealed class PublicationWizard : WizardViewModel
             Description = string.IsNullOrWhiteSpace(_settings.PublicationDescription) ? null : _settings.PublicationDescription.Trim(),
             Type = type,
             Articles = articles,
-            EnableDatabaseForPublishing = !db.IsPublished,
+            EnableDatabaseForPublishing = merge ? !db.IsMergePublished : !db.IsPublished,
             CreateLogReaderAgent = !state.LogReaderAgentExists,
             AgentSecurity = _settings.AgentAccount.ToSecurity(),
             SnapshotSchedule = _settings.SnapshotSchedule.ToSchedule(),
             ReplicateSchemaChanges = _settings.ReplicateSchemaChanges,
             ExistingTableAction = _settings.ExistingTableAction,
             StartSnapshotNow = false,
+            Merge = _settings.ToMergeOptions(),
         }));
+
+        if (merge)
+        {
+            checks.AddRange(MergeChecks(_tables.SelectedTables));
+        }
 
         if (_settings.StartSnapshotNow)
         {
@@ -108,11 +115,43 @@ public sealed class PublicationWizard : WizardViewModel
             summary.Add(new("Filters", string.Join("\n", articles.Where(a => a.IsFiltered).Select(a => $"{a.QualifiedName}: {a.DescribeFilters()}"))));
         }
 
+        if (merge)
+        {
+            var options = _settings.ToMergeOptions();
+            summary.Add(new("Conflicts", options.DescribePolicy() +
+                (options.ColumnLevelTracking ? "; changes to different columns of the same row don't conflict" : string.Empty)));
+            summary.Add(new("Offline limit", $"Subscribers that don't synchronize for {options.RetentionDays} days must be reinitialized"));
+        }
+
         summary.Add(new("Snapshot agent", _settings.SnapshotSchedule.ToSchedule().Describe()));
         summary.Add(new("First snapshot", _settings.StartSnapshotNow ? "Created right away" : "Created when you start it"));
         summary.Add(new("Existing tables at subscribers", ExistingTableText(_settings.ExistingTableAction)));
         summary.Add(new("Agents run as", _settings.AgentAccount.ToSecurity().Mode == AgentAccountMode.WindowsAccount ? _settings.AgentAccount.Login! : "SQL Server Agent service account"));
         return new ReviewContent(summary, script, checks);
+    }
+
+    /// <summary>What merge replication will change in the published tables.</summary>
+    internal static IEnumerable<PrerequisiteCheck> MergeChecks(IReadOnlyList<TableInfo> tables)
+    {
+        var withoutRowGuid = tables.Where(t => !t.HasRowGuidColumn).Select(t => t.QualifiedName).ToList();
+        if (withoutRowGuid.Count > 0)
+        {
+            yield return new PrerequisiteCheck(CheckSeverity.Warning,
+                withoutRowGuid.Count == 1 ? $"A rowguid column will be added to {withoutRowGuid[0]}" : $"A rowguid column will be added to {withoutRowGuid.Count} tables",
+                "Merge replication identifies rows by a uniqueidentifier column and adds one named rowguid when the first snapshot is created" +
+                (withoutRowGuid.Count == 1 ? "." : $" ({WizardHelpers.DescribeNames(withoutRowGuid)}).") +
+                " INSERT statements that don't list their columns will fail on these tables, so check your applications first.");
+        }
+
+        var withIdentity = tables.Where(t => t.HasIdentity).Select(t => t.QualifiedName).ToList();
+        if (withIdentity.Count > 0)
+        {
+            yield return new PrerequisiteCheck(CheckSeverity.Info, "Identity values are split into ranges",
+                $"Each server gets its own range of identity values, so new rows added in different places never get the same number ({WizardHelpers.DescribeNames(withIdentity)}).");
+        }
+
+        yield return new PrerequisiteCheck(CheckSeverity.Info, "Merge replication adds triggers to the published tables",
+            "They record every change so it can be sent in both directions. Writes to these tables become slightly slower.");
     }
 
     internal static string ExistingTableText(ExistingTableAction action) => action switch
@@ -340,6 +379,37 @@ public sealed partial class PublicationSettingsStep : WizardStep
     ];
 
     public bool IsTransactional => _type.SelectedType == ReplicationType.Transactional;
+    public bool IsMerge => _type.SelectedType == ReplicationType.Merge;
+
+    [ObservableProperty]
+    private MergeConflictPolicy _conflictPolicy = MergeConflictPolicy.PublisherWins;
+
+    [ObservableProperty]
+    private bool _columnLevelTracking;
+
+    [ObservableProperty]
+    private string _retentionDays = MergeOptions.Default.RetentionDays.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    public IReadOnlyList<Choice<MergeConflictPolicy>> ConflictPolicyOptions { get; } =
+    [
+        new(MergeConflictPolicy.PublisherWins, "The publisher's change wins",
+            "Recommended. The losing change is kept in the conflict list, where you can review it and apply it after all."),
+        new(MergeConflictPolicy.SubscriberWins, "The subscriber's change wins",
+            "For data that is owned at the subscribers, such as records field staff edit while offline."),
+    ];
+
+    public MergeOptions ToMergeOptions() => new()
+    {
+        ConflictPolicy = ConflictPolicy,
+        ColumnLevelTracking = ColumnLevelTracking,
+        RetentionDays = ParseRetentionDays() ?? MergeOptions.Default.RetentionDays,
+    };
+
+    private int? ParseRetentionDays() =>
+        int.TryParse(RetentionDays?.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var days) &&
+        days is >= MergeOptions.MinRetentionDays and <= MergeOptions.MaxRetentionDays
+            ? days
+            : null;
 
     public override Task OnEnterAsync()
     {
@@ -359,9 +429,13 @@ public sealed partial class PublicationSettingsStep : WizardStep
         }
 
         OnPropertyChanged(nameof(IsTransactional));
+        OnPropertyChanged(nameof(IsMerge));
         return Task.CompletedTask;
     }
 
     protected override string? GetProblem() =>
-        NameRules.ValidatePublicationName(PublicationName) ?? SnapshotSchedule?.Problem ?? AgentAccount?.Problem;
+        NameRules.ValidatePublicationName(PublicationName) ?? SnapshotSchedule?.Problem ?? AgentAccount?.Problem ??
+        (IsMerge && ParseRetentionDays() is null
+            ? $"Enter how many days subscribers may stay offline: a whole number from {MergeOptions.MinRetentionDays} to {MergeOptions.MaxRetentionDays}."
+            : null);
 }

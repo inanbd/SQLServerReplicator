@@ -235,6 +235,12 @@ public sealed class ReplicationIntegrationTests(SqlServerFixture sql)
             await sql.ExecAsync("INSERT dbo.Orders VALUES (3, 3, 5.00);", source);
             await SqlServerFixture.WaitUntilAsync(async () => await sql.CountRowsAsync(copy, "dbo.Orders") == 3, SyncTimeout, "pull subscription change");
 
+            // The pull agent's job lives at the subscriber; it is found through the subscription's metadata.
+            await sql.RunAsync(MaintenanceScriptBuilder.StopPullAgent(sql.Target, copy, name, source, publication, ReplicationType.Transactional));
+            await sql.ExecAsync("INSERT dbo.Orders VALUES (4, 1, 6.00);", source);
+            await sql.RunAsync(MaintenanceScriptBuilder.StartPullAgent(sql.Target, copy, name, source, publication, ReplicationType.Transactional));
+            await SqlServerFixture.WaitUntilAsync(async () => await sql.CountRowsAsync(copy, "dbo.Orders") == 4, SyncTimeout, "pull agent restart");
+
             var overview = await new ReplicationOverviewService(sql.Connections, new ReplicationMonitor(sql.Connections))
                 .GetOverviewAsync([sql.Server!], TestContext.Current.CancellationToken);
             Assert.Equal(SubscriptionKind.Pull, Assert.Single(overview.Subscriptions, s => s.Publication == publication).Kind);

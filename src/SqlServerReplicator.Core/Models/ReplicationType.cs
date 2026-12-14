@@ -56,7 +56,11 @@ public static class ReplicationTypeText
         _ => ReplicationType.Transactional,
     };
 
-    /// <summary>Whether this milestone can create this type of replication.</summary>
+    /// <summary>Whether this version can create this type of replication.</summary>
     public static bool IsSetupSupported(this ReplicationType type) =>
-        type is ReplicationType.Transactional or ReplicationType.Snapshot;
+        type is ReplicationType.Transactional or ReplicationType.Snapshot or ReplicationType.Merge;
+
+    /// <summary>The agent that delivers data to a subscriber: "Merge Agent" or "Distribution Agent".</summary>
+    public static string SubscriptionAgentName(this ReplicationType type) =>
+        type == ReplicationType.Merge ? "Merge Agent" : "Distribution Agent";
 }

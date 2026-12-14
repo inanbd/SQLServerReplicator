@@ -53,7 +53,7 @@ public sealed partial class TableItem : ObservableObject
     public bool CanFilter => IsSelected && IsEligible;
 
     public ArticleSelection ToSelection() =>
-        new(Table.Schema, Table.Name)
+        ArticleSelection.From(Table) with
         {
             RowFilter = string.IsNullOrWhiteSpace(RowFilter) ? null : RowFilter.Trim(),
             Columns = Columns,
@@ -141,6 +141,9 @@ public sealed partial class TablesStep : WizardStep
 
     public IReadOnlyList<ArticleSelection> SelectedArticles =>
         Items.Where(i => i.IsSelected && i.CanToggle).Select(i => i.ToSelection()).ToList();
+
+    public IReadOnlyList<TableInfo> SelectedTables =>
+        Items.Where(i => i.IsSelected && i.CanToggle).Select(i => i.Table).ToList();
 
     partial void OnSearchTextChanged(string? value) => View.Refresh();
 
@@ -238,7 +241,7 @@ public sealed partial class TablesStep : WizardStep
             _columnCache[item.Name] = columns;
         }
 
-        FilterEditor = new ArticleFilterEditor(item, columns,
+        FilterEditor = new ArticleFilterEditor(item, columns, _type(),
             filter => WizardHelpers.OffUiThread(() => _context.Inspector.ValidateRowFilterAsync(server, database, item.Table.Schema, item.Table.Name, filter)),
             () =>
             {
@@ -286,12 +289,16 @@ public sealed partial class ColumnChoice : ObservableObject
 {
     private readonly Action _changed;
 
-    public ColumnChoice(ColumnInfo column, bool selected, Action changed)
+    public ColumnChoice(ColumnInfo column, bool selected, ReplicationType type, Action changed)
     {
         Column = column;
-        _isSelected = selected || column.IsRequired;
+        IsRequired = column.IsRequiredFor(type);
+        _isSelected = selected || IsRequired;
         _changed = changed;
     }
+
+    /// <summary>The column can't be left out (see <see cref="ColumnInfo.IsRequiredFor"/>).</summary>
+    public bool IsRequired { get; }
 
     public ColumnInfo Column { get; }
     public string Name => Column.Name;
@@ -299,13 +306,13 @@ public sealed partial class ColumnChoice : ObservableObject
     public string Detail => string.Join(" · ", new[]
     {
         Column.TypeName,
-        Column.IsPrimaryKey ? "key, always replicated" : null,
+        Column.IsPrimaryKey ? "key, always replicated" : IsRequired ? "NOT NULL without a default, always replicated" : null,
         Column.IsIdentity ? "identity" : null,
         Column.IsComputed ? "computed" : null,
-        Column.IsNullable ? null : "required",
+        Column.IsNullable || IsRequired ? null : "not null",
     }.Where(p => p is not null));
 
-    public bool IsEnabled => !Column.IsRequired;
+    public bool IsEnabled => !IsRequired;
 
     [ObservableProperty]
     private bool _isSelected;
@@ -321,20 +328,22 @@ public sealed partial class ArticleFilterEditor : ObservableObject
 {
     private readonly TableItem _item;
     private readonly IReadOnlyList<ColumnInfo> _tableColumns;
+    private readonly ReplicationType _type;
     private readonly Func<string, Task<string?>> _check;
     private readonly Action _close;
 
-    public ArticleFilterEditor(TableItem item, IReadOnlyList<ColumnInfo> tableColumns, Func<string, Task<string?>> check, Action close)
+    public ArticleFilterEditor(TableItem item, IReadOnlyList<ColumnInfo> tableColumns, ReplicationType type, Func<string, Task<string?>> check, Action close)
     {
         _item = item;
         _tableColumns = tableColumns;
+        _type = type;
         _check = check;
         _close = close;
         _rowFilter = item.RowFilter;
         foreach (var column in tableColumns)
         {
             var selected = item.Columns is null || item.Columns.Contains(column.Name, StringComparer.OrdinalIgnoreCase);
-            Columns.Add(new ColumnChoice(column, selected, ColumnsChanged));
+            Columns.Add(new ColumnChoice(column, selected, type, ColumnsChanged));
         }
     }
 
@@ -363,7 +372,7 @@ public sealed partial class ArticleFilterEditor : ObservableObject
     public IReadOnlyList<string>? SelectedColumns =>
         Columns.All(c => c.IsSelected) ? null : Columns.Where(c => c.IsSelected).Select(c => c.Name).ToList();
 
-    public string? Problem => FilterRules.ValidateRowFilter(RowFilter) ?? FilterRules.ValidateColumns(_tableColumns, SelectedColumns);
+    public string? Problem => FilterRules.ValidateRowFilter(RowFilter) ?? FilterRules.ValidateColumns(_tableColumns, SelectedColumns, _type);
 
     partial void OnRowFilterChanged(string? value)
     {

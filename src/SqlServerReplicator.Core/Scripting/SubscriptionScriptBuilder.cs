@@ -41,11 +41,17 @@ public sealed record SubscriptionRequest
     /// <summary>Pull only: how the subscriber's agent connects to the distributor.</summary>
     public ConnectionCredential DistributorConnection { get; init; } = ConnectionCredential.Impersonate;
 
+    /// <summary>
+    /// Merge pull only: how the subscriber's Merge Agent connects to the publisher. Null uses
+    /// <see cref="DistributorConnection"/> (the publisher is usually its own distributor).
+    /// </summary>
+    public ConnectionCredential? PublisherConnection { get; init; }
+
     /// <summary>Pull only: must match the publication's immediate_sync setting.</summary>
     public bool PublicationImmediateSync { get; init; } = true;
 }
 
-/// <summary>Creates push and pull subscriptions to snapshot and transactional publications.</summary>
+/// <summary>Creates push and pull subscriptions to snapshot, transactional and merge publications.</summary>
 public static class SubscriptionScriptBuilder
 {
     public static ReplicationScript Build(SubscriptionRequest request)
@@ -85,7 +91,9 @@ public static class SubscriptionScriptBuilder
             steps.Add(CreateDatabaseIfMissing(request.Subscriber!, request.SubscriberDatabase));
         }
 
-        steps.AddRange(request.Kind == SubscriptionKind.Push ? PushSteps(request) : PullSteps(request));
+        steps.AddRange(request.PublicationType == ReplicationType.Merge
+            ? request.Kind == SubscriptionKind.Push ? MergeScriptBuilder.PushSubscriptionSteps(request) : MergeScriptBuilder.PullSubscriptionSteps(request)
+            : request.Kind == SubscriptionKind.Push ? PushSteps(request) : PullSteps(request));
         return steps;
     }
 

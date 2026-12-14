@@ -12,12 +12,7 @@ public static class MaintenanceScriptBuilder
     public static ReplicationScript StartAgentJob(ScriptTarget server, string jobName, string friendlyAgentName) =>
         new($"Start {friendlyAgentName}",
         [
-            StepFactory.Sql(server, "msdb", $"Start job '{jobName}'",
-                FindJob(jobName) +
-                $"ELSE IF {JobIsRunning}\n" +
-                "    PRINT N'The job is already running.';\n" +
-                "ELSE\n" +
-                "    EXEC msdb.dbo.sp_start_job @job_id = @job_id;"),
+            StepFactory.Sql(server, "msdb", $"Start job '{jobName}'", FindJob(jobName) + StartFoundJob),
         ]);
 
     /// <summary>
@@ -27,15 +22,56 @@ public static class MaintenanceScriptBuilder
     public static ReplicationScript StopAgentJob(ScriptTarget server, string jobName, string friendlyAgentName) =>
         new($"Stop {friendlyAgentName}",
         [
-            StepFactory.Sql(server, "msdb", $"Stop job '{jobName}'",
-                FindJob(jobName) +
-                $"ELSE IF NOT {JobIsRunning}\n" +
-                "    PRINT N'The job is not running.';\n" +
-                "ELSE\n" +
-                "BEGIN\n" +
-                Indent(StopJobAndWait, "    ") +
-                "END;"),
+            StepFactory.Sql(server, "msdb", $"Stop job '{jobName}'", FindJob(jobName) + StopFoundJob),
         ]);
+
+    /// <summary>
+    /// Starts the agent of a pull subscription. Its job lives on the subscriber and is found through
+    /// the subscription's metadata in the subscriber database.
+    /// </summary>
+    public static ReplicationScript StartPullAgent(
+        ScriptTarget subscriber, string subscriberDatabase, string publisher, string publisherDatabase, string publication, ReplicationType type) =>
+        new($"Start the {type.SubscriptionAgentName()} for '{publication}' on {subscriber.DisplayName}",
+        [
+            StepFactory.Sql(subscriber, subscriberDatabase, $"Start the {type.SubscriptionAgentName()} of the pull subscription",
+                FindPullAgentJob(publisher, publisherDatabase, publication, type) + StartFoundJob),
+        ]);
+
+    /// <summary>Stops the agent of a pull subscription (see <see cref="StartPullAgent"/>) and waits for it to end.</summary>
+    public static ReplicationScript StopPullAgent(
+        ScriptTarget subscriber, string subscriberDatabase, string publisher, string publisherDatabase, string publication, ReplicationType type) =>
+        new($"Stop the {type.SubscriptionAgentName()} for '{publication}' on {subscriber.DisplayName}",
+        [
+            StepFactory.Sql(subscriber, subscriberDatabase, $"Stop the {type.SubscriptionAgentName()} of the pull subscription",
+                FindPullAgentJob(publisher, publisherDatabase, publication, type) + StopFoundJob),
+        ]);
+
+    /// <summary>Declares <c>@job_id</c> for a pull subscription's agent and raises an error when it has none.</summary>
+    private static string FindPullAgentJob(string publisher, string publisherDatabase, string publication, ReplicationType type) =>
+        (type == ReplicationType.Merge
+            ? MergeScriptBuilder.FindPullAgentJob(publisher, publisherDatabase, publication)
+            : "DECLARE @job_id uniqueidentifier = (\n" +
+              "    SELECT TOP (1) js.job_id\n" +
+              "    FROM dbo.MSsubscription_properties AS sp\n" +
+              "    JOIN msdb.dbo.sysjobsteps AS js ON js.step_uid = sp.job_step_uid\n" +
+              $"    WHERE UPPER(sp.publisher) = UPPER({TSql.Literal(publisher)}) AND sp.publisher_db = {TSql.Literal(publisherDatabase)} AND sp.publication = {TSql.Literal(publication)});\n") +
+        "IF @job_id IS NULL\n" +
+        "    RAISERROR(N'The agent job of this pull subscription was not found at the subscriber. It may have been removed.', 16, 1);\n";
+
+    /// <summary>Continues after a statement that declared <c>@job_id</c> and checked it for NULL.</summary>
+    private static string StartFoundJob =>
+        $"ELSE IF {JobIsRunning}\n" +
+        "    PRINT N'The job is already running.';\n" +
+        "ELSE\n" +
+        "    EXEC msdb.dbo.sp_start_job @job_id = @job_id;";
+
+    private static string StopFoundJob =>
+        $"ELSE IF NOT {JobIsRunning}\n" +
+        "    PRINT N'The job is not running.';\n" +
+        "ELSE\n" +
+        "BEGIN\n" +
+        Indent(StopJobAndWait, "    ") +
+        "END;";
 
     /// <summary>
     /// True while the job in <c>@job_id</c> is running or has a start request pending. Uses the
@@ -95,10 +131,17 @@ public static class MaintenanceScriptBuilder
     /// </summary>
     internal static ScriptStep SnapshotAgentGuard(ScriptTarget publisher, string database, string publication, bool stop)
     {
+        var literal = TSql.Literal(publication);
         var sql =
-            "DECLARE @job_id uniqueidentifier = (SELECT TOP (1) j.job_id FROM dbo.syspublications AS p\n" +
-            "    JOIN msdb.dbo.sysjobs AS j ON j.job_id = CAST(p.snapshot_jobid AS uniqueidentifier)\n" +
-            $"    WHERE p.name = {TSql.Literal(publication)});\n" +
+            "DECLARE @job_id uniqueidentifier;\n" +
+            "IF OBJECT_ID(N'dbo.syspublications', N'U') IS NOT NULL\n" +
+            "    SET @job_id = (SELECT TOP (1) j.job_id FROM dbo.syspublications AS p\n" +
+            "        JOIN msdb.dbo.sysjobs AS j ON j.job_id = CAST(p.snapshot_jobid AS uniqueidentifier)\n" +
+            $"        WHERE p.name = {literal});\n" +
+            "IF @job_id IS NULL AND OBJECT_ID(N'dbo.sysmergepublications', N'U') IS NOT NULL\n" +
+            "    SET @job_id = (SELECT TOP (1) j.job_id FROM dbo.sysmergepublications AS p\n" +
+            "        JOIN msdb.dbo.sysjobs AS j ON j.job_id = CAST(p.snapshot_jobid AS uniqueidentifier)\n" +
+            $"        WHERE p.name = {literal} AND UPPER(p.publisher) = UPPER(@@SERVERNAME));\n" +
             $"IF @job_id IS NOT NULL AND {JobIsRunning}\n" +
             "BEGIN\n" +
             (stop
@@ -128,8 +171,14 @@ public static class MaintenanceScriptBuilder
 
     /// <summary>Marks a subscription for reinitialization and generates a fresh snapshot for it.</summary>
     public static ReplicationScript Reinitialize(
-        ScriptTarget publisher, string publisherDatabase, string publication, string subscriber, string subscriberDatabase)
+        ScriptTarget publisher, string publisherDatabase, string publication, string subscriber, string subscriberDatabase,
+        ReplicationType type = ReplicationType.Transactional)
     {
+        if (type == ReplicationType.Merge)
+        {
+            return MergeScriptBuilder.Reinitialize(publisher, publisherDatabase, publication, subscriber, subscriberDatabase);
+        }
+
         return new ReplicationScript($"Reinitialize {subscriber}.{subscriberDatabase} from '{publication}'",
         [
             StepFactory.Exec(publisher, publisherDatabase, $"Mark {subscriber}.{subscriberDatabase} for reinitialization",
@@ -151,8 +200,15 @@ public static class MaintenanceScriptBuilder
         string subscriber,
         string subscriberDatabase,
         SubscriptionKind kind,
-        ScriptTarget? subscriberServer)
+        ScriptTarget? subscriberServer,
+        ReplicationType type = ReplicationType.Transactional)
     {
+        if (type == ReplicationType.Merge)
+        {
+            return MergeScriptBuilder.DropSubscription(publisher, publisherReplicationName, publisherDatabase, publication,
+                subscriber, subscriberDatabase, kind, subscriberServer);
+        }
+
         var script = new ReplicationScript($"Remove subscription {subscriber}.{subscriberDatabase} from '{publication}'");
         script.Add(SnapshotAgentGuard(publisher, publisherDatabase, publication, stop: false));
 
@@ -191,8 +247,14 @@ public static class MaintenanceScriptBuilder
     /// database log open and SQL Server refuses to remove it while it runs), and publishing is
     /// switched off for the database when no publications are left.
     /// </summary>
-    public static ReplicationScript DropPublication(ScriptTarget publisher, string database, string publication)
+    public static ReplicationScript DropPublication(ScriptTarget publisher, string database, string publication,
+        ReplicationType type = ReplicationType.Transactional)
     {
+        if (type == ReplicationType.Merge)
+        {
+            return MergeScriptBuilder.DropPublication(publisher, database, publication);
+        }
+
         var literal = TSql.Literal(publication);
         return new ReplicationScript($"Remove publication '{publication}'",
         [
