@@ -32,4 +32,28 @@ internal static class WizardHelpers
         checks.Select(c => c with { Title = $"{serverName}: {c.Title}" });
 
     public static async Task<T> OffUiThread<T>(Func<Task<T>> work) => await Task.Run(work);
+
+    /// <summary>"3: dbo.Customers, dbo.Orders, sales.Regions" (at most eight names).</summary>
+    public static string DescribeTables(IReadOnlyCollection<ArticleSelection> articles) =>
+        DescribeNames(articles.Select(a => a.QualifiedName).ToList());
+
+    public static string DescribeNames(IReadOnlyList<string> names) =>
+        $"{names.Count}: {string.Join(", ", names.Take(8))}{(names.Count > 8 ? $" and {names.Count - 8} more" : string.Empty)}";
+
+    /// <summary>Asks SQL Server to compile every row filter (without running it) and reports the ones it rejects.</summary>
+    public static async Task<IReadOnlyList<PrerequisiteCheck>> CheckFiltersAsync(
+        WizardContext context, ServerRegistration server, string database, IEnumerable<ArticleSelection> articles)
+    {
+        var checks = new List<PrerequisiteCheck>();
+        foreach (var article in articles.Where(a => a.HasRowFilter))
+        {
+            var error = await OffUiThread(() => context.Inspector.ValidateRowFilterAsync(server, database, article.Schema, article.Table, article.RowFilter!));
+            if (error is not null)
+            {
+                checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, $"The row filter for {article.QualifiedName} isn't valid", $"{error} Go back to Tables and correct it."));
+            }
+        }
+
+        return checks;
+    }
 }

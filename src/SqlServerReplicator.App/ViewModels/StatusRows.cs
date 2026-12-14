@@ -15,6 +15,9 @@ public sealed class PublicationRow(PublicationStatus status)
     public int SubscriptionCount => Status.SubscriptionCount;
     public string SubscriptionText => Status.SubscriptionCount == 1 ? "1 subscriber" : $"{Status.SubscriptionCount} subscribers";
     public bool IsTransactional => Status.Type == ReplicationType.Transactional;
+
+    /// <summary>Tables and filters can be changed by the app for snapshot and transactional publications.</summary>
+    public bool CanChangeTables => Status.Type is ReplicationType.Transactional or ReplicationType.Snapshot;
     public string? SnapshotMessage => Format(Status.SnapshotAgentMessage);
     public string? LogReaderMessage => Format(Status.LogReaderAgentMessage);
 

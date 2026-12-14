@@ -29,6 +29,12 @@ public sealed record ScriptStep
 
     /// <summary>When set, a failure is reported as a warning and the script continues.</summary>
     public bool ContinueOnError { get; init; }
+
+    /// <summary>
+    /// Clean-up that runs even when an earlier step failed or the run was stopped, such as starting
+    /// an agent that an earlier step paused. Such steps never fail the run: errors become warnings.
+    /// </summary>
+    public bool AlwaysRun { get; init; }
     public int TimeoutSeconds { get; init; } = 600;
 
     /// <summary>The batch with every secret replaced by a masked literal; safe to show and to log.</summary>
@@ -131,6 +137,13 @@ public sealed class ReplicationScript
         }
 
         sb.AppendLine(":on error exit");
+        if (Steps.Any(s => s.AlwaysRun))
+        {
+            sb.AppendLine();
+            sb.AppendLine("-- If a step fails, the script stops. Then run the steps marked \"Clean-up\" yourself,");
+            sb.AppendLine("-- for example to start an agent that an earlier step paused.");
+        }
+
         var number = 1;
         foreach (var step in Steps)
         {
@@ -141,9 +154,10 @@ public sealed class ReplicationScript
             }
 
             sb.AppendLine();
-            sb.AppendLine($"-- Step {number++}: {step.Description}");
+            sb.AppendLine($"-- Step {number++}: {(step.AlwaysRun ? "Clean-up: " : string.Empty)}{step.Description}");
             sb.AppendLine($":CONNECT {step.Target.Address}");
-            if (step.ContinueOnError)
+            var ignoreErrors = step.ContinueOnError || step.AlwaysRun;
+            if (ignoreErrors)
             {
                 sb.AppendLine(":on error ignore");
             }
@@ -152,7 +166,7 @@ public sealed class ReplicationScript
             sb.AppendLine("GO");
             sb.AppendLine(sql.TrimEnd());
             sb.AppendLine("GO");
-            if (step.ContinueOnError)
+            if (ignoreErrors)
             {
                 sb.AppendLine(":on error exit");
             }

@@ -35,6 +35,9 @@ public sealed class WizardLauncher(IServiceProvider services)
     public Task<bool> NewSubscriptionAsync(ServerRegistration? publisher = null, string? database = null, string? publication = null) =>
         ShowAsync(new SubscriptionWizard(Context, publisher, database, publication));
 
+    public Task<bool> EditPublicationAsync(ServerRegistration publisher, string database, string publication, ReplicationType type) =>
+        ShowAsync(new EditPublicationWizard(Context, publisher, database, publication, type));
+
     public Task<bool> ReplicateDatabasesAsync(ServerRegistration? source = null) =>
         ShowAsync(new BulkReplicationWizard(Context, source));
 

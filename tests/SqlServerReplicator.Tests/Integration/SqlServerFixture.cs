@@ -175,6 +175,12 @@ public sealed class SqlServerFixture : IAsyncLifetime
     /// </summary>
     public async Task DropDatabaseAsync(string database)
     {
+        // REPLICATOR_TEST_KEEP=1 leaves everything in place, to investigate a failing test.
+        if (Environment.GetEnvironmentVariable("REPLICATOR_TEST_KEEP") == "1")
+        {
+            return;
+        }
+
         var literal = TSql.Literal(database);
         var name = TSql.QuoteName(database);
         await ExecAsync(

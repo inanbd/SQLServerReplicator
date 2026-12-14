@@ -39,9 +39,6 @@ public sealed record PublicationRequest
 /// <summary>Creates snapshot and transactional publications with the same defaults SSMS uses.</summary>
 public static class PublicationScriptBuilder
 {
-    private const string TransactionalSchemaOption = "0x000000000803509F";
-    private const string SnapshotSchemaOption = "0x000000000803509D";
-
     public static ReplicationScript Build(PublicationRequest request)
     {
         var script = new ReplicationScript($"Create {request.Type.DisplayName().ToLowerInvariant()} publication '{request.PublicationName}'");
@@ -109,40 +106,8 @@ public static class PublicationScriptBuilder
 
         foreach (var (article, articleName) in AssignArticleNames(request.Articles))
         {
-            var call = new ProcCall("sys.sp_addarticle")
-                .Arg("publication", name)
-                .Arg("article", articleName)
-                .Arg("source_owner", article.Schema)
-                .Arg("source_object", article.Table)
-                .Arg("type", "logbased")
-                .Arg("description", null)
-                .Arg("creation_script", null)
-                .Arg("pre_creation_cmd", request.ExistingTableAction switch
-                {
-                    ExistingTableAction.Truncate => "truncate",
-                    ExistingTableAction.Keep => "none",
-                    _ => "drop",
-                })
-                .Raw("schema_option", transactional ? TransactionalSchemaOption : SnapshotSchemaOption)
-                .Arg("identityrangemanagementoption", "manual")
-                .Arg("destination_table", article.EffectiveDestinationTable)
-                .Arg("destination_owner", article.EffectiveDestinationSchema)
-                .TrueFalse("vertical_partition", false);
-
-            if (transactional)
-            {
-                var suffix = article.EffectiveDestinationSchema + article.EffectiveDestinationTable;
-                if (suffix.Length <= 100)
-                {
-                    call.Arg("ins_cmd", $"CALL {TSql.QuoteName("sp_MSins_" + suffix)}")
-                        .Arg("del_cmd", $"CALL {TSql.QuoteName("sp_MSdel_" + suffix)}")
-                        .Arg("upd_cmd", $"SCALL {TSql.QuoteName("sp_MSupd_" + suffix)}");
-                }
-
-                call.Arg("status", 24);
-            }
-
-            yield return StepFactory.Exec(p, db, $"Add table {article.Schema}.{article.Table}", call);
+            yield return ArticleScriptBuilder.AddArticle(p, db, name, request.Type, article, articleName,
+                request.ExistingTableAction, publicationIsLive: false);
         }
     }
 
@@ -183,6 +148,14 @@ public static class PublicationScriptBuilder
         if (request.Articles.Count == 0)
         {
             throw new ArgumentException("Choose at least one table to publish.", nameof(request));
+        }
+
+        foreach (var article in request.Articles)
+        {
+            if (FilterRules.ValidateRowFilter(article.RowFilter) is { } error)
+            {
+                throw new ArgumentException($"{article.QualifiedName}: {error}", nameof(request));
+            }
         }
     }
 }

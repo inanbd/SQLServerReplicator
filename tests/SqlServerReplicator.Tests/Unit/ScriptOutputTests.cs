@@ -94,4 +94,20 @@ public class ScriptOutputTests
 
         Assert.Equal([a, b], script.Servers);
     }
+
+    [Fact]
+    public void Clean_up_steps_are_labelled_and_explained_in_sqlcmd_scripts()
+    {
+        var script = new ReplicationScript("With clean-up",
+        [
+            StepFactory.Sql(TestData.Target(), "Sales", "Do the work", "SELECT 1;"),
+            StepFactory.Sql(TestData.Target(), "Sales", "Start the agent again", "SELECT 2;") with { AlwaysRun = true },
+        ]);
+
+        var text = script.ToSqlCmdScript();
+
+        Assert.Contains("run the steps marked \"Clean-up\" yourself", text);
+        Assert.Contains("-- Step 2: Clean-up: Start the agent again", text);
+        Assert.True(text.IndexOf(":on error ignore", StringComparison.Ordinal) > text.IndexOf("-- Step 2", StringComparison.Ordinal));
+    }
 }

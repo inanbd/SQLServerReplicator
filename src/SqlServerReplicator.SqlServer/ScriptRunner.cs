@@ -51,7 +51,7 @@ public sealed class ScriptRunner(ISqlConnectionFactory connections)
                 log.AppendLine($"{DateTime.Now:HH:mm:ss}  Stopped at your request before step {i + 1}.");
             }
 
-            if (cancelled || error is not null)
+            if ((cancelled || error is not null) && !step.AlwaysRun)
             {
                 results[i] = results[i] with { State = StepState.Skipped };
                 progress?.Report(results[i]);
@@ -89,7 +89,7 @@ public sealed class ScriptRunner(ISqlConnectionFactory connections)
             catch (Exception ex)
             {
                 var friendly = SqlErrorTranslator.ToFriendlyMessage(ex);
-                if (step.ContinueOnError)
+                if (step.ContinueOnError || step.AlwaysRun)
                 {
                     results[i] = results[i] with { State = StepState.Warning, Duration = stopwatch.Elapsed, Message = friendly };
                     log.AppendLine($"           Warning: {ex.Message}");

@@ -21,7 +21,7 @@ public sealed class PublicationWizard : WizardViewModel
         _context = context;
         _source = new PublicationSourceStep(context, server, database);
         _type = new PublicationTypeStep(_source);
-        _tables = new TablesStep(context, _source, _type);
+        _tables = new TablesStep(context, () => _source.SelectedServer!, () => _source.SelectedDatabase!.Name, () => _type.SelectedType);
         _settings = new PublicationSettingsStep(_source, _type);
         _review = new ReviewStep("Create publication", BuildAsync, context.Dialogs);
         var execution = new ExecutionStep(context.Execution, () => _review.Script,
@@ -78,6 +78,7 @@ public sealed class PublicationWizard : WizardViewModel
         }
 
         var articles = _tables.SelectedArticles;
+        checks.AddRange(await WizardHelpers.CheckFiltersAsync(_context, server, database, articles));
         script.AddRange(PublicationScriptBuilder.BuildSteps(new PublicationRequest
         {
             Publisher = target,
@@ -101,7 +102,12 @@ public sealed class PublicationWizard : WizardViewModel
         }
 
         summary.Add(new("Publication name", name));
-        summary.Add(new("Tables", $"{articles.Count}: {string.Join(", ", articles.Take(8).Select(a => $"{a.Schema}.{a.Table}"))}{(articles.Count > 8 ? $" and {articles.Count - 8} more" : string.Empty)}"));
+        summary.Add(new("Tables", WizardHelpers.DescribeTables(articles)));
+        if (articles.Any(a => a.IsFiltered))
+        {
+            summary.Add(new("Filters", string.Join("\n", articles.Where(a => a.IsFiltered).Select(a => $"{a.QualifiedName}: {a.DescribeFilters()}"))));
+        }
+
         summary.Add(new("Snapshot agent", _settings.SnapshotSchedule.ToSchedule().Describe()));
         summary.Add(new("First snapshot", _settings.StartSnapshotNow ? "Created right away" : "Created when you start it"));
         summary.Add(new("Existing tables at subscribers", ExistingTableText(_settings.ExistingTableAction)));
@@ -286,132 +292,6 @@ public sealed partial class PublicationTypeStep(PublicationSourceStep source) : 
         Options.FirstOrDefault(o => o.Type == SelectedType) is { IsAvailable: false } option
             ? option.UnavailableReason ?? "This type isn't available."
             : null;
-}
-
-public sealed partial class TableItem(TableInfo table, Capability eligibility, Action changed) : ObservableObject
-{
-    public TableInfo Table { get; } = table;
-    public string Name => Table.QualifiedName;
-    public bool IsEligible => eligibility.IsSupported;
-    public string? Reason => eligibility.Reason;
-    public string RowsText => Table.RowCount == 1 ? "1 row" : $"{Table.RowCount:N0} rows";
-
-    [ObservableProperty]
-    private bool _isSelected;
-
-    partial void OnIsSelectedChanged(bool value) => changed();
-}
-
-public sealed partial class TablesStep : WizardStep
-{
-    private readonly WizardContext _context;
-    private readonly PublicationSourceStep _source;
-    private readonly PublicationTypeStep _type;
-    private (Guid Server, string Database)? _loadedFor;
-    private IReadOnlyList<TableInfo> _tables = [];
-    private ReplicationType? _evaluatedFor;
-
-    public TablesStep(WizardContext context, PublicationSourceStep source, PublicationTypeStep type)
-    {
-        _context = context;
-        _source = source;
-        _type = type;
-        View = CollectionViewSource.GetDefaultView(Items);
-        View.Filter = o => o is TableItem t && (string.IsNullOrWhiteSpace(SearchText) || t.Name.Contains(SearchText.Trim(), StringComparison.OrdinalIgnoreCase));
-    }
-
-    public override string Title => "Tables";
-    public override string Description => "Choose the tables to replicate. Tables that can't be replicated are explained.";
-
-    public ObservableCollection<TableItem> Items { get; } = [];
-    public ICollectionView View { get; }
-
-    [ObservableProperty]
-    private string? _searchText;
-
-    public int SelectedCount => Items.Count(i => i.IsSelected);
-    public string CountText => $"{SelectedCount} of {Items.Count(i => i.IsEligible)} tables selected" +
-                               (Items.Any(i => !i.IsEligible) ? $" · {Items.Count(i => !i.IsEligible)} can't be replicated" : string.Empty);
-
-    public IReadOnlyList<ArticleSelection> SelectedArticles =>
-        Items.Where(i => i.IsSelected && i.IsEligible).Select(i => ArticleSelection.From(i.Table)).ToList();
-
-    partial void OnSearchTextChanged(string? value) => View.Refresh();
-
-    public override async Task OnEnterAsync()
-    {
-        var server = _source.SelectedServer!;
-        var database = _source.SelectedDatabase!.Name;
-        if (_loadedFor != (server.Id, database))
-        {
-            var loaded = await LoadAsync($"Reading tables in {database}…", async () =>
-            {
-                _tables = await WizardHelpers.OffUiThread(() => _context.Inspector.GetTablesAsync(server, database));
-            });
-            if (!loaded)
-            {
-                return;
-            }
-
-            _loadedFor = (server.Id, database);
-            _evaluatedFor = null;
-        }
-
-        if (_evaluatedFor != _type.SelectedType)
-        {
-            var previouslySelected = Items.Where(i => i.IsSelected).Select(i => i.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var firstLoad = _evaluatedFor is null;
-            Items.Clear();
-            foreach (var table in _tables)
-            {
-                var item = new TableItem(table, ArticleEligibility.Evaluate(table, _type.SelectedType), Changed);
-                item.IsSelected = item.IsEligible && (firstLoad || previouslySelected.Contains(item.Name));
-                Items.Add(item);
-            }
-
-            _evaluatedFor = _type.SelectedType;
-            Changed();
-        }
-    }
-
-    [RelayCommand]
-    private void SelectAll()
-    {
-        foreach (var item in View.Cast<TableItem>().Where(i => i.IsEligible))
-        {
-            item.IsSelected = true;
-        }
-    }
-
-    [RelayCommand]
-    private void SelectNone()
-    {
-        foreach (var item in View.Cast<TableItem>())
-        {
-            item.IsSelected = false;
-        }
-    }
-
-    private void Changed()
-    {
-        OnPropertyChanged(nameof(SelectedCount));
-        OnPropertyChanged(nameof(CountText));
-    }
-
-    protected override string? GetProblem()
-    {
-        if (Error is not null)
-        {
-            return "The tables couldn't be read.";
-        }
-
-        if (Items.Count == 0)
-        {
-            return "This database has no user tables.";
-        }
-
-        return Items.Any(i => i.IsSelected) ? null : "Select at least one table.";
-    }
 }
 
 public sealed partial class PublicationSettingsStep : WizardStep
