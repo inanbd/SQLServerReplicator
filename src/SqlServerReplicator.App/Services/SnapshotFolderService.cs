@@ -54,7 +54,7 @@ public sealed class SnapshotFolderService(SnapshotFolderChecker checker, DialogS
         }
 
         var account = check.Account ?? DefaultAgentAccount;
-        if (!IsThisComputer(info) || !SnapshotFolderAccess.IsLocalPath(folder))
+        if (!ThisComputer.Hosts(info) || !SnapshotFolderAccess.IsLocalPath(folder))
         {
             throw new SnapshotFolderException(SnapshotFolderAccess.IsLocalPath(folder)
                 ? $"{check.Message} On {info.ServerName}, run this in a Command Prompt opened as an administrator: {SnapshotFolderAccess.GrantCommand(folder, account)}"
@@ -78,14 +78,6 @@ public sealed class SnapshotFolderService(SnapshotFolderChecker checker, DialogS
 
         _writable[key] = true;
         return $"{account} can now write to {folder}.";
-    }
-
-    /// <summary>Whether the SQL Server runs on this computer, judged by the machine part of its server name.</summary>
-    public static bool IsThisComputer(ServerInfo info)
-    {
-        var name = string.IsNullOrEmpty(info.PropertyServerName) ? info.ServerName : info.PropertyServerName;
-        var machine = name.Split('\\')[0];
-        return string.Equals(machine, Environment.MachineName, StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task GrantAsync(string folder, string account)

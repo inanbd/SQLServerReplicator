@@ -149,6 +149,25 @@ public sealed class SyncWizard : WizardViewModel
             }));
         }
 
+        // With Windows sign-in, the agent on this computer needs to be let into each database it uses.
+        var access = new List<ScriptStep>();
+        void AddAccess(ServerRegistration target, ServerInfo targetInfo, string targetDatabase)
+        {
+            var (step, problem) = SyncWizardHelpers.AgentAccess(agent, target, targetInfo, targetDatabase);
+            if (problem is not null && !checks.Any(c => c.Title == problem.Title))
+            {
+                checks.Add(problem);
+            }
+
+            if (step is not null && buildable)
+            {
+                script.Add(step);
+                access.Add(step);
+            }
+        }
+
+        AddAccess(server, await _context.Catalog.InspectAsync(server), database);
+
         summary.Add(new("Source", $"{server.EffectiveName}, database {database}"));
         summary.Add(new("Sync", twoWay
             ? "Two-way: the source and every destination accept changes"
@@ -232,6 +251,7 @@ public sealed class SyncWizard : WizardViewModel
                 }));
             }
 
+            AddAccess(item.Server, info, name);
             members.Add(new SyncMember { ServerId = item.Server.Id, Database = name, Initialization = item.Initialization, Index = nextIndex++ });
             summary.Add(new("Destination", $"{serverName}, database {name}{(!exists ? " (created)" : string.Empty)} · " +
                 (item.Initialization == SyncInitialization.CopyData ? "all rows copied first" : "already has the data")));
@@ -249,7 +269,11 @@ public sealed class SyncWizard : WizardViewModel
                 "Changes are applied parents first and deletes children first. If a parent row is deleted in one place while a child row is added for it in another, the sync stops with a foreign key error until you fix the rows."));
         }
 
-        if (usesWindowsSignIn)
+        if (SyncWizardHelpers.DescribeAgentAccess(access) is { } granted)
+        {
+            checks.Add(granted);
+        }
+        else if (usesWindowsSignIn)
         {
             checks.Add(new PrerequisiteCheck(CheckSeverity.Info,
                 agent.RemoteId is null
@@ -308,6 +332,33 @@ internal static class SyncWizardHelpers
 
     public static bool UsesWindowsSignIn(ServerRegistration server) =>
         server.Authentication is AuthenticationKind.Windows or AuthenticationKind.EntraIntegrated;
+
+    /// <summary>
+    /// For the Sync Agent on this computer and a database it reaches with Windows sign-in: the step that lets it in
+    /// (SQL Server doesn't let NT AUTHORITY\SYSTEM or a computer account into databases by default), or why it can't
+    /// sign in at all. Agents on other servers sign in as their own computer's account, which the app can't name.
+    /// </summary>
+    public static (ScriptStep? Step, PrerequisiteCheck? Problem) AgentAccess(ISyncAgentHandle agent, ServerRegistration server, ServerInfo info, string database)
+    {
+        if (agent.RemoteId is not null || server.Authentication != AuthenticationKind.Windows || info.IsAzureSqlDatabase)
+        {
+            return (null, null);
+        }
+
+        return ThisComputer.AgentAccountFor(info) is { } account
+            ? (SyncScriptBuilder.GrantAgentAccess(ScriptTarget.For(server), database, account), null)
+            : (null, new PrerequisiteCheck(CheckSeverity.Blocker, $"The Sync Agent can't sign in to {server.EffectiveName} with Windows sign-in",
+                $"{server.EffectiveName} runs on another computer, and this computer isn't in a domain, so that server can't accept the agent's Windows sign-in. " +
+                "Edit the server on the Servers page to use a SQL login."));
+    }
+
+    /// <summary>What the Review page says about the agent's access steps, if any were added.</summary>
+    public static PrerequisiteCheck? DescribeAgentAccess(IReadOnlyList<ScriptStep> steps) =>
+        steps.Count == 0
+            ? null
+            : new PrerequisiteCheck(CheckSeverity.Info, "The Sync Agent is let into the databases it syncs",
+                "It signs in with Windows sign-in, as an account SQL Server doesn't let into databases by default. " +
+                $"The script adds that account to db_owner in {string.Join(", ", steps.Select(s => s.Database).Distinct())}, which it needs to read changes, create tables and write rows.");
 
     /// <summary>Whether the agent that will run a group can take it, as Review checks.</summary>
     public static IEnumerable<PrerequisiteCheck> AgentChecks(ISyncAgentHandle agent)

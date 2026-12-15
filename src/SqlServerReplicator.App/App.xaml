@@ -14,7 +14,11 @@
                 <ResourceDictionary Source="/Views/Wizards/WizardTemplates.xaml" />
             </ResourceDictionary.MergedDictionaries>
 
-            <!--  Styles based on WPF-UI control styles live here so StaticResource can resolve them.  -->
+            <!--
+                Styles based on WPF-UI control styles live here so StaticResource can resolve them. The dictionaries merged
+                above can't see these with StaticResource (building a template that tries ends the app): use DynamicResource
+                there. A unit test (XamlResourceTests) checks it.
+            -->
             <Style x:Key="Mono" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
                 <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Courier New" />
                 <Setter Property="FontSize" Value="12" />

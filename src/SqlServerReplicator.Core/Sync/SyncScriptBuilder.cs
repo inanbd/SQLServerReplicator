@@ -198,6 +198,50 @@ public static class SyncScriptBuilder
             """);
     }
 
+    /// <summary>The account the Sync Agent on a server's own computer signs in as with Windows sign-in.</summary>
+    public const string LocalSystemAccount = @"NT AUTHORITY\SYSTEM";
+
+    /// <summary>
+    /// Lets the Sync Agent, signing in with Windows sign-in as <paramref name="account"/>, use a database: a login if
+    /// it has none, a user, and db_owner, which covers reading changes, creating tables and writing rows. SQL Server
+    /// doesn't let NT AUTHORITY\SYSTEM or a computer account (DOMAIN\COMPUTER$) into databases by default.
+    /// Nothing changes for an account that is already a sysadmin or the database's owner.
+    /// </summary>
+    public static ScriptStep GrantAgentAccess(ScriptTarget server, string database, string account)
+    {
+        // EXEC (...) takes only strings and variables, so each statement is put together in @sql first.
+        return StepFactory.Sql(server, database, $"Let the Sync Agent ({account}) use {database}",
+            $"""
+            DECLARE @login sysname = {TSql.Literal(account)}, @user sysname, @sql nvarchar(max);
+            IF SUSER_ID(@login) IS NULL
+            BEGIN
+                SET @sql = N'CREATE LOGIN ' + QUOTENAME(@login) + N' FROM WINDOWS;';
+                EXEC sys.sp_executesql @sql;
+            END;
+            IF IS_SRVROLEMEMBER(N'sysadmin', @login) = 1
+                PRINT N'It is a sysadmin, which covers every database.';
+            ELSE
+            BEGIN
+                SET @user = (SELECT name FROM sys.database_principals WHERE sid = SUSER_SID(@login));
+                IF @user IS NULL
+                BEGIN
+                    SET @user = @login;
+                    SET @sql = N'CREATE USER ' + QUOTENAME(@user) + N' FOR LOGIN ' + QUOTENAME(@login) + N';';
+                    EXEC sys.sp_executesql @sql;
+                END;
+                IF @user = N'dbo'
+                    PRINT N'It owns the database already.';
+                ELSE IF IS_ROLEMEMBER(N'db_owner', @user) = 1
+                    PRINT N'It is in db_owner already.';
+                ELSE
+                BEGIN
+                    SET @sql = N'ALTER ROLE db_owner ADD MEMBER ' + QUOTENAME(@user) + N';';
+                    EXEC sys.sp_executesql @sql;
+                END;
+            END;
+            """);
+    }
+
     private static ScriptStep AllowSnapshotIsolation(ScriptTarget server, string database) =>
         StepFactory.Sql(server, database, $"Allow snapshot isolation in {database}, so the engine reads consistent data",
             """

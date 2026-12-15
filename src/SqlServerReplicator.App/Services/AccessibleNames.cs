@@ -41,6 +41,7 @@ internal static class AccessibleNames
         Watch(typeof(TextBox), OnFieldDataContextChanged);
         Watch(typeof(PasswordBox), OnFieldDataContextChanged);
         Watch(typeof(ComboBox), OnFieldDataContextChanged);
+        Watch(typeof(System.Windows.Controls.Primitives.ButtonBase), OnFieldDataContextChanged);
     }
 
     private static void Watch(Type type, PropertyChangedCallback changed)
@@ -84,7 +85,16 @@ internal static class AccessibleNames
             return;
         }
 
-        if (field.TemplatedParent is ComboBox combo)
+        if (field is ContentControl control)
+        {
+            // Buttons, check boxes and radio buttons with text as content are named by it already. Ones that hold a
+            // panel (a title with a description under it) aren't: they're named by their first text, the title.
+            if (control.Content is Panel content && FirstText(content) is { } title)
+            {
+                AutomationProperties.SetLabeledBy(control, title);
+            }
+        }
+        else if (field.TemplatedParent is ComboBox combo)
         {
             // The text part of an editable combo box: it's named like the combo box.
             AutomationProperties.SetLabeledBy(field, combo);
@@ -97,6 +107,24 @@ internal static class AccessibleNames
         {
             AutomationProperties.SetName(field, placeholder);
         }
+    }
+
+    private static TextBlock? FirstText(DependencyObject parent)
+    {
+        foreach (var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
+        {
+            if (child is TextBlock text)
+            {
+                return text;
+            }
+
+            if (FirstText(child) is { } found)
+            {
+                return found;
+            }
+        }
+
+        return null;
     }
 
     private static void OnItemDataContextChanged(DependencyObject element, DependencyPropertyChangedEventArgs e)

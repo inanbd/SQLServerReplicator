@@ -12,6 +12,39 @@ public sealed class SyncIntegrationTests(SqlServerFixture sql)
 {
     private static string UniqueName(string prefix) => $"ReplTest_{prefix}_{Guid.NewGuid().ToString("N")[..6]}";
 
+    [Fact]
+    public async Task The_sync_agent_on_the_servers_computer_is_let_into_its_databases()
+    {
+        sql.RequireServer();
+        if (sql.Info.HostPlatform is { } platform && !platform.Equals("Windows", StringComparison.OrdinalIgnoreCase))
+        {
+            Assert.Skip("NT AUTHORITY\\SYSTEM only exists for SQL Server on Windows.");
+        }
+
+        var database = UniqueName("Access");
+        try
+        {
+            await sql.ExecAsync($"CREATE DATABASE {TSql.QuoteName(database)};");
+
+            // Twice, as a wizard run again would: the second run finds everything in place.
+            var step = SyncScriptBuilder.GrantAgentAccess(sql.Target, database, SyncScriptBuilder.LocalSystemAccount);
+            var script = new ReplicationScript("Let the Sync Agent in");
+            script.Add(step);
+            script.Add(step);
+            await sql.RunAsync(script);
+
+            Assert.Equal(1, await sql.ScalarAsync<int>(
+                """
+                SELECT CASE WHEN IS_SRVROLEMEMBER(N'sysadmin', N'NT AUTHORITY\SYSTEM') = 1 THEN 1
+                            ELSE IS_ROLEMEMBER(N'db_owner', (SELECT name FROM sys.database_principals WHERE sid = SUSER_SID(N'NT AUTHORITY\SYSTEM'))) END;
+                """, database));
+        }
+        finally
+        {
+            await sql.DropDatabaseAsync(database);
+        }
+    }
+
     /// <summary>Tables with the awkward parts: identity, rowversion, computed and CLR columns, composite and descending keys, odd names.</summary>
     private const string SourceSchema =
         """
