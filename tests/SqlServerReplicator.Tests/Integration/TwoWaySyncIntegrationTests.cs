@@ -202,6 +202,15 @@ public sealed class TwoWaySyncIntegrationTests(SqlServerFixture sql)
         Assert.Equal(0, await reader.DismissAsync(sql.Server!, test.Source, Guid.NewGuid(), null));
         Assert.Equal(5, await reader.DismissAsync(sql.Server!, test.Source, test.Group.Id, null));
         Assert.Empty(await reader.ReadAsync(sql.Server!, test.Source, test.Group.Id));
+
+        // The same key inserted in two places with different data: one row survives everywhere (here the source's),
+        // and the other insert is kept in the log with its values.
+        run = await BothChangeAsync("INSERT dbo.Tags (Code, Label) VALUES ('N', N'source new');", "INSERT dbo.Tags (Code, Label) VALUES ('N', N'member new');");
+        Assert.Equal(1, run.Conflicts);
+        Assert.Equal("source new", await LabelAsync("N"));
+        var lost = Assert.Single(await reader.ReadAsync(sql.Server!, test.Source, test.Group.Id));
+        Assert.True(lost.SourceWon);
+        Assert.Contains("member new", lost.LosingValues);
     }
 
     [Fact]
