@@ -367,6 +367,56 @@
                 <ui:Button Command="{Binding Transfer.ImportCommand}" Content="Import…" />
             </ui:CardControl>
 
+            <TextBlock Margin="0,32,0,0" Style="{StaticResource SectionTitle}" Text="Updates" />
+            <ui:CardControl Margin="0,8,0,0" Icon="{ui:SymbolIcon ArrowCircleUp24}">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock FontWeight="SemiBold" Text="{Binding Updates.CurrentVersion, StringFormat='SQL Server Replicator {0}'}" />
+                        <TextBlock Style="{StaticResource Hint}" Text="{Binding Updates.Headline}" TextWrapping="Wrap" />
+                        <ProgressBar Margin="0,6,0,0" Maximum="100" Value="{Binding Updates.Progress, Mode=OneWay}"
+                                     Visibility="{Binding Updates.IsDownloading, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <StackPanel Orientation="Horizontal">
+                    <ui:ProgressRing Width="20" Height="20" Margin="0,0,12,0" VerticalAlignment="Center" IsIndeterminate="True"
+                                     Visibility="{Binding Updates.IsBusy, Converter={StaticResource BoolToVisibility}}" />
+                    <ui:Button Appearance="Primary" Command="{Binding RestartToUpdateCommand}" Content="Restart to update" Icon="{ui:SymbolIcon ArrowClockwise24}"
+                               Visibility="{Binding Updates.IsReady, Converter={StaticResource BoolToVisibility}}" />
+                    <ui:Button Command="{Binding CheckForUpdatesCommand}" Content="Check now" IsEnabled="{Binding Updates.CanCheck}" />
+                </StackPanel>
+            </ui:CardControl>
+
+            <ui:CardExpander Margin="0,8,0,0" Icon="{ui:SymbolIcon Folder24}" Visibility="{Binding Updates.IsInstalled, Converter={StaticResource BoolToVisibility}}">
+                <ui:CardExpander.Header>
+                    <StackPanel>
+                        <TextBlock FontWeight="SemiBold" Text="Where updates come from" />
+                        <TextBlock Style="{StaticResource Hint}" Text="{Binding Updates.Source, TargetNullValue='No location yet'}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </ui:CardExpander.Header>
+                <StackPanel>
+                    <TextBlock Style="{StaticResource Hint}" Text="{Binding UpdateSourceHint}" TextWrapping="Wrap" />
+                    <Grid Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ui:TextBox PlaceholderText="https://… or \\server\share\folder" Text="{Binding UpdateSourceText, UpdateSourceTrigger=PropertyChanged}" />
+                        <ui:Button Grid.Column="1" Margin="8,0,0,0" Command="{Binding SaveUpdateSourceCommand}" Content="Save" Icon="{ui:SymbolIcon Save24}" />
+                    </Grid>
+                    <TextBlock Margin="0,4,0,0" Style="{StaticResource Hint}" Foreground="{DynamicResource SystemFillColorCautionBrush}" Text="{Binding UpdateSourceProblem}"
+                               TextWrapping="Wrap" Visibility="{Binding UpdateSourceProblem, Converter={StaticResource EmptyToCollapsed}}" />
+                    <TextBlock Margin="0,4,0,0" Text="{Binding UpdateSourceMessage}" TextWrapping="Wrap"
+                               Visibility="{Binding UpdateSourceMessage, Converter={StaticResource EmptyToCollapsed}}" />
+                    <CheckBox Margin="0,16,0,0" IsChecked="{Binding CheckForUpdatesAutomatically}">
+                        <StackPanel>
+                            <TextBlock Text="Check for updates automatically" />
+                            <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                                       Text="Shortly after the app starts, then twice a day. New versions download in the background and are applied when the app restarts." />
+                        </StackPanel>
+                    </CheckBox>
+                </StackPanel>
+            </ui:CardExpander>
+
             <TextBlock Margin="0,32,0,0" Style="{StaticResource SectionTitle}" Text="Replication in plain words" />
             <Border Style="{StaticResource Panel}">
                 <StackPanel>

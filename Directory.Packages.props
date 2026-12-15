@@ -9,6 +9,8 @@
     <PackageVersion Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
     <!-- Alert emails sent by the app -->
     <PackageVersion Include="MailKit" Version="5.1.0" />
+    <!-- Installer and auto-update -->
+    <PackageVersion Include="Velopack" Version="1.2.161" />
     <!-- Data access -->
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="6.1.8" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.16" />

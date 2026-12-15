@@ -167,8 +167,14 @@ public sealed partial class RemoteAgentHandle : ObservableObject, ISyncAgentHand
                 return $"Running on {report.MachineName} · version {report.Version}, a different version from this app. Install its package again to update it.";
             }
 
-            return snapshot.IsApplying
-                ? $"Running on {report.MachineName} · picking up the latest changes"
+            if (snapshot.IsApplying)
+            {
+                return $"Running on {report.MachineName} · picking up the latest changes";
+            }
+
+            // Same protocol, so it keeps working; the newer version only arrives when its package is installed again.
+            return SyncAgentService.IsNewer(SetupService.AppVersion, report.Version)
+                ? $"Running on {report.MachineName} · version {report.Version}. Save its package and run Install.cmd again to update it to {SetupService.AppVersion}."
                 : $"Running on {report.MachineName} · version {report.Version}";
         }
     }

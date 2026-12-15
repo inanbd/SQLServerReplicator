@@ -49,7 +49,24 @@ public partial class App : Application
         window.Show();
 
         _services.GetRequiredService<OverviewState>().SetAutoRefresh(settings.RefreshSeconds);
+        SetUpUpdates(window);
         await _services.GetRequiredService<DashboardViewModel>().OnNavigatedToAsync();
+    }
+
+    private void SetUpUpdates(MainWindow window)
+    {
+        var services = _services!;
+        var updates = services.GetRequiredService<UpdateService>();
+        updates.ExitRequested += (_, _) =>
+        {
+            _exiting = true;
+            window.Close();
+        };
+        updates.StartAutomaticChecks();
+        if (Program.UpdatedTo is { } version)
+        {
+            services.GetRequiredService<ToastService>().Show("Updated", $"SQL Server Replicator is now version {version}.");
+        }
     }
 
     /// <summary>
@@ -156,6 +173,7 @@ public partial class App : Application
         services.AddSingleton<EmailSender>();
         services.AddSingleton<TrayService>();
         services.AddSingleton<AlertService>();
+        services.AddSingleton<UpdateService>();
 
         // Pages
         services.AddSingleton<DashboardViewModel>();
