@@ -197,7 +197,7 @@ public sealed class ReplicationDetailsReader(ISqlConnectionFactory connections)
                 row.Int("duration"),
                 row.Int("delivered_commands"),
                 row.Int("latency"),
-                row.String("error_text")?.Trim()));
+                AgentErrorHints.Explain(row.String("error_text")?.Trim())));
         }
 
         return entries;

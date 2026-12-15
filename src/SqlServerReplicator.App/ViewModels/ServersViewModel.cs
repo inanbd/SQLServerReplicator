@@ -97,6 +97,9 @@ public sealed partial class ServerItemViewModel(ServerRegistration registration)
 
     public bool CanStopUsingDistributor => Info?.UsesRemoteDistributor == true;
 
+    /// <summary>Its own snapshots (and those of publishers that use it) are written to its snapshot folder.</summary>
+    public bool CanCheckSnapshotFolder => Info?.IsOwnDistributor == true;
+
     public void Update(ServerRegistration registration)
     {
         Registration = registration;
@@ -118,6 +121,7 @@ public sealed partial class ServerItemViewModel(ServerRegistration registration)
         OnPropertyChanged(nameof(UserDatabases));
         OnPropertyChanged(nameof(CanSetUpDistribution));
         OnPropertyChanged(nameof(CanStopUsingDistributor));
+        OnPropertyChanged(nameof(CanCheckSnapshotFolder));
     }
 }
 
@@ -130,10 +134,15 @@ public sealed partial class ServersViewModel : ObservableObject, IPageViewModel
     private readonly ToastService _toast;
     private readonly OverviewState _overview;
     private readonly QuickActions _actions;
+    private readonly ServerInspector _inspector;
+    private readonly SnapshotFolderService _snapshotFolders;
     private bool _checkedOnce;
 
-    public ServersViewModel(ServerCatalog catalog, WizardLauncher launcher, DialogService dialogs, ToastService toast, OverviewState overview, QuickActions actions)
+    public ServersViewModel(ServerCatalog catalog, WizardLauncher launcher, DialogService dialogs, ToastService toast, OverviewState overview, QuickActions actions,
+        ServerInspector inspector, SnapshotFolderService snapshotFolders)
     {
+        _inspector = inspector;
+        _snapshotFolders = snapshotFolders;
         _catalog = catalog;
         _launcher = launcher;
         _dialogs = dialogs;
@@ -325,6 +334,34 @@ public sealed partial class ServersViewModel : ObservableObject, IPageViewModel
                 "Stop using it"))
         {
             await CheckAsync(item);
+        }
+    }
+
+    /// <summary>Checks that the Snapshot Agent can write to the distributor's snapshot folder, and fixes it when it can.</summary>
+    [RelayCommand]
+    private async Task CheckSnapshotFolderAsync(ServerItemViewModel? item)
+    {
+        if (item?.Info is not { IsOwnDistributor: true } info)
+        {
+            return;
+        }
+
+        try
+        {
+            var details = await Task.Run(() => _inspector.GetDistributorDetailsAsync(item.Registration));
+            if (details.DefaultSnapshotFolder is not { Length: > 0 } folder)
+            {
+                _dialogs.ShowMessage("No snapshot folder", $"{item.Name} has no snapshot folder recorded for its publishers.");
+                return;
+            }
+
+            _toast.Show("Checking the snapshot folder", $"SQL Server Agent on {item.Name} tries to write to {folder}.", ToastKind.Info);
+            var result = await _snapshotFolders.EnsureAsync(item.Registration, info, folder);
+            _toast.Show("Snapshot folder", result);
+        }
+        catch (Exception ex)
+        {
+            _dialogs.ShowError("Snapshots can't be written", ex is SnapshotFolderException ? ex.Message : SqlErrorTranslator.ToFriendlyMessage(ex));
         }
     }
 

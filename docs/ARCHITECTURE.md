@@ -122,6 +122,24 @@ looks for the problems that otherwise surface much later as agent failures:
   doesn't matter, because the agents run on the distributor.
 - The server was registered by an IP address or alias instead of its `@@SERVERNAME`.
 
+## The snapshot folder
+
+The Snapshot Agent writes each snapshot into the distributor's snapshot folder as the account SQL
+Server Agent runs as (`NT Service\SQLSERVERAGENT` by default). If that account can't change the
+folder, SQL Server only says so when a snapshot fails, with *Access to the path ... is denied*. A
+default SQL Server 2025 installation is like that for its own `ReplData` folder.
+
+Neither SQL Server nor a non-administrator app can read the folder's permissions, so
+`SnapshotFolderChecker` does what the Snapshot Agent does: it adds a one-off SQL Server Agent job
+whose CmdExec step makes a folder and a file under `unc` in the snapshot folder and removes them,
+runs it as that same account, reads the outcome from the job history and deletes the job. The
+distribution, publication and bulk wizards run it as a final step (`SnapshotFolderService`), once
+per folder per session. When the account can't write and the distributor is this computer, the
+app offers to run `icacls <folder> /grant "<account>:(OI)(CI)M"` elevated, one UAC prompt, and
+checks again; for another server it shows that command. The Servers page has the same check for
+existing distributors, and agent messages with *Access to the path ... is denied* get an
+explanation in front (`AgentErrorHints`) wherever they are shown.
+
 ## Remote distributors
 
 A publisher can use a distributor on another server (`RemoteDistributorScriptBuilder`). The

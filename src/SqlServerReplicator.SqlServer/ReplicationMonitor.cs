@@ -169,7 +169,8 @@ public sealed class ReplicationMonitor(ISqlConnectionFactory connections)
                     continue;
                 }
 
-                result[name] = new AgentMessage(name, (AgentRunState)(row.Int("runstatus") ?? 0), row.DateTime("time"), row.String("comments"), row.String("error_text"));
+                result[name] = new AgentMessage(name, (AgentRunState)(row.Int("runstatus") ?? 0), row.DateTime("time"),
+                    AgentErrorHints.Explain(row.String("comments")), AgentErrorHints.Explain(row.String("error_text")));
             }
         }
         catch (SqlException)

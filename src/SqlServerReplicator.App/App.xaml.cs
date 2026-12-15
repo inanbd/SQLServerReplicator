@@ -151,6 +151,7 @@ public partial class App : Application
         services.AddSingleton<ScriptRunner>();
         services.AddSingleton<ReplicationMonitor>();
         services.AddSingleton<ReplicationDetailsReader>();
+        services.AddSingleton<SnapshotFolderChecker>();
         services.AddSingleton<ReplicationOverviewService>();
         services.AddSingleton<MergeConflictReader>();
         services.AddSingleton<SyncConflictReader>();
@@ -174,6 +175,7 @@ public partial class App : Application
         services.AddSingleton<TrayService>();
         services.AddSingleton<AlertService>();
         services.AddSingleton<UpdateService>();
+        services.AddSingleton<SnapshotFolderService>();
 
         // Pages
         services.AddSingleton<DashboardViewModel>();

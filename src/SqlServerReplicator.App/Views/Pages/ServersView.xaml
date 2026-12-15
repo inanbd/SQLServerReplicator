@@ -140,6 +140,11 @@
                                            CommandParameter="{Binding}" Content="Stop using the remote distributor…" Icon="{ui:SymbolIcon PlugDisconnected24}"
                                            Visibility="{Binding CanStopUsingDistributor, Converter={StaticResource BoolToVisibility}}" />
                                 <ui:Button Margin="0,0,8,8"
+                                           Command="{Binding DataContext.CheckSnapshotFolderCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                           CommandParameter="{Binding}" Content="Check snapshot folder" Icon="{ui:SymbolIcon Folder24}"
+                                           ToolTip="Checks that SQL Server Agent can write snapshots to the distributor's snapshot folder, and offers to fix it."
+                                           Visibility="{Binding CanCheckSnapshotFolder, Converter={StaticResource BoolToVisibility}}" />
+                                <ui:Button Margin="0,0,8,8"
                                            Command="{Binding DataContext.SetUpEmailAlertsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                            CommandParameter="{Binding}" Content="Email alerts…" Icon="{ui:SymbolIcon MailAlert24}" />
                                 <ui:Button Margin="0,0,8,8"

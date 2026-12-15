@@ -84,6 +84,11 @@ another server.
 
 - SQL Server Agent must be running on the distributor, and on the subscriber for pull
   subscriptions. The app checks this and tells you if it isn't.
+- The account SQL Server Agent runs as must be able to change files in the snapshot folder. A
+  default SQL Server 2025 installation doesn't allow it for its own `ReplData` folder, so every
+  snapshot fails with *Access to the path ... is denied*. The app checks the folder when it sets
+  up distribution or creates a publication, and offers to fix it with one administrator prompt
+  when the distributor is this computer (also under Servers → **Check snapshot folder**).
 - Email alerts from SQL Server need SQL Server Agent on Windows. Alerts from the app work with
   every server.
 - Installing the Sync Agent needs a Windows administrator once (one UAC prompt). The agent runs

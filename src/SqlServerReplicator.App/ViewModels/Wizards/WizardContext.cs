@@ -11,7 +11,8 @@ public sealed record WizardContext(
     ServerInspector Inspector,
     ScriptExecutionService Execution,
     DialogService Dialogs,
-    WizardLauncher Launcher);
+    WizardLauncher Launcher,
+    SnapshotFolderService SnapshotFolders);
 
 internal static class WizardHelpers
 {
@@ -23,6 +24,18 @@ internal static class WizardHelpers
             ReplicationName = info.ServerName,
             SnapshotFolder = DistributionScriptBuilder.SuggestSnapshotFolder(info.DefaultDataPath),
         });
+
+    /// <summary>
+    /// The snapshot folder check for a publisher that is, or is about to become, its own distributor: its snapshots
+    /// are written there. Null for a publisher with a distributor elsewhere (that one is checked from its own server).
+    /// </summary>
+    public static async Task<FinalAction?> SnapshotFolderCheckAsync(WizardContext context, ServerRegistration server, ServerInfo info)
+    {
+        var folder = !info.Distributor.IsInstalled ? DistributionScriptBuilder.SuggestSnapshotFolder(info.DefaultDataPath)
+            : info.IsOwnDistributor ? (await OffUiThread(() => context.Inspector.GetDistributorDetailsAsync(server))).DefaultSnapshotFolder
+            : null;
+        return string.IsNullOrWhiteSpace(folder) ? null : context.SnapshotFolders.Action(server, info, folder);
+    }
 
     public static string Describe(ServerInfo info) =>
         $"{info.VersionName} · {info.Edition}";

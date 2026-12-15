@@ -1,3 +1,4 @@
+using SqlServerReplicator.App.Services;
 using SqlServerReplicator.Core.Capabilities;
 using SqlServerReplicator.Core.Scripting;
 using SqlServerReplicator.SqlServer;
@@ -22,6 +23,9 @@ public sealed class DistributionWizard : WizardViewModel
     private readonly DistributionOptionsStep _options;
     private readonly ReviewStep _review;
 
+    /// <summary>The distributor's snapshot folder, checked once the script has run (see <see cref="SnapshotFolderService"/>).</summary>
+    private FinalAction? _snapshotCheck;
+
     public DistributionWizard(WizardContext context, ServerRegistration? server)
         : base("Set up distribution", "Prepare a server to publish data. The distributor stores changes until subscribers receive them.")
     {
@@ -31,7 +35,8 @@ public sealed class DistributionWizard : WizardViewModel
         _review = new ReviewStep("Set up distribution", BuildAsync, context.Dialogs);
         var execution = new ExecutionStep(context.Execution, () => _review.Script,
             "Distribution is ready",
-            "This server can now publish data. Next, create a publication to choose what to replicate.");
+            "This server can now publish data. Next, create a publication to choose what to replicate.",
+            () => _snapshotCheck);
         Initialize(_server, _options, _review, execution);
     }
 
@@ -45,7 +50,9 @@ public sealed class DistributionWizard : WizardViewModel
     {
         var server = _server.SelectedServer!;
         var info = await _context.Catalog.InspectAsync(server);
-        var script = DistributionScriptBuilder.Build(_options.ToSetupRequest(server, info));
+        var request = _options.ToSetupRequest(server, info);
+        var script = DistributionScriptBuilder.Build(request);
+        _snapshotCheck = _context.SnapshotFolders.Action(server, info, request.SnapshotFolder);
 
         return new ReviewContent(
         [
@@ -131,6 +138,9 @@ public sealed class DistributionWizard : WizardViewModel
         {
             summary.Add(new("Distributor's certificate", trusted ? "Trusted without validation" : "Validated"));
         }
+
+        // Snapshots are written by the Snapshot Agent at the distributor, into this folder.
+        _snapshotCheck = string.IsNullOrWhiteSpace(snapshotFolder) ? null : _context.SnapshotFolders.Action(distributor, distributorInfo, snapshotFolder);
 
         var title = $"Connect {publisher.EffectiveName} to the distributor on {distributor.EffectiveName}";
         var script = checks.Any(c => c.IsBlocking)

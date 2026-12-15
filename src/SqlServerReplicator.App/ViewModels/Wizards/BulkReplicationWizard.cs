@@ -22,6 +22,9 @@ public sealed class BulkReplicationWizard : WizardViewModel
     private readonly ReviewStep _review;
     private IReadOnlyList<SyncGroup> _plannedGroups = [];
 
+    /// <summary>With native replication, checked once the publications exist: their first snapshots are written right away.</summary>
+    private FinalAction? _snapshotCheck;
+
     public BulkReplicationWizard(WizardContext context, AgentDirectory agents, ServerRegistration? source)
         : base("Replicate databases", "Copy one or many databases to other servers and keep them in sync.")
     {
@@ -34,7 +37,7 @@ public sealed class BulkReplicationWizard : WizardViewModel
         var execution = new ExecutionStep(context.Execution, () => _review.Script,
             "Replication is set up",
             "Snapshots are being created and delivered. The copies will be ready in a few minutes, depending on data size. Follow the progress on the dashboard.",
-            () => _source.UsesSyncEngine ? Handover() : null);
+            () => _source.UsesSyncEngine ? Handover() : _snapshotCheck);
         Initialize(_source, _destinations, _options, _review, execution);
     }
 
@@ -76,6 +79,7 @@ public sealed class BulkReplicationWizard : WizardViewModel
         var type = _source.Type;
         var checks = PrerequisiteChecker.CheckPublisher(info, target, null, type, server.Address).ToList();
         var preparation = new ReplicationScript("Preparation");
+        _snapshotCheck = await WizardHelpers.SnapshotFolderCheckAsync(_context, server, info);
 
         if (!info.Distributor.IsInstalled)
         {

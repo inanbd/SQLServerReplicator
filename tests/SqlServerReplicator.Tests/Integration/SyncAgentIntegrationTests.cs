@@ -72,8 +72,11 @@ public sealed class SyncAgentIntegrationTests(SqlServerFixture sql)
                 Assert.Contains("paused", refused.Message);
                 await client.SetPausedAsync(group.Id, paused: false);
 
-                // A wrong password shows up as the destination's error, and new details fix it.
+                // A sign-in that fails shows up as the destination's error, and new details fix it. (A login that
+                // doesn't exist, rather than a wrong password, so this also fails when the tests use Windows sign-in.)
                 var wrong = server.Clone();
+                wrong.Authentication = AuthenticationKind.SqlLogin;
+                wrong.UserName = "replicator_test_no_such_login";
                 wrong.Password = "not-the-password";
                 await client.UpdateServerAsync(wrong);
                 await sql.ExecAsync("INSERT dbo.Items (Name) VALUES (N'five');", source);
@@ -111,11 +114,14 @@ public sealed class SyncAgentIntegrationTests(SqlServerFixture sql)
                 Assert.Empty(empty.Servers); // The password goes with the last group that used it.
             }
 
-            // The password never reached the log or the agent's database in readable form.
-            var password = server.Password!;
-            Assert.False(log.Any(l => l.Contains(password, StringComparison.Ordinal)), "A log message contains the password.");
-            Assert.False(Directory.EnumerateFiles(folder).Any(f => File.ReadAllText(f, Encoding.Latin1).Contains(password, StringComparison.Ordinal)),
-                "The agent's database contains the password as written.");
+            // No password the agent was given reached the log or the agent's database in readable form: the server's own
+            // (there is none with Windows sign-in) and the wrong one used above.
+            foreach (var password in new[] { server.Password, "not-the-password" }.OfType<string>())
+            {
+                Assert.False(log.Any(l => l.Contains(password, StringComparison.Ordinal)), "A log message contains a password.");
+                Assert.False(Directory.EnumerateFiles(folder).Any(f => File.ReadAllText(f, Encoding.Latin1).Contains(password, StringComparison.Ordinal)),
+                    "The agent's database contains a password as written.");
+            }
             Assert.DoesNotContain(log, l => l.StartsWith("Error", StringComparison.Ordinal) || l.StartsWith("Critical", StringComparison.Ordinal));
 
             // The failure is logged once (not on every retry), and so is the recovery.

@@ -219,13 +219,16 @@ public sealed class SqlServerFixture : IAsyncLifetime
         var name = TSql.QuoteName(database);
         var publisher = TSql.Literal(await ScalarAsync<string>("SELECT @@SERVERNAME;", server: server));
 
-        // Agents run at the distributor, which is the main test server for every test publisher.
+        // Agents run at the distributor, which is the main test server for every test publisher. Job names hold a
+        // shortened database name (ReplTest_MergeDrop_79 for ReplTest_MergeDrop_793d5f), so the steps are searched too.
         await ExecAsync(
             $"""
             DECLARE @db sysname = {literal}, @job uniqueidentifier;
             WHILE 1 = 1
             BEGIN
-                SET @job = (SELECT TOP (1) job_id FROM msdb.dbo.sysjobs WHERE CHARINDEX(@db, name) > 0 AND category_id BETWEEN 10 AND 20);
+                SET @job = (SELECT TOP (1) j.job_id FROM msdb.dbo.sysjobs AS j
+                            WHERE j.category_id BETWEEN 10 AND 20
+                              AND (CHARINDEX(@db, j.name) > 0 OR EXISTS (SELECT 1 FROM msdb.dbo.sysjobsteps AS s WHERE s.job_id = j.job_id AND CHARINDEX(@db, s.command) > 0)));
                 IF @job IS NULL BREAK;
                 -- sp_stop_job refuses jobs that are not running, and TRY/CATCH cannot catch that refusal.
                 IF EXISTS (SELECT 1 FROM msdb.dbo.sysjobactivity WHERE job_id = @job AND session_id = (SELECT MAX(session_id) FROM msdb.dbo.syssessions)
