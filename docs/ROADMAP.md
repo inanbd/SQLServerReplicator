@@ -40,7 +40,7 @@
 - Express and Azure SQL Database can be subscribers, but not sources (a SQL Server limitation
   that the Sync Engine in milestone 3 works around).
 
-## Milestone 3: the Sync Engine (version 0.3, this release)
+## Milestone 3: the Sync Engine (version 0.3, done)
 
 Native replication can't publish from SQL Server Express or Azure SQL Database, and it needs a
 distributor and SQL Server Agent. The Sync Engine needs neither:
@@ -66,7 +66,7 @@ distributor and SQL Server Agent. The Sync Engine needs neither:
 ### Known limits of 0.3
 
 - The Sync Agent runs on the computer with the app. It syncs while that computer is on,
-  whether or not the app is open. It can't be installed on another server from the app yet.
+  whether or not the app is open. (Milestone 4 adds agents on other servers.)
 - Two-way conflicts can be reviewed and dismissed, but not applied: there is no *use the losing
   version* as there is for merge.
 - In two-way groups, a parent row deleted in one place while a child row is added for it in
@@ -83,16 +83,58 @@ distributor and SQL Server Agent. The Sync Engine needs neither:
 - Alerts about sync groups come from the app's status refresh, like every other alert from the
   app: they need the app running, at least in the notification area.
 
+## Milestone 4: agents on other servers, moving setups, installer (version 0.4, this release)
+
+- **Sync Agents on other servers**, managed from the app through a **control database** on a
+  SQL Server or Azure SQL Database that both sides reach, so no new ports are opened. A wizard
+  creates the database's tables and roles, gives the agent its own sign-in (a generated SQL
+  login, a Windows account such as the server's computer account, or a contained user on Azure
+  SQL Database) and saves a package with the agent, its join file and `Install.cmd`. Every
+  setting and command the agent acts on is signed with a key only the agent and the app know,
+  and the passwords it's given are sealed with it, so write access to the database alone can't
+  steer the agent. In Settings each agent shows its health; you can turn its email alerts on or
+  off, repair its settings, save its package again, or remove it (its groups stop first, then
+  its sign-in is removed). Sync groups are added to it from the same wizards as for this
+  computer, and its destinations show on the dashboard and the Sync page.
+- **Alerts from the agent itself**: it emails when a destination starts failing and when it works
+  again, and when it can't reach its control database, so problems are reported even when no
+  app is open.
+- **Export and import** of a setup: servers, Sync Agents on other servers, this computer's sync
+  groups and the alert settings, in one file with passwords encrypted under a passphrase. The
+  import shows what's in the file, matches servers that are already here, and lets you choose.
+  Sync groups taken from another computer resume where they stopped instead of copying
+  everything again.
+- **Setup.exe and automatic updates** with Velopack: a per-user install with no administrator,
+  shortcuts and an uninstaller; updates from an https address or a file share, checked
+  automatically, downloaded as deltas and applied on restart. `build/pack.ps1` makes a release.
+
+### Known limits of 0.4
+
+- In a control database, an agent can read and change the status and run rows of the other
+  agents that use the same database (SQL Server has no simple per-row permission for this). It
+  can't change their settings or commands, which are signed, or read their passwords, which are
+  sealed with each agent's own key. Use separate control databases for agents that mustn't see
+  each other's status.
+- An agent on another server notices new settings within seconds, but it updates to a new
+  version only when its package is installed again. The app says when an agent runs an older
+  version.
+- The app needs to reach the control database itself to manage the agent; there is no relay.
+- When sync groups move to another computer with an import, remove them on the old computer
+  first (the import reminds you): two agents running the same group would sync it twice.
+- `Setup.exe` and the updates are signed only if you pass a signing command to
+  `build/pack.ps1`; otherwise SmartScreen warns about the installer. Updates come only from
+  https addresses or file paths.
+- Uninstalling the app leaves the Sync Agent on this computer installed; remove it in Settings
+  first if it isn't needed any more.
+- Alerts to Microsoft Teams are not built yet (see *Later*).
+
 ## Later
 
-- **Remote Sync Agents**: install and manage the agent on another Windows server, for syncs
-  that must keep running when this computer is off. Alerts sent by the agent itself.
 - **Change Data Capture** as a second change source for the Sync Engine, where column history is
   needed.
-- **MSIX installer** with code signing and automatic updates.
-- **Import and export** of server lists and replication setups, so teams can share a
-  configuration. The store is local to each machine today.
 - **Alerts to Microsoft Teams** and other chat tools, next to the Windows notifications and
   emails.
+- **Updating agents on other servers from the app**, without installing their package again.
+- **Per-agent isolation in a control database**, so agents can't see each other's status.
 - **UI tests on Windows** (for example with FlaUI) in CI, next to the existing unit and
   integration tests.

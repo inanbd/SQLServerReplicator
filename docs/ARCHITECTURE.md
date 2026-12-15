@@ -2,8 +2,9 @@
 
 SQL Server Replicator is a WPF desktop app on .NET 10. It drives SQL Server's own replication
 through the documented replication system stored procedures, and adds its own **Sync Engine**
-for what native replication can't do, run by the **Sync Agent** Windows service. This page
-explains how the pieces fit together and why they were built that way.
+for what native replication can't do, run by the **Sync Agent** Windows service on the app's
+computer or on other servers. This page explains how the pieces fit together and why they were
+built that way.
 
 ## Projects
 
@@ -35,11 +36,11 @@ explains how the pieces fit together and why they were built that way.
 
 | Project | Responsibility |
 | --- | --- |
-| **Core** | Models (servers, publications, tables, monitoring); capability rules (what each edition and version can do); table eligibility; prerequisite checks; and the **script builders**, which turn a request ("publish these tables to those servers") into an ordered list of T-SQL steps. Pure .NET with no I/O, so all of it is unit-tested. |
+| **Core** | Models (servers, publications, tables, monitoring); capability rules (what each edition and version can do); table eligibility; prerequisite checks; the setup file format (`SetupFile`, `SetupImportPlan`); update location rules; and the **script builders**, which turn a request ("publish these tables to those servers") into an ordered list of T-SQL steps. Pure .NET with no I/O, so all of it is unit-tested. |
 | **SqlServer** | Everything that talks to SQL Server. `ServerInspector` reads a server's version, edition, Agent state, distribution role, databases and tables. `ScriptRunner` executes scripts. `ReplicationMonitor` and `ReplicationOverviewService` read replication health, `ReplicationDetailsReader` reads the details of one publication or subscription, and `MergeConflictReader` reads merge conflicts. `SqlErrorTranslator` turns errors into plain language. |
 | **Storage** | The local store in `%LOCALAPPDATA%\SQLServerReplicator\replicator.db`: registered servers, the activity log and settings. Passwords are encrypted with DPAPI before they are written. |
-| **Sync** | `SyncEngine`, which copies data and changes for one destination of a sync group, and `AgentClient` with the protocol the app and the agent share. `AgentStatusText` turns the agent's reports into health and plain words. |
-| **Agent** | The Sync Agent: a .NET generic host run as a Windows service. `SyncAgent` schedules the runs, `AgentStore` keeps the groups in SQLite, `AgentPipeServer` answers the app, and `ServiceInstaller` installs, starts and removes the service. |
+| **Sync** | `SyncEngine`, which copies data and changes for one destination of a sync group, and `AgentClient` with the protocol the app and the agent share. `AgentStatusText` turns the agent's reports into health and plain words. Under `Control`: `ControlDatabase`, `ControlAgentClient`, `AgentKey` and `AgentPackage`, for agents on other servers. |
+| **Agent** | The Sync Agent: a .NET generic host run as a Windows service. `SyncAgent` schedules the runs, `AgentStore` keeps the groups in SQLite, `AgentPipeServer` answers the app, `ControlLink` connects an agent on another server to its control database, and `ServiceInstaller` installs, starts and removes the service. |
 | **App** | The WPF shell, pages, wizards and services that glue it together. |
 
 ## Why T-SQL procedures instead of RMO
@@ -320,6 +321,9 @@ and easy to reason about. Services are registered with `Microsoft.Extensions.Dep
 | `ThemeService`, `ToastService`, `AppSettings` | Light/dark/system theme, notifications, preferences. |
 | `AlertService`, `TrayService`, `EmailSender` | Alerts from status changes, the tray icon, and alert emails. |
 | `SyncAgentService` | The Sync Agent's state (not installed, stopped, running, unreachable), its status, and installing, updating, starting and removing it. |
+| `AgentDirectory`, `AgentPackageService` | The Sync Agents on other servers: their health from the control databases, their settings, commands and email alerts, and saving their packages. |
+| `SetupService` | Gathers a setup to export, writes the file, and describes this app for an import. |
+| `UpdateService` | Checks for, downloads and applies new versions with Velopack. |
 
 ### Wizards
 
@@ -343,6 +347,8 @@ two steps are always the same:
 | Replicate databases (bulk) | Source (with the mode) → Destinations → Options → Review → Apply |
 | New sync group | Source → How to sync → Tables → Destinations → Review → Apply (adding destinations: Destinations → Review → Apply) |
 | Email alerts from SQL Server | Servers → Mail server → Recipients → Review → Apply |
+| Add a Sync Agent on another server | Control database → Sign-in → Review → Apply, then *Save the agent's package* |
+| Import a setup | File → Choose → Review → Apply |
 
 The bulk wizard uses `BulkReplicationPlanner`. It checks the whole plan up front: every
 database has tables to replicate, names are valid, each database gets its own destination, and
@@ -350,9 +356,11 @@ nothing replicates into itself. It then builds a single script that
 publishes each selected database and subscribes every destination. In Sync Engine mode it
 builds one one-way sync group per database instead.
 
-Wizards that end with the Sync Agent add one more step after the script: `ExecutionStep` runs a
-`FinalAction` that hands the planned groups to the agent. The script is idempotent, so if the
-agent refuses, running the wizard again is safe.
+Wizards that end with the Sync Agent add one more step after the script: `ExecutionStep` runs
+`FinalAction`s that hand the planned groups to the agent the wizard's `AgentPicker` chose, on
+this computer or on another server. The script is idempotent, so if the agent refuses, running
+the wizard again is safe. The import wizard has no script at all: its actions only change this
+app and the agents, and its Review page says so.
 
 The capability rules decide where the Sync Engine is offered. When a source can't publish
 (Express, Azure SQL Database), the New publication wizard points to it, and the bulk wizard
@@ -425,6 +433,107 @@ read an elevated process's output. Update, start and remove work the same way.
   dashboard, the Sync page, the tray icon and the alerts show the sync destinations next to
   publications and subscriptions, and an alert fires when the agent stops or can't be reached.
 
+## Sync Agents on other servers
+
+A sync group should keep running when the app's computer is off, so the Sync Agent can also run
+on a server. The app and that agent never talk directly: both connect to a **control database**,
+an ordinary database on a SQL Server (or Azure SQL Database) they can both reach. This opens no
+ports, works through the same firewalls as the SQL connections the agent already needs, and lets
+several consoles manage the same agents.
+
+```
+ App (any computer) ──SQL──► control database ◄──SQL── Sync Agent (server)
+   writes settings, commands   [replicator] schema       reads them every 5 seconds,
+   reads status and runs                                 writes status, heartbeat, runs
+```
+
+**The database.** `ControlScriptBuilder` creates `replicator.agents` (each agent's settings
+document and its revision), `replicator.agent_status` (its report and a heartbeat stamped with
+the server's own `SYSUTCDATETIME()`, so clocks don't matter), `replicator.agent_commands` and
+`replicator.agent_runs`, and two roles. `replicator_agent` may read the settings and commands,
+mark commands done, and write status and runs. `replicator_console` may do everything with the
+four tables. Each agent gets its own sign-in in that role: a SQL login with a generated
+password, a Windows account (usually the server's computer account, `DOMAIN\SERVER$`), or a
+contained user on Azure SQL Database.
+
+**Trust.** Write access to the database must not be enough to steer an agent, so each agent has
+a 256-bit key (`AgentKey`) that only it and the consoles hold. Two keys are derived from it with
+HKDF: one signs (HMAC-SHA256) the settings document and every command, and one seals
+(AES-256-GCM) each password the agent is given, with its place (the agent and, for example,
+the server it belongs to) bound in as associated data, so a sealed value can't be moved. Settings carry a
+revision that only goes up: the agent applies each revision once and never goes back. Commands
+expire and are carried out once. Anything the agent can't verify is refused and reported in its
+status, never used.
+
+**Joining.** The wizard registers the agent, writes its first settings and saves a package: the
+agent's files, `join.json` (the control database, the sign-in and the key), `Install.cmd`,
+`Uninstall.cmd` and a README. `Install.cmd` runs `SqlServerReplicator.Agent.exe install --join`
+as an administrator: the agent stores the join details encrypted with DPAPI for its own account,
+deletes the file, and starts in control-database mode. Installing the package again updates the
+agent in place.
+
+**Running.** `ControlLink` polls every 5 seconds: it applies a new settings revision (the groups,
+their servers with the passwords unsealed, the alert email settings), carries out commands
+(*sync now*, *copy again*), sends the runs that did something, and writes
+its status. The app's `ControlAgentClient` reads and writes the settings as a whole; a write that
+raced another console's is retried on the newer settings. The status the app shows is the
+agent's last report with the newest settings filled in, so a change shows at once. An agent not
+heard from for two minutes is shown as late.
+
+**Alerts.** An agent with email alerts sends them itself through the mail server in its
+settings: when a destination starts failing and when it works again, and when it can't reach
+its control database, which is the one problem no console could see.
+
+**Removal.** An agent whose row disappeared would keep running its last settings, so removal
+first writes empty settings, waits for the agent to report that it stopped its groups, and only
+then deletes its rows and, if no other agent uses them, its user and login.
+
+**Moving groups.** Every destination's position is stored in its own database
+(`replicator.sync_state`), not in the agent. A group moved to another agent (by an import, or
+from this computer to a server) is saved with `SyncInitialization.Resume`: the new agent checks
+that the stored position and the tables are there and carries on from it. If the position is
+missing, it asks for the destination to be copied again instead of guessing.
+
+## Moving a setup
+
+`SetupFile` writes one JSON document (`format: sql-server-replicator-setup`, version 1): the
+servers, the Sync Agents on other servers, this computer's sync groups and the alert settings.
+Secrets (server passwords, agent keys and passwords, the mail password) are only included with a
+passphrase of at least 10 characters. Each is sealed with AES-256-GCM under a key derived from
+the passphrase with PBKDF2-SHA256 (600,000 rounds, random salt); the format and version are bound
+in as associated data. A wrong passphrase, a damaged file and a file from a newer version each
+get a plain message that never quotes the file.
+
+`SetupImportPlan` compares the file with this app: servers already here (same id, or same
+address, sign-in and user) are matched instead of added, and everything that refers to them is
+mapped. Each item says whether it can be imported and why not, and sync groups are never
+selected by default, because the same group must not run on two computers.
+
+## Installer and updates
+
+The app is installed and updated with [Velopack](https://velopack.io). `Program.Main` calls
+`VelopackApp.Build().Run()` before WPF starts, so Setup.exe, the updater and the uninstaller can
+run their steps (and exit) inside the app's own executable. Setup.exe installs per user into
+`%LOCALAPPDATA%\SqlServerReplicatorApp` with no administrator. That is deliberately not the data
+folder (`%LOCALAPPDATA%\SQLServerReplicator`): uninstalling deletes the install folder, and a
+test checks the two never match.
+
+`UpdateService` reads the update location from Settings or, failing that, the one built in with
+`-p:UpdateSource` (assembly metadata). `UpdateSource.Problem` accepts only https addresses and
+full folder paths: plain http could be changed on the way, and a password in an address would
+sit in plain sight. Checks run 45 seconds after start and every 12 hours; a new version is
+downloaded in the background (as a delta when one is published) and applied when the app
+restarts, either from *Restart to update* or at the next start.
+
+The Sync Agent on this computer is installed into `%ProgramFiles%`, outside the app's folder, so
+an update never replaces files of a running service. The app's new version brings the new
+agent, and Settings offers to update it.
+
+`build/pack.ps1` publishes the app and the agent self-contained for win-x64, fetches the latest
+release from the update location (`vpk download`) so a delta can be made, packs the release with
+`vpk pack`, and copies it to a file share with `vpk upload local`, which writes the release list
+last. `vpk` is pinned in `.config/dotnet-tools.json` to the library's version.
+
 ## Security
 
 - **Passwords at rest** are encrypted with Windows DPAPI (`CurrentUser` scope, with
@@ -444,12 +553,21 @@ read an elevated process's output. Update, start and remove work the same way.
   the app says on the Review page.
 - **Sync Engine SQL** is generated from table metadata with quoted names, and every value is a
   parameter.
+- **Agents on other servers** act only on settings and commands signed with their own key, and
+  get passwords sealed with it. Their sign-in to the control database can only read their
+  instructions and write status and runs. The limit: agents sharing a control database can read
+  and change each other's status rows, so give agents that mustn't see each other separate
+  databases. An agent's package holds its key: the app warns before saving it.
+- **Setup files** hold secrets only when you choose a passphrase, and then only encrypted.
+- **Updates** come only from https addresses or folders. Sign the releases with
+  `build/pack.ps1 -SignTemplate` so Windows can check who made them.
 
 ## Testing
 
 - **Unit tests** cover capabilities, naming rules, schedules, every script builder, script
-  output (masking, SQLCMD export, error handling), storage (with a fake protector) and error
-  translation.
+  output (masking, SQLCMD export, error handling), storage (with a fake protector), error
+  translation, the agent's protocol and pipe, control documents and keys, agent packages, setup
+  files and import plans, update locations, and that the installer stays out of the data folder.
 - **Integration tests** (`tests/…/Integration`) run against a real SQL Server when
   `REPLICATOR_TEST_SQL_SERVER` is set. They exercise the same builders and runner the app uses:
   - transactional replication end to end (initial snapshot, live changes, the monitor, agent
@@ -474,7 +592,14 @@ read an elevated process's output. Update, start and remove work the same way.
     the data), two-way sync (changes both ways that never come back, changes from one member
     reaching the others, on the second server when there is one), conflicts under each policy
     with the conflict log read and dismissed, and the Sync Agent running groups in the test
-    process.
+    process;
+  - groups moved to another agent, one-way and two-way, which carry on where they stopped and
+    keep the changes made on both sides in the meantime;
+  - an agent managed through a control database: the database probed before and after setup,
+    the agent joining, groups saved and run, commands, the agent's login refused everything but
+    its part, settings changed outside the app refused and repaired,
+    email alerts for a failing destination, its recovery and a lost control database, and
+    removal down to the login.
 
   The fixture removes every database, agent job and distributor entry it creates, even after
   a failure. The tests are serialized because they share the server's distributor.

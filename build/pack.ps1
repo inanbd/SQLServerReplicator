@@ -50,6 +50,9 @@ $root = Split-Path -Parent $PSScriptRoot
 $Output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 $publish = Join-Path $root "artifacts/publish/$Version"
 $channel = 'win'
+# Setup.exe installs into %LOCALAPPDATA%\<packId> and uninstalling deletes that folder, so the id must differ
+# from the app's data folder (%LOCALAPPDATA%\SQLServerReplicator, AppDatabase.FolderName). A test checks this.
+$packId = 'SqlServerReplicatorApp'
 $isWeb = $UpdateSource -match '^https://'
 $isFolder = $UpdateSource -match '^([A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)'
 
@@ -90,7 +93,7 @@ try {
 
     $pack = @(
         'pack',
-        '--packId', 'SqlServerReplicator',
+        '--packId', $packId,
         '--packVersion', $Version,
         '--packDir', $publish,
         '--mainExe', 'SqlServerReplicator.exe',
@@ -116,9 +119,9 @@ finally {
 
 Write-Host ''
 Write-Host "Release $Version is in $Output" -ForegroundColor Green
-Write-Host "  SqlServerReplicator-$channel-Setup.exe   installs the app for the current user (no administrator needed)"
-Write-Host "  SqlServerReplicator-$Version-*.nupkg      what installed copies download (the delta when they're one release behind)"
-Write-Host "  releases.$channel.json                    the list installed copies check"
+Write-Host "  $packId-$channel-Setup.exe   installs the app for the current user (no administrator needed)"
+Write-Host "  $packId-$Version-*.nupkg      what installed copies download (the delta when they're one release behind)"
+Write-Host "  releases.$channel.json        the list installed copies check"
 if ($isWeb) {
     Write-Host "Copy the packages first and releases.$channel.json last to $UpdateSource, so no copy sees a release before its files are there."
 }

@@ -60,6 +60,18 @@ public sealed class SyncAgentTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Requests_one_after_another_are_all_answered()
+    {
+        // Each of these is refused at once, so the agent closes the connection straight away; the next
+        // request must still find it listening.
+        for (var i = 0; i < 300; i++)
+        {
+            var error = await Assert.ThrowsAsync<AgentRequestException>(() => _agent.Client.SyncNowAsync(Guid.NewGuid()));
+            Assert.Contains("doesn't have that sync group", error.Message);
+        }
+    }
+
+    [Fact]
     public async Task A_group_cannot_change_its_source_or_direction()
     {
         var client = _agent.Client;
