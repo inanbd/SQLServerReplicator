@@ -40,7 +40,7 @@ public sealed class SyncWizard : WizardViewModel
         var execution = new ExecutionStep(context.Execution, () => _review.Script,
             "Sync group created",
             "The Sync Agent now copies the data to each destination and then keeps it up to date. Follow its progress on the Sync page.",
-            Handover());
+            Handover);
         Initialize(_source, _options, _tables, _destinations, _review, execution);
     }
 
@@ -57,7 +57,7 @@ public sealed class SyncWizard : WizardViewModel
         var execution = new ExecutionStep(context.Execution, () => _review.Script,
             "Destinations added",
             "The Sync Agent now copies the data to the new destinations and then keeps them up to date.",
-            Handover());
+            Handover);
         Initialize(_destinations, _review, execution);
     }
 
@@ -487,7 +487,9 @@ public sealed partial class SyncOptionsStep : WizardStep
             "For data that is owned at the destinations, such as records edited in branch offices."),
     ];
 
-    public IReadOnlyList<Choice<int>> Intervals { get; } =
+    public IReadOnlyList<Choice<int>> Intervals => IntervalChoices;
+
+    public static IReadOnlyList<Choice<int>> IntervalChoices { get; } =
     [
         new(10, DescribeInterval(10), string.Empty),
         new(30, DescribeInterval(30) + " (recommended)", string.Empty),

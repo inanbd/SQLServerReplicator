@@ -25,8 +25,11 @@ public sealed partial class ExecutionItem(string description, string location) :
     private string? _duration;
 }
 
-/// <summary>Work that follows a successful script, shown as one more step, e.g. handing a sync group to the Sync Agent.</summary>
-public sealed record FinalAction(string Description, string Location, Func<CancellationToken, Task> RunAsync, string FailureAdvice);
+/// <summary>
+/// Work that follows a successful script, shown as one more step, e.g. handing a sync group to the
+/// Sync Agent. <paramref name="SuccessMessage"/>, when set, replaces the step's usual success message.
+/// </summary>
+public sealed record FinalAction(string Description, string Location, Func<CancellationToken, Task> RunAsync, string FailureAdvice, string? SuccessMessage = null);
 
 /// <summary>Runs the reviewed script and shows each step's progress.</summary>
 public sealed partial class ExecutionStep(
@@ -34,9 +37,10 @@ public sealed partial class ExecutionStep(
     Func<ReplicationScript?> scriptProvider,
     string successTitle,
     string successMessage,
-    FinalAction? finalAction = null) : WizardStep
+    Func<FinalAction?>? finalAction = null) : WizardStep
 {
     private CancellationTokenSource? _cts;
+    private FinalAction? _final;
 
     public override string Title => "Apply";
     public override string Description => "Applying the changes. You can follow each step below.";
@@ -86,7 +90,8 @@ public sealed partial class ExecutionStep(
             Items.Add(new ExecutionItem(step));
         }
 
-        var final = finalAction is null ? null : new ExecutionItem(finalAction.Description, finalAction.Location);
+        _final = finalAction?.Invoke();
+        var final = _final is null ? null : new ExecutionItem(_final.Description, _final.Location);
         if (final is not null)
         {
             Items.Add(final);
@@ -125,7 +130,7 @@ public sealed partial class ExecutionStep(
         if (result.Succeeded)
         {
             ResultTitle = successTitle;
-            ResultMessage = successMessage;
+            ResultMessage = _final?.SuccessMessage ?? successMessage;
             StatusText = "All steps completed.";
         }
         else if (result.Cancelled)
@@ -138,7 +143,7 @@ public sealed partial class ExecutionStep(
         else
         {
             ResultTitle = "Something went wrong";
-            ResultMessage = result.ErrorMessage + (finalAction is null
+            ResultMessage = result.ErrorMessage + (_final is null
                 ? "\n\nSteps that already ran were not undone. Fix the cause and run the wizard again, or remove the partly created objects from the Publications or Subscriptions page."
                 : "\n\nSteps that already ran were not undone. They can safely run again, so fix the cause and run the wizard again.");
             StatusText = "Stopped because of an error.";
@@ -161,7 +166,7 @@ public sealed partial class ExecutionStep(
         var started = DateTimeOffset.UtcNow;
         try
         {
-            await finalAction!.RunAsync(_cts!.Token);
+            await _final!.RunAsync(_cts!.Token);
             item.State = StepState.Succeeded;
             return result;
         }
@@ -172,7 +177,7 @@ public sealed partial class ExecutionStep(
             return result with
             {
                 Succeeded = false,
-                ErrorMessage = $"{ex.Message} {finalAction!.FailureAdvice}",
+                ErrorMessage = $"{ex.Message} {_final!.FailureAdvice}",
                 Log = result.Log + $"\n{item.Description}: {ex.Message}",
             };
         }
