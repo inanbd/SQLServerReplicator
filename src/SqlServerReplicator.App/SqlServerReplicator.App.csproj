@@ -16,7 +16,6 @@
     <PackageReference Include="WPF-UI" />
     <PackageReference Include="CommunityToolkit.Mvvm" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
-    <PackageReference Include="MailKit" />
     <!-- Reads the Sync Agent service's state. -->
     <PackageReference Include="System.ServiceProcess.ServiceController" />
   </ItemGroup>

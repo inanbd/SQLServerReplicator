@@ -1,4 +1,5 @@
 using SqlServerReplicator.Core.Alerts;
+using SqlServerReplicator.Sync.Mail;
 
 namespace SqlServerReplicator.App.Services;
 

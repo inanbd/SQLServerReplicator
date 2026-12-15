@@ -26,6 +26,18 @@ public sealed record AgentOptions
     /// <summary>The longest wait between retries of a destination that keeps failing.</summary>
     public TimeSpan MaxRetryDelay { get; init; } = TimeSpan.FromMinutes(10);
 
+    /// <summary>The control database this agent is managed through; null when the app on this computer manages it.</summary>
+    public ControlSettings? Control { get; init; }
+
+    /// <summary>How often a managed agent looks for new settings and commands.</summary>
+    public TimeSpan ControlPollInterval { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>How often a managed agent tells the control database it's alive, even when nothing changed.</summary>
+    public TimeSpan HeartbeatInterval { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long a managed agent may lose its control database before it emails about it.</summary>
+    public TimeSpan ControlOutageAlertAfter { get; init; } = TimeSpan.FromMinutes(2);
+
     public string DatabasePath => Path.Combine(DataFolder, "agent.db");
 
     public static string DefaultDataFolder =>
@@ -75,6 +87,7 @@ public sealed class SyncAgent : BackgroundService
             MachineName = Environment.MachineName,
             Account = OperatingSystem.IsWindows() ? $@"{Environment.UserDomainName}\{Environment.UserName}" : Environment.UserName,
             StartedUtc = _time.GetUtcNow(),
+            ManagedBy = options.Control?.Description,
         };
     }
 
@@ -152,7 +165,7 @@ public sealed class SyncAgent : BackgroundService
     {
         await Ready.WaitAsync(cancellationToken);
         var group = request.Group;
-        Validate(group);
+        SyncGroupRules.Validate(group, _options.MinIntervalSeconds);
         await _gate.WaitAsync(cancellationToken);
         try
         {
@@ -163,7 +176,7 @@ public sealed class SyncAgent : BackgroundService
             {
                 var server = sent.GetValueOrDefault(id) ?? known.GetValueOrDefault(id)
                              ?? throw new AgentRequestException("The group uses a server the agent doesn't know. Send the server with the group.");
-                CheckSignIn(server);
+                SyncGroupRules.CheckSignIn(server);
             }
 
             SyncGroup? previous;
@@ -172,18 +185,7 @@ public sealed class SyncAgent : BackgroundService
                 previous = _groups.GetValueOrDefault(group.Id);
             }
 
-            if (previous is not null)
-            {
-                if (previous.Direction != group.Direction)
-                {
-                    throw new AgentRequestException("A group can't switch between one-way and two-way sync. Create a new group instead.");
-                }
-
-                if (previous.SourceServerId != group.SourceServerId || !string.Equals(previous.SourceDatabase, group.SourceDatabase, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new AgentRequestException("A group's source can't change. Create a new group instead.");
-                }
-            }
+            SyncGroupRules.CheckChange(previous, group);
 
             foreach (var server in request.Servers.Where(s => used.Contains(s.Id)))
             {
@@ -194,7 +196,7 @@ public sealed class SyncAgent : BackgroundService
             var stored = group with { Members = group.Members.Select(m => m with { State = SyncMemberState.Initializing }).ToList() };
             await _store.SaveGroupAsync(stored, cancellationToken);
 
-            var tablesChanged = previous is not null && !SameTables(previous, group);
+            var tablesChanged = previous is not null && !SyncGroupRules.SameTables(previous, group);
             var changed = new List<MemberRecord>();
             var removed = new List<Guid>();
             lock (_lock)
@@ -387,7 +389,7 @@ public sealed class SyncAgent : BackgroundService
     public async Task UpdateServerAsync(ServerRegistration server, CancellationToken cancellationToken)
     {
         await Ready.WaitAsync(cancellationToken);
-        CheckSignIn(server);
+        SyncGroupRules.CheckSignIn(server);
         await _gate.WaitAsync(cancellationToken);
         try
         {
@@ -725,66 +727,6 @@ public sealed class SyncAgent : BackgroundService
             Conflicts = record.Conflicts,
         };
     }
-
-    private void Validate(SyncGroup group)
-    {
-        if (string.IsNullOrWhiteSpace(group.Name))
-        {
-            throw new AgentRequestException("Give the group a name.");
-        }
-
-        if (group.Tables.Count == 0)
-        {
-            throw new AgentRequestException("Choose at least one table.");
-        }
-
-        if (group.IsTwoWay && group.Tables.FirstOrDefault(t => t.IsFiltered) is { } filtered)
-        {
-            throw new AgentRequestException($"Two-way sync can't filter rows or columns ({filtered.QualifiedName}).");
-        }
-
-        if (group.IntervalSeconds < _options.MinIntervalSeconds || group.IntervalSeconds > 86_400)
-        {
-            throw new AgentRequestException($"Sync every {_options.MinIntervalSeconds} seconds to once a day.");
-        }
-
-        if (group.RetentionDays is < 1 or > SyncScriptBuilder.MaxRetentionDays)
-        {
-            throw new AgentRequestException($"Keep changes for 1 to {SyncScriptBuilder.MaxRetentionDays} days.");
-        }
-
-        if (group.Members.Select(m => m.Id).Distinct().Count() != group.Members.Count ||
-            group.Members.Any(m => m.Index < 1) ||
-            group.Members.Select(m => m.Index).Distinct().Count() != group.Members.Count)
-        {
-            throw new AgentRequestException("Each destination needs its own ID and number.");
-        }
-
-        var databases = new HashSet<(Guid, string)>([(group.SourceServerId, group.SourceDatabase.ToUpperInvariant())]);
-        foreach (var member in group.Members)
-        {
-            if (!databases.Add((member.ServerId, member.Database.ToUpperInvariant())))
-            {
-                throw new AgentRequestException($"{member.Database} appears twice in the group, or is the source itself.");
-            }
-        }
-    }
-
-    private static void CheckSignIn(ServerRegistration server)
-    {
-        if (server.Authentication == AuthenticationKind.EntraInteractive)
-        {
-            throw new AgentRequestException(
-                $"{server.EffectiveName} signs in with an interactive Microsoft Entra sign-in, which a Windows service can't show. " +
-                "Use a SQL login, a Microsoft Entra password, or Windows authentication (the agent signs in as this computer's account).");
-        }
-    }
-
-    private static bool SameTables(SyncGroup a, SyncGroup b) =>
-        b.Tables.All(t => a.Tables.Any(o =>
-            o.IsSameTable(t.Schema, t.Table) && o.HasSameFilters(t) &&
-            string.Equals(o.EffectiveDestinationSchema, t.EffectiveDestinationSchema, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(o.EffectiveDestinationTable, t.EffectiveDestinationTable, StringComparison.OrdinalIgnoreCase)));
 
     private sealed class ActivityReporter(SyncAgent agent, (Guid, Guid) key) : IProgress<string>
     {

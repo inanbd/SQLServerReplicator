@@ -139,6 +139,12 @@ public sealed class AgentPipeServer(SyncAgent agent, AgentOptions options, ILogg
     {
         try
         {
+            if (options.Control is { } control && request.Operation is Ops.SaveGroup or Ops.DeleteGroup or Ops.SetPaused or Ops.UpdateServer)
+            {
+                throw new AgentRequestException(
+                    $"This agent is managed through the control database {control.Description}. Change its sync groups in the app that manages it.");
+            }
+
             object? result = request.Operation switch
             {
                 Ops.Hello => agent.Info,

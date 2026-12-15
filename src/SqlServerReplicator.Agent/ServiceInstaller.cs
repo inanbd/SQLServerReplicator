@@ -2,7 +2,9 @@ using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Security.Principal;
 using System.ServiceProcess;
+using Microsoft.Data.Sqlite;
 using SqlServerReplicator.Sync.Agent;
+using SqlServerReplicator.Sync.Control;
 
 namespace SqlServerReplicator.Agent;
 
@@ -10,7 +12,9 @@ namespace SqlServerReplicator.Agent;
 /// Installs, updates, starts and removes the agent's Windows service. The app runs these verbs
 /// elevated (one UAC prompt): <c>install --allow-user &lt;SID&gt;</c>, <c>start</c> and
 /// <c>uninstall [--remove-data]</c>. With <c>--result &lt;file&gt;</c> the outcome is also written to
-/// that file, because the app can't read the output of an elevated process.
+/// that file, because the app can't read the output of an elevated process. On another server, the
+/// agent package's Install.cmd runs <c>install --join join.json</c>: the agent is then managed
+/// through the control database the join file names.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class ServiceInstaller
@@ -67,6 +71,35 @@ internal static class ServiceInstaller
     private static (int, string) Install(string[] args)
     {
         var allowed = Values(args, "--allow-user");
+        var data = AgentOptions.DefaultDataFolder;
+
+        // Check the join file before anything changes.
+        var joinPath = Values(args, "--join").FirstOrDefault();
+        AgentJoin? join = null;
+        if (joinPath is not null)
+        {
+            if (!File.Exists(joinPath))
+            {
+                return (2, $"There's no join file at {joinPath}. Run Install.cmd from the folder of the agent package.");
+            }
+
+            join = AgentJoin.Parse(File.ReadAllText(joinPath));
+            if (join.Problem is { } problem)
+            {
+                return (2, problem);
+            }
+
+            var current = AgentSettings.Read(data).Control;
+            var groups = CountGroups(data);
+            if (current?.AgentId != join.AgentId && groups > 0 && !args.Contains("--replace", StringComparer.OrdinalIgnoreCase))
+            {
+                var origin = current is null ? "set up in the app on this computer" : $"managed through {current.Description}";
+                return (3,
+                    $"The Sync Agent on this computer already runs {groups} sync group(s) {origin}. Installing this package replaces them " +
+                    $"with the ones managed through {join.Database} on {join.Address}. To go ahead, run Install.cmd --replace.");
+            }
+        }
+
         var exists = Find() is not null;
         if (exists)
         {
@@ -87,11 +120,23 @@ internal static class ServiceInstaller
             }
         }
 
-        var data = AgentOptions.DefaultDataFolder;
         AgentHost.SecureDataFolder(data);
         var settings = AgentSettings.Read(data);
         settings = settings with { AllowedUserSids = settings.AllowedUserSids.Concat(allowed).Distinct(StringComparer.OrdinalIgnoreCase).ToList() };
         settings.Write(data);
+        if (join is not null)
+        {
+            // Only the service's own account can encrypt the secrets for itself: it takes the file in when it starts.
+            File.WriteAllText(Path.Combine(data, AgentSettings.PendingJoinFileName), join.ToJson());
+            try
+            {
+                File.Delete(joinPath!);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The package folder may be read-only; the message below says to delete it.
+            }
+        }
 
         var binPath = $"\"{ExecutablePath}\"";
         if (exists)
@@ -109,7 +154,32 @@ internal static class ServiceInstaller
         // Restart after a crash: after 1 minute, then 1 minute, then 5 minutes; forget failures after a day.
         Sc("failure", AgentProtocol.ServiceName, "reset=", "86400", "actions=", "restart/60000/restart/60000/restart/300000");
         Start();
-        return (0, $"{AgentProtocol.ServiceDisplayName} is installed and running.");
+        return join is null
+            ? (0, $"{AgentProtocol.ServiceDisplayName} is installed and running.")
+            : (0, $"{AgentProtocol.ServiceDisplayName} is installed and running. It's managed through {join.Database} on {join.Address} as " +
+                  $"'{join.Name}'. Delete the agent package now: it holds the agent's key.");
+    }
+
+    /// <summary>How many sync groups the agent on this computer has.</summary>
+    private static int CountGroups(string dataFolder)
+    {
+        var path = Path.Combine(dataFolder, "agent.db");
+        if (!File.Exists(path))
+        {
+            return 0;
+        }
+
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly }.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'groups';";
+        if (Convert.ToInt32(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) == 0)
+        {
+            return 0;
+        }
+
+        command.CommandText = "SELECT COUNT(*) FROM groups;";
+        return Convert.ToInt32(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private static (int, string) Start()

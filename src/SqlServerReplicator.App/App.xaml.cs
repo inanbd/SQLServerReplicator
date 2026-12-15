@@ -7,6 +7,7 @@ using SqlServerReplicator.App.Views;
 using SqlServerReplicator.Core.Abstractions;
 using SqlServerReplicator.SqlServer;
 using SqlServerReplicator.Storage;
+using SqlServerReplicator.Sync.Mail;
 
 namespace SqlServerReplicator.App;
 

@@ -49,7 +49,8 @@ public static class AlertText
         }
     }
 
-    public static AlertEmail ForEmail(IReadOnlyList<ReplicationAlert> alerts, string computerName)
+    /// <param name="footer">The last line; by default it points to the app on <paramref name="computerName"/>.</param>
+    public static AlertEmail ForEmail(IReadOnlyList<ReplicationAlert> alerts, string computerName, string? footer = null)
     {
         if (alerts.Count == 0)
         {
@@ -72,7 +73,7 @@ public static class AlertText
         }
 
         body.AppendLine();
-        body.AppendLine($"Open SQL Server Replicator on {computerName} for details and actions.");
+        body.AppendLine(footer ?? $"Open SQL Server Replicator on {computerName} for details and actions.");
         return new AlertEmail(subject, body.ToString());
     }
 
