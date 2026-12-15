@@ -229,7 +229,7 @@
                         <StackPanel>
                             <TextBlock Style="{StaticResource SectionTitle}" Text="Subscribers" />
                             <TextBlock Style="{StaticResource Hint}" Text="Nobody receives this publication yet."
-                                       Visibility="{Binding SelectedSubscriptions, Converter={StaticResource EmptyToCollapsed}, ConverterParameter=invert}" />
+                                       Visibility="{Binding SelectedSubscriptions.Count, Converter={StaticResource EmptyToCollapsed}, ConverterParameter=invert}" />
                             <ItemsControl ItemsSource="{Binding SelectedSubscriptions}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate DataType="{x:Type vm:SubscriptionRow}">

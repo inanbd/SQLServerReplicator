@@ -47,9 +47,12 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         var started = DateTimeOffset.UtcNow;
         try
         {
-            var outcome = member.Initialization == SyncInitialization.AlreadyInSync && !recreateTables
-                ? await MarkInSyncAsync(group, member, servers, cancellationToken)
-                : await CopyAsync(group, member, servers, recreateTables, progress, cancellationToken);
+            var outcome = (member.Initialization, recreateTables) switch
+            {
+                (SyncInitialization.AlreadyInSync, false) => await MarkInSyncAsync(group, member, servers, cancellationToken),
+                (SyncInitialization.Resume, false) => await ResumeAsync(group, member, servers, cancellationToken),
+                _ => await CopyAsync(group, member, servers, recreateTables, progress, cancellationToken),
+            };
             return Success(group, member, SyncRunKind.Initialize, started, outcome);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
@@ -158,6 +161,28 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
             ? await FinishTwoWaySetupAsync(source, target, group, member, plans, cancellationToken)
             : (long?)null;
         return new Outcome(0, 0, 0, version.Version, memberVersion);
+    }
+
+    /// <summary>
+    /// Takes over a destination another agent kept in sync: its position is in the databases, so
+    /// nothing is copied. Without a position there's nothing to carry on from.
+    /// </summary>
+    private async Task<Outcome> ResumeAsync(
+        SyncGroup group, SyncMember member, IReadOnlyDictionary<Guid, ServerRegistration> servers, CancellationToken cancellationToken)
+    {
+        await using var source = await OpenAsync(servers, group.SourceServerId, group.SourceDatabase, "source", cancellationToken);
+        var plans = await LoadPlansAsync(source, group, cancellationToken);
+        await using var target = await OpenAsync(servers, member.ServerId, member.Database, "destination", cancellationToken);
+        var down = await ReadStateAsync(target, null, group.Id, member.Id, SyncSql.FromSource, cancellationToken);
+        var up = group.IsTwoWay ? await ReadStateAsync(source, null, group.Id, member.Id, SyncSql.FromMember, cancellationToken) : down;
+        if (down is null || up is null)
+        {
+            throw new SyncReinitializationRequiredException(
+                $"{member.Database} has no record of where its last sync stopped, so this agent can't carry on from there. Reinitialize it to copy the data again.");
+        }
+
+        await CheckMemberTablesAsync(target, member, plans, cancellationToken);
+        return new Outcome(0, 0, 0, down.Version, group.IsTwoWay ? up.Version : null);
     }
 
     private async Task<Outcome> SyncOneWayAsync(

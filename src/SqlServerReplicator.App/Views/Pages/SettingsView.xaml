@@ -305,6 +305,68 @@
                 <ui:Button Command="{Binding SetUpServerAlertsCommand}" Content="Set up…" />
             </ui:CardControl>
 
+            <TextBlock Margin="0,32,0,0" Style="{StaticResource SectionTitle}" Text="Move your setup" />
+            <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                       Text="Save your servers, Sync Agents on other servers, sync groups and alert settings to a file, to set up another computer or to keep a copy." />
+
+            <ui:CardExpander Margin="0,8,0,0" Icon="{ui:SymbolIcon Save24}">
+                <ui:CardExpander.Header>
+                    <StackPanel>
+                        <TextBlock FontWeight="SemiBold" Text="Export" />
+                        <TextBlock Style="{StaticResource Hint}" Text="{Binding Transfer.ServersText}" />
+                    </StackPanel>
+                </ui:CardExpander.Header>
+                <StackPanel MaxWidth="640" HorizontalAlignment="Left">
+                    <CheckBox Content="{Binding Transfer.AgentsText}" IsChecked="{Binding Transfer.IncludeAgents}" />
+                    <CheckBox Margin="0,8,0,0" IsChecked="{Binding Transfer.IncludeGroups}">
+                        <StackPanel>
+                            <TextBlock Text="{Binding Transfer.GroupsText}" />
+                            <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                                       Text="To move them to another computer: its Sync Agent takes them over and carries on where they are." />
+                        </StackPanel>
+                    </CheckBox>
+                    <CheckBox Margin="0,8,0,0" Content="Alert settings" IsChecked="{Binding Transfer.IncludeAlerts}" />
+
+                    <CheckBox Margin="0,16,0,0" IsChecked="{Binding Transfer.IncludeSecrets}">
+                        <StackPanel>
+                            <TextBlock Text="Include passwords and agent keys" />
+                            <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                                       Text="Encrypted with a passphrase you choose. Without them, servers need their passwords again and Sync Agents on other servers are left out." />
+                        </StackPanel>
+                    </CheckBox>
+                    <Grid Margin="28,8,0,0" Visibility="{Binding Transfer.IncludeSecrets, Converter={StaticResource BoolToVisibility}}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <ui:PasswordBox Margin="0,0,4,0" Password="{Binding Transfer.Passphrase, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="Passphrase" />
+                        <ui:PasswordBox Grid.Column="1" Margin="4,0,0,0" Password="{Binding Transfer.PassphraseAgain, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                        PlaceholderText="The same passphrase again" />
+                    </Grid>
+                    <TextBlock Margin="28,4,0,0" Style="{StaticResource Hint}" Foreground="{DynamicResource SystemFillColorCautionBrush}" Text="{Binding Transfer.PassphraseProblem}"
+                               TextWrapping="Wrap" Visibility="{Binding Transfer.PassphraseProblem, Converter={StaticResource EmptyToCollapsed}}" />
+
+                    <StackPanel Margin="0,16,0,0" Orientation="Horizontal">
+                        <ui:Button Appearance="Primary" Command="{Binding Transfer.ExportCommand}" Content="Export…" Icon="{ui:SymbolIcon Save24}" />
+                        <ui:ProgressRing Width="20" Height="20" Margin="12,0,0,0" VerticalAlignment="Center" IsIndeterminate="True"
+                                         Visibility="{Binding Transfer.IsBusy, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+                    <TextBlock Margin="0,8,0,0" Text="{Binding Transfer.Message}" TextWrapping="Wrap"
+                               Visibility="{Binding Transfer.Message, Converter={StaticResource EmptyToCollapsed}}" />
+                </StackPanel>
+            </ui:CardExpander>
+
+            <ui:CardControl Margin="0,8,0,0" Icon="{ui:SymbolIcon Folder24}">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock FontWeight="SemiBold" Text="Import" />
+                        <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                                   Text="Bring a saved setup into this app. You choose what to take; what's already here stays as it is." />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:Button Command="{Binding Transfer.ImportCommand}" Content="Import…" />
+            </ui:CardControl>
+
             <TextBlock Margin="0,32,0,0" Style="{StaticResource SectionTitle}" Text="Replication in plain words" />
             <Border Style="{StaticResource Panel}">
                 <StackPanel>

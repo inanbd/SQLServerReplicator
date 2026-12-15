@@ -144,6 +144,7 @@ public partial class App : Application
         services.AddSingleton<SyncAgentService>();
         services.AddSingleton<AgentDirectory>();
         services.AddSingleton<AgentPackageService>();
+        services.AddSingleton<SetupService>();
         services.AddSingleton<OverviewState>();
         services.AddSingleton<ScriptExecutionService>();
         services.AddSingleton<DialogService>();
@@ -163,6 +164,7 @@ public partial class App : Application
         services.AddSingleton<SubscriptionsViewModel>();
         services.AddSingleton<SyncViewModel>();
         services.AddSingleton<ActivityViewModel>();
+        services.AddSingleton<SetupExportViewModel>();
         services.AddSingleton<SettingsViewModel>();
         services.AddSingleton<MainViewModel>();
         services.AddSingleton<MainWindow>();

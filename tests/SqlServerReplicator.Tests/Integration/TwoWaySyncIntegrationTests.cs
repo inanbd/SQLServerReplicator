@@ -92,6 +92,27 @@ public sealed class TwoWaySyncIntegrationTests(SqlServerFixture sql)
     }
 
     [Fact]
+    public async Task A_two_way_group_moved_to_another_agent_keeps_changes_from_both_sides()
+    {
+        await using var test = await TwoWayTest.StartAsync(sql, SyncConflictPolicy.SourceWins, memberCount: 1);
+        var member = test.Members[0];
+        Assert.True((await test.Engine.InitializeAsync(test.Group, member, sql.Servers)).Succeeded);
+
+        await test.AtSourceAsync("INSERT dbo.Customers (Name, City) VALUES (N'Moved at source', NULL);");
+        await test.AtMemberAsync(member, "INSERT dbo.Customers (Name, City) VALUES (N'Moved at member', NULL);");
+        var moved = member with { Initialization = SyncInitialization.Resume };
+        var group = test.Group with { Members = [moved] };
+        var engine = new SyncEngine(sql.Connections);
+        var resumed = await engine.InitializeAsync(group, moved, sql.Servers);
+        Assert.True(resumed.Succeeded, resumed.Error);
+
+        var run = await engine.SyncAsync(group, moved, sql.Servers);
+        Assert.True(run.Succeeded, run.Error);
+        Assert.Equal((1, 1), (run.RowsToMember, run.RowsToSource));
+        await test.AssertSameAsync(member);
+    }
+
+    [Fact]
     public async Task Rows_changed_on_both_sides_are_settled_by_the_policy_and_logged()
     {
         await using var test = await TwoWayTest.StartAsync(sql, SyncConflictPolicy.SourceWins, memberCount: 1);

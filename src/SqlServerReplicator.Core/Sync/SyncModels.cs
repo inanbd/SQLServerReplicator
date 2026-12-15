@@ -33,6 +33,12 @@ public enum SyncInitialization
 
     /// <summary>The destination already holds the same data; only changes made from now on are synced.</summary>
     AlreadyInSync,
+
+    /// <summary>
+    /// Another Sync Agent kept the destination in sync until now: carry on from the position stored
+    /// in the databases. Used when a group moves to another agent, for example with an imported setup.
+    /// </summary>
+    Resume,
 }
 
 /// <summary>Where a destination stands.</summary>
