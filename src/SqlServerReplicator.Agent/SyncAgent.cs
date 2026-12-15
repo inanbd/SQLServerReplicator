@@ -85,13 +85,28 @@ public sealed class SyncAgent : BackgroundService
         {
             Version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.0.0",
             MachineName = Environment.MachineName,
-            Account = OperatingSystem.IsWindows() ? $@"{Environment.UserDomainName}\{Environment.UserName}" : Environment.UserName,
+            Account = AccountName(),
             StartedUtc = _time.GetUtcNow(),
             ManagedBy = options.Control?.Description,
         };
     }
 
     public AgentInfo Info { get; }
+
+    /// <summary>
+    /// The account the agent runs as, as Windows names it to SQL Server on this computer: NT AUTHORITY\SYSTEM for the
+    /// service. (Environment.UserDomainName and UserName give WORKGROUP\COMPUTER$ for that account, which no server knows.)
+    /// </summary>
+    private static string AccountName()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return Environment.UserName;
+        }
+
+        using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+        return identity.Name;
+    }
 
     /// <summary>Completes once the groups are loaded and runs can start.</summary>
     public Task Ready => _loaded.Task;

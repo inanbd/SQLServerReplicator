@@ -133,9 +133,18 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
         _ => "Checking…",
     };
 
+    /// <summary>
+    /// The account the agent reports, as SQL Server on this computer names it. Agents up to 0.4.0 reported the system
+    /// account as WORKGROUP\COMPUTER$ (or DOMAIN\COMPUTER$), which no server on this computer knows it as.
+    /// </summary>
+    private string Account =>
+        Info?.Account is { Length: > 0 } account && !account.EndsWith($@"\{Environment.MachineName}$", StringComparison.OrdinalIgnoreCase)
+            ? account
+            : SyncScriptBuilder.LocalSystemAccount;
+
     /// <summary>Which Windows account signs in to SQL Server when a server uses Windows sign-in.</summary>
     public string AccountNote =>
-        $"The agent runs as {(Info?.Account is { Length: > 0 } account ? account : @"NT AUTHORITY\SYSTEM")}. Servers that use Windows sign-in see it as that account on this computer, " +
+        $"The agent runs as {Account}. Servers that use Windows sign-in see it as that account on this computer, " +
         (ComputerDomain.Name is { } domain
             ? $"and as {domain}\\{Environment.MachineName}$ on other computers in the domain. Give that account access, or use SQL Server sign-ins."
             : "but this computer isn't in a domain, so servers on other computers can't accept the agent's Windows sign-in. Use SQL Server sign-ins for them.");

@@ -984,7 +984,7 @@
                                Text="How long the source keeps its record of changes. A destination that can't sync for longer must be copied again." />
 
                     <TextBlock Style="{StaticResource FieldLabel}" Margin="0,16,0,4" Text="Sync group names" />
-                    <ui:TextBox MaxWidth="420" HorizontalAlignment="Stretch" Text="{Binding GroupNamePattern, UpdateSourceTrigger=PropertyChanged}" />
+                    <ui:TextBox Width="420" HorizontalAlignment="Left" Text="{Binding GroupNamePattern, UpdateSourceTrigger=PropertyChanged}" />
                     <TextBlock Style="{StaticResource Hint}" Text="{}{Database} is replaced with each source database's name. Each database gets its own group on the Sync page." />
                 </StackPanel>
             </StackPanel>
@@ -1040,7 +1040,7 @@
                 </StackPanel>
 
                 <TextBlock Style="{StaticResource FieldLabel}" Margin="0,16,0,4" Text="Group name" />
-                <ui:TextBox MaxWidth="420" HorizontalAlignment="Stretch" Text="{Binding GroupName, UpdateSourceTrigger=PropertyChanged}" />
+                <ui:TextBox Width="420" HorizontalAlignment="Left" Text="{Binding GroupName, UpdateSourceTrigger=PropertyChanged}" />
 
                 <TextBlock Style="{StaticResource FieldLabel}" Margin="0,16,0,4" Text="Sync" />
                 <ComboBox MinWidth="260" HorizontalAlignment="Left" DisplayMemberPath="Title" ItemsSource="{Binding Intervals}"
@@ -1134,7 +1134,7 @@
         <ScrollViewer VerticalScrollBarVisibility="Auto">
             <StackPanel MaxWidth="760" Margin="0,0,16,16" HorizontalAlignment="Left">
                 <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Agent name" />
-                <ui:TextBox MaxWidth="420" HorizontalAlignment="Stretch" PlaceholderText="For example: Berlin office, or APPSRV01"
+                <ui:TextBox Width="420" HorizontalAlignment="Left" PlaceholderText="For example: Berlin office, or APPSRV01"
                             Text="{Binding AgentName, UpdateSourceTrigger=PropertyChanged}" />
                 <TextBlock Style="{StaticResource Hint}" Text="Shown in this app wherever the agent's sync groups appear." />
 
@@ -1145,7 +1145,7 @@
                            Text="Any SQL Server 2016 or later, or Azure SQL Database, that this computer and the agent's server both reach. Often one of the servers you sync." />
 
                 <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,4" Text="Database" />
-                <ui:TextBox MaxWidth="420" HorizontalAlignment="Stretch" Text="{Binding DatabaseName, UpdateSourceTrigger=PropertyChanged}" />
+                <ui:TextBox Width="420" HorizontalAlignment="Left" Text="{Binding DatabaseName, UpdateSourceTrigger=PropertyChanged}" />
                 <TextBlock Style="{StaticResource Hint}" Text="{Binding DatabaseNote}" TextWrapping="Wrap"
                            Visibility="{Binding DatabaseNote, Converter={StaticResource EmptyToCollapsed}}" />
 
@@ -1163,21 +1163,21 @@
 
                 <StackPanel Margin="0,12,0,0" Visibility="{Binding UsesPassword, Converter={StaticResource BoolToVisibility}}">
                     <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="{Binding PrincipalLabel}" />
-                    <ui:TextBox MaxWidth="420" HorizontalAlignment="Stretch" Text="{Binding LoginName, UpdateSourceTrigger=PropertyChanged}" />
+                    <ui:TextBox Width="420" HorizontalAlignment="Left" Text="{Binding LoginName, UpdateSourceTrigger=PropertyChanged}" />
                     <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
                                Text="The password is made for you, 32 random characters. Nobody needs to type it: it travels in the agent's package." />
                 </StackPanel>
 
                 <StackPanel Margin="0,12,0,0" Visibility="{Binding IsWindows, Converter={StaticResource BoolToVisibility}}">
                     <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Computer account of the agent's server" />
-                    <ui:TextBox MaxWidth="420" HorizontalAlignment="Stretch" PlaceholderText="CONTOSO\APPSRV01$"
+                    <ui:TextBox Width="420" HorizontalAlignment="Left" PlaceholderText="CONTOSO\APPSRV01$"
                                 Text="{Binding WindowsAccount, UpdateSourceTrigger=PropertyChanged}" />
                     <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
                                Text="The server's domain, a backslash, the server's name and a dollar sign. A domain group that holds the computer works too." />
                 </StackPanel>
 
                 <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,4" Text="The agent reaches the server at" />
-                <ui:TextBox MaxWidth="420" HorizontalAlignment="Stretch" Text="{Binding AgentAddress, UpdateSourceTrigger=PropertyChanged}" />
+                <ui:TextBox Width="420" HorizontalAlignment="Left" Text="{Binding AgentAddress, UpdateSourceTrigger=PropertyChanged}" />
                 <TextBlock Style="{StaticResource Hint}" Text="{Binding AddressHint}" TextWrapping="Wrap" />
 
                 <CheckBox Margin="0,20,0,0" IsChecked="{Binding EmailAlerts}" IsEnabled="{Binding EmailReady}">
@@ -1208,7 +1208,7 @@
 
                 <StackPanel Margin="0,20,0,0" Visibility="{Binding HasSecrets, Converter={StaticResource BoolToVisibility}}">
                     <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Passphrase" />
-                    <ui:PasswordBox MaxWidth="420" HorizontalAlignment="Stretch" IsEnabled="{Binding AsksPassphrase}"
+                    <ui:PasswordBox Width="420" HorizontalAlignment="Left" IsEnabled="{Binding AsksPassphrase}"
                                     Password="{Binding Passphrase, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                     <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
                                Text="The file's passwords and agent keys are encrypted with the passphrase chosen when it was saved." />
@@ -1390,7 +1390,7 @@
                     </StackPanel>
                 </Grid>
             </StackPanel>
-            <TextBox Grid.Row="1" MinHeight="160" AutomationProperties.Name="Script" Style="{StaticResource Mono}" Text="{Binding ScriptText, Mode=OneWay}"
+            <TextBox Grid.Row="1" MinHeight="160" AutomationProperties.Name="Script" Style="{DynamicResource Mono}" Text="{Binding ScriptText, Mode=OneWay}"
                      Visibility="{Binding HasScript, Converter={StaticResource BoolToVisibility}}" />
         </Grid>
     </DataTemplate>
@@ -1457,7 +1457,7 @@
             <Expander Grid.Row="3" Margin="0,12,0,0" Header="Technical log" Visibility="{Binding IsFinished, Converter={StaticResource BoolToVisibility}}">
                 <StackPanel>
                     <ui:Button Margin="0,0,0,8" HorizontalAlignment="Right" Command="{Binding CopyLogCommand}" Content="Copy log" Icon="{ui:SymbolIcon Copy24}" />
-                    <TextBox MaxHeight="200" AutomationProperties.Name="Log" Style="{StaticResource Mono}" Text="{Binding Log, Mode=OneWay}" />
+                    <TextBox MaxHeight="200" AutomationProperties.Name="Log" Style="{DynamicResource Mono}" Text="{Binding Log, Mode=OneWay}" />
                 </StackPanel>
             </Expander>
         </Grid>

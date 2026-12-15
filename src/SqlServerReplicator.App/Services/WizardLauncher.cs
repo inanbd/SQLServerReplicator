@@ -21,6 +21,10 @@ public sealed class WizardLauncher(IServiceProvider services)
 
     private DialogService Dialogs => services.GetRequiredService<DialogService>();
 
+    /// <summary>The server a wizard starts with: the one it was opened for, or the only server there is, so nobody has to pick it.</summary>
+    private ServerRegistration? OrOnly(ServerRegistration? server) =>
+        server ?? (services.GetRequiredService<ServerCatalog>().Servers is { Count: 1 } servers ? servers[0] : null);
+
     /// <summary>Opens the server editor for a new server. Returns the saved server, or null.</summary>
     public Task<ServerRegistration?> AddServerAsync() => EditServerAsync(null);
 
@@ -31,34 +35,34 @@ public sealed class WizardLauncher(IServiceProvider services)
     }
 
     public Task<bool> SetUpDistributionAsync(ServerRegistration? server = null) =>
-        ShowAsync(new DistributionWizard(Context, server));
+        ShowAsync(new DistributionWizard(Context, OrOnly(server)));
 
     /// <summary>Email alerts from SQL Server Agent (Database Mail) on one or more servers.</summary>
     public Task<bool> SetUpServerAlertsAsync(ServerRegistration? server = null) =>
-        ShowAsync(new ServerAlertsWizard(Context, server, services.GetRequiredService<AppSettings>().Alerts.Email));
+        ShowAsync(new ServerAlertsWizard(Context, OrOnly(server), services.GetRequiredService<AppSettings>().Alerts.Email));
 
     public Task<bool> NewPublicationAsync(ServerRegistration? server = null, string? database = null) =>
-        ShowAsync(new PublicationWizard(Context, server, database));
+        ShowAsync(new PublicationWizard(Context, OrOnly(server), database));
 
     public Task<bool> NewPeerToPeerAsync(ServerRegistration? server = null, string? database = null) =>
-        ShowAsync(new PeerToPeerWizard(Context, server, database));
+        ShowAsync(new PeerToPeerWizard(Context, OrOnly(server), database));
 
     /// <summary>Adds nodes to the peer-to-peer topology of a publication.</summary>
     public Task<bool> AddPeerNodesAsync(ServerRegistration publisher, string database, string publication) =>
         ShowAsync(new PeerToPeerWizard(Context, publisher, database, publication));
 
     public Task<bool> NewSubscriptionAsync(ServerRegistration? publisher = null, string? database = null, string? publication = null) =>
-        ShowAsync(new SubscriptionWizard(Context, publisher, database, publication));
+        ShowAsync(new SubscriptionWizard(Context, OrOnly(publisher), database, publication));
 
     public Task<bool> EditPublicationAsync(ServerRegistration publisher, string database, string publication, ReplicationType type) =>
         ShowAsync(new EditPublicationWizard(Context, publisher, database, publication, type));
 
     public Task<bool> ReplicateDatabasesAsync(ServerRegistration? source = null) =>
-        ShowAsync(new BulkReplicationWizard(Context, Agents, source) { ShowSyncPage = ShowSyncPageAsync });
+        ShowAsync(new BulkReplicationWizard(Context, Agents, OrOnly(source)) { ShowSyncPage = ShowSyncPageAsync });
 
     /// <summary>A new Sync Engine group, optionally from a given source database.</summary>
     public Task<bool> NewSyncGroupAsync(ServerRegistration? server = null, string? database = null) =>
-        ShowAsync(new SyncWizard(Context, Agents, server, database) { ShowSyncPage = ShowSyncPageAsync });
+        ShowAsync(new SyncWizard(Context, Agents, OrOnly(server), database) { ShowSyncPage = ShowSyncPageAsync });
 
     /// <summary>More destinations for a sync group, run by <paramref name="agent"/>.</summary>
     public Task<bool> AddSyncDestinationsAsync(SyncGroup group, ISyncAgentHandle agent)

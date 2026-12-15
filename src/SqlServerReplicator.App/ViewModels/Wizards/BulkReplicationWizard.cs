@@ -208,6 +208,24 @@ public sealed class BulkReplicationWizard : WizardViewModel
             destinations.Add((destination, await _context.Catalog.InspectAsync(destination.Server)));
         }
 
+        // With Windows sign-in, the agent on this computer needs to be let into each database it uses.
+        var sourceInfo = await _context.Catalog.InspectAsync(server);
+        var access = new List<ScriptStep>();
+        void AddAccess(ServerRegistration target, ServerInfo targetInfo, string targetDatabase)
+        {
+            var (step, problem) = SyncWizardHelpers.AgentAccess(agent, target, targetInfo, targetDatabase);
+            if (problem is not null && !checks.Any(c => c.Title == problem.Title))
+            {
+                checks.Add(problem);
+            }
+
+            if (step is not null)
+            {
+                script.Add(step);
+                access.Add(step);
+            }
+        }
+
         var takenNames = new HashSet<string>(agent.Status?.Groups.Select(g => g.Group.Name) ?? [], StringComparer.OrdinalIgnoreCase);
         var tableCount = 0;
         foreach (var database in _source.SelectedDatabases)
@@ -244,6 +262,7 @@ public sealed class BulkReplicationWizard : WizardViewModel
                     Direction = SyncDirection.OneWay,
                     RetentionDays = retention,
                 }));
+                AddAccess(server, sourceInfo, database.Name);
             }
 
             var members = new List<SyncMember>();
@@ -273,6 +292,7 @@ public sealed class BulkReplicationWizard : WizardViewModel
                         Direction = SyncDirection.OneWay,
                         RetentionDays = retention,
                     }));
+                    AddAccess(item.Server, info, name);
                 }
 
                 members.Add(new SyncMember { ServerId = item.Server.Id, Database = name, Initialization = SyncInitialization.CopyData, Index = members.Count + 1 });
@@ -324,7 +344,11 @@ public sealed class BulkReplicationWizard : WizardViewModel
             }
         }
 
-        if (used.Any(SyncWizardHelpers.UsesWindowsSignIn))
+        if (SyncWizardHelpers.DescribeAgentAccess(access) is { } granted)
+        {
+            checks.Add(granted);
+        }
+        else if (used.Any(SyncWizardHelpers.UsesWindowsSignIn))
         {
             checks.Add(new PrerequisiteCheck(CheckSeverity.Info,
                 agent.RemoteId is null
