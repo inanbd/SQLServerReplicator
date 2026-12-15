@@ -771,6 +771,37 @@
         </ScrollViewer>
     </DataTemplate>
 
+    <!--  The Sync Agent's state with Install and Start; the step supplies Agent and the two commands.  -->
+    <DataTemplate x:Key="SyncAgentCard">
+        <Border Padding="14,12" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ui:SymbolIcon Margin="0,0,12,0" VerticalAlignment="Center" FontSize="24" Symbol="ArrowSyncCircle24" />
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock FontWeight="SemiBold" Text="Sync Agent on this computer" />
+                    <TextBlock Style="{StaticResource Hint}" Text="{Binding Agent.Headline}" TextWrapping="Wrap" />
+                    <TextBlock Margin="0,4,0,0" FontSize="12" Text="{Binding Agent.ActionMessage}" TextWrapping="Wrap"
+                               Visibility="{Binding Agent.ActionMessage, Converter={StaticResource EmptyToCollapsed}}" />
+                </StackPanel>
+                <StackPanel Grid.Column="2" Margin="12,0,0,0" VerticalAlignment="Center" Orientation="Horizontal">
+                    <ui:ProgressRing Width="18" Height="18" Margin="0,0,8,0" IsIndeterminate="True"
+                                     Visibility="{Binding Agent.IsBusy, Converter={StaticResource BoolToVisibility}}" />
+                    <ui:Button Appearance="Primary" Command="{Binding InstallAgentCommand}" Content="Install" Icon="{ui:SymbolIcon ArrowDownload24}"
+                               Visibility="{Binding Agent.CanInstall, Converter={StaticResource BoolToVisibility}}" />
+                    <ui:Button Appearance="Primary" Command="{Binding StartAgentCommand}" Content="Start" Icon="{ui:SymbolIcon Play24}"
+                               Visibility="{Binding Agent.CanStart, Converter={StaticResource BoolToVisibility}}" />
+                    <ui:SymbolIcon FontSize="20" Foreground="{DynamicResource SystemFillColorSuccessBrush}" Symbol="CheckmarkCircle24"
+                                   Visibility="{Binding Agent.IsRunning, Converter={StaticResource BoolToVisibility}}" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </DataTemplate>
+
     <!--  ============================== Bulk (replicate databases) ==============================  -->
 
     <DataTemplate DataType="{x:Type w:BulkSourceStep}">
@@ -785,15 +816,18 @@
                          Style="{StaticResource ChoiceList}">
                     <ListBox.ItemsPanel>
                         <ItemsPanelTemplate>
-                            <UniformGrid Columns="2" />
+                            <UniformGrid Columns="3" />
                         </ItemsPanelTemplate>
                     </ListBox.ItemsPanel>
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="ListBoxItem" BasedOn="{StaticResource ChoiceItem}">
                             <Setter Property="Margin" Value="0,0,8,8" />
+                            <Setter Property="IsEnabled" Value="{Binding IsAvailable}" />
                         </Style>
                     </ListBox.ItemContainerStyle>
                 </ListBox>
+                <ContentControl Margin="0,4,0,0" Content="{Binding}" ContentTemplate="{StaticResource SyncAgentCard}" Focusable="False"
+                                Visibility="{Binding UsesSyncEngine, Converter={StaticResource BoolToVisibility}}" />
 
                 <Grid Margin="0,16,0,8" Visibility="{Binding Databases, Converter={StaticResource EmptyToCollapsed}}">
                     <StackPanel Orientation="Horizontal">
@@ -900,7 +934,7 @@
         <ScrollViewer VerticalScrollBarVisibility="Auto">
             <StackPanel MaxWidth="760" Margin="0,0,16,16" HorizontalAlignment="Left">
                 <ui:InfoBar Margin="0,0,0,12" Title="Some tables will be skipped" IsClosable="False" IsOpen="True" Severity="Warning"
-                            Message="These tables can't be replicated with the chosen method (for example, transactional replication needs a primary key). Everything else is copied."
+                            Message="These tables can't be copied with the chosen method (for example, they have no primary key). Everything else is copied."
                             Visibility="{Binding SkippedTableCount, Converter={StaticResource EmptyToCollapsed}}" />
                 <Expander Margin="0,0,0,12" Header="{Binding SkippedTableCount}" HeaderStringFormat="Show the {0} skipped tables"
                           Visibility="{Binding SkippedTableCount, Converter={StaticResource EmptyToCollapsed}}">
@@ -913,22 +947,40 @@
                     </ItemsControl>
                 </Expander>
 
-                <ContentControl Content="{Binding DistributionSchedule}" Focusable="False" />
-                <ContentControl Margin="0,8,0,0" Content="{Binding SnapshotSchedule}" Focusable="False" />
+                <StackPanel Visibility="{Binding UsesSyncEngine, Converter={StaticResource InverseBoolToVisibility}}">
+                    <ContentControl Content="{Binding DistributionSchedule}" Focusable="False" />
+                    <ContentControl Margin="0,8,0,0" Content="{Binding SnapshotSchedule}" Focusable="False" />
 
-                <CheckBox Margin="0,16,0,0" Content="Start copying right away" IsChecked="{Binding StartNow}" />
-                <TextBlock Margin="28,0,0,0" Style="{StaticResource Hint}" Text="Creates the first snapshots as soon as setup finishes. Otherwise start them later from the Publications page." />
+                    <CheckBox Margin="0,16,0,0" Content="Start copying right away" IsChecked="{Binding StartNow}" />
+                    <TextBlock Margin="28,0,0,0" Style="{StaticResource Hint}" Text="Creates the first snapshots as soon as setup finishes. Otherwise start them later from the Publications page." />
 
-                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,4" Text="Publication names" />
-                <ui:TextBox Text="{Binding PublicationNamePattern, UpdateSourceTrigger=PropertyChanged}" />
-                <TextBlock Style="{StaticResource Hint}" Text="{}{Database} is replaced with each source database's name." />
+                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,4" Text="Publication names" />
+                    <ui:TextBox Text="{Binding PublicationNamePattern, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Hint}" Text="{}{Database} is replaced with each source database's name." />
 
-                <Expander Margin="0,20,0,0" Header="Advanced: agent security and connections">
-                    <StackPanel Margin="0,0,0,8">
-                        <ContentControl Content="{Binding AgentAccount}" Focusable="False" />
-                        <ContentControl Margin="0,8,0,0" Content="{Binding SubscriberConnection}" Focusable="False" />
-                    </StackPanel>
-                </Expander>
+                    <Expander Margin="0,20,0,0" Header="Advanced: agent security and connections">
+                        <StackPanel Margin="0,0,0,8">
+                            <ContentControl Content="{Binding AgentAccount}" Focusable="False" />
+                            <ContentControl Margin="0,8,0,0" Content="{Binding SubscriberConnection}" Focusable="False" />
+                        </StackPanel>
+                    </Expander>
+                </StackPanel>
+
+                <StackPanel Visibility="{Binding UsesSyncEngine, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Sync" />
+                    <ComboBox MinWidth="260" HorizontalAlignment="Left" DisplayMemberPath="Title" ItemsSource="{Binding Intervals}"
+                              SelectedValue="{Binding IntervalSeconds}" SelectedValuePath="Value" />
+                    <TextBlock Style="{StaticResource Hint}" Text="The first run copies all the rows; later runs copy only the changes." />
+
+                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,16,0,4" Text="Keep changes for (days)" />
+                    <ui:TextBox Width="120" HorizontalAlignment="Left" Text="{Binding RetentionDays, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                               Text="How long the source keeps its record of changes. A destination that can't sync for longer must be copied again." />
+
+                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,16,0,4" Text="Sync group names" />
+                    <ui:TextBox MaxWidth="420" HorizontalAlignment="Stretch" Text="{Binding GroupNamePattern, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Hint}" Text="{}{Database} is replaced with each source database's name. Each database gets its own group on the Sync page." />
+                </StackPanel>
             </StackPanel>
         </ScrollViewer>
     </DataTemplate>
@@ -938,33 +990,7 @@
     <DataTemplate DataType="{x:Type w:SyncSourceStep}">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
             <StackPanel Margin="0,0,16,16">
-                <Border Margin="0,0,0,20" Padding="14,12" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
-                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <ui:SymbolIcon Margin="0,0,12,0" VerticalAlignment="Center" FontSize="24" Symbol="ArrowSyncCircle24" />
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                            <TextBlock FontWeight="SemiBold" Text="Sync Agent on this computer" />
-                            <TextBlock Style="{StaticResource Hint}" Text="{Binding Agent.Headline}" TextWrapping="Wrap" />
-                            <TextBlock Margin="0,4,0,0" FontSize="12" Text="{Binding Agent.ActionMessage}" TextWrapping="Wrap"
-                                       Visibility="{Binding Agent.ActionMessage, Converter={StaticResource EmptyToCollapsed}}" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="2" Margin="12,0,0,0" VerticalAlignment="Center" Orientation="Horizontal">
-                            <ui:ProgressRing Width="18" Height="18" Margin="0,0,8,0" IsIndeterminate="True"
-                                             Visibility="{Binding Agent.IsBusy, Converter={StaticResource BoolToVisibility}}" />
-                            <ui:Button Appearance="Primary" Command="{Binding InstallAgentCommand}" Content="Install" Icon="{ui:SymbolIcon ArrowDownload24}"
-                                       Visibility="{Binding Agent.CanInstall, Converter={StaticResource BoolToVisibility}}" />
-                            <ui:Button Appearance="Primary" Command="{Binding StartAgentCommand}" Content="Start" Icon="{ui:SymbolIcon Play24}"
-                                       Visibility="{Binding Agent.CanStart, Converter={StaticResource BoolToVisibility}}" />
-                            <ui:SymbolIcon FontSize="20" Foreground="{DynamicResource SystemFillColorSuccessBrush}" Symbol="CheckmarkCircle24"
-                                           Visibility="{Binding Agent.IsRunning, Converter={StaticResource BoolToVisibility}}" />
-                        </StackPanel>
-                    </Grid>
-                </Border>
+                <ContentControl Margin="0,0,0,20" Content="{Binding}" ContentTemplate="{StaticResource SyncAgentCard}" Focusable="False" />
 
                 <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Server" />
                 <ComboBox MinWidth="360" HorizontalAlignment="Left" ItemTemplate="{StaticResource ServerTemplate}" ItemsSource="{Binding Servers}"

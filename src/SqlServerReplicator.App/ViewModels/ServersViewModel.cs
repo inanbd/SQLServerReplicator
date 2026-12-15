@@ -336,4 +336,7 @@ public sealed partial class ServersViewModel : ObservableObject, IPageViewModel
 
     [RelayCommand]
     private Task NewPublicationAsync(ServerItemViewModel? item) => _launcher.NewPublicationAsync(item?.Registration);
+
+    [RelayCommand]
+    private Task NewSyncGroupAsync(ServerItemViewModel? item) => _launcher.NewSyncGroupAsync(item?.Registration);
 }

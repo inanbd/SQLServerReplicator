@@ -51,7 +51,7 @@ public sealed class WizardLauncher(IServiceProvider services)
         ShowAsync(new EditPublicationWizard(Context, publisher, database, publication, type));
 
     public Task<bool> ReplicateDatabasesAsync(ServerRegistration? source = null) =>
-        ShowAsync(new BulkReplicationWizard(Context, source));
+        ShowAsync(new BulkReplicationWizard(Context, Agent, source) { ShowSyncPage = ShowSyncPageAsync });
 
     /// <summary>A new Sync Engine group, optionally from a given source database.</summary>
     public Task<bool> NewSyncGroupAsync(ServerRegistration? server = null, string? database = null) =>

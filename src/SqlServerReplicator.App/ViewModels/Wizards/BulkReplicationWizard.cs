@@ -1,41 +1,75 @@
+using System.Globalization;
+using SqlServerReplicator.App.Services;
 using SqlServerReplicator.Core.Capabilities;
 using SqlServerReplicator.Core.Scripting;
+using SqlServerReplicator.Core.Sync;
 using SqlServerReplicator.SqlServer;
 
 namespace SqlServerReplicator.App.ViewModels.Wizards;
 
 /// <summary>
 /// The quickest way to replicate: pick a source server, tick the databases, pick the destination
-/// servers. One publication per database and one subscription per destination are created.
+/// servers. With native replication, one publication per database and one subscription per
+/// destination are created; with the Sync Engine, one one-way sync group per database.
 /// </summary>
 public sealed class BulkReplicationWizard : WizardViewModel
 {
     private readonly WizardContext _context;
+    private readonly SyncAgentService _agent;
     private readonly BulkSourceStep _source;
     private readonly BulkDestinationStep _destinations;
     private readonly BulkOptionsStep _options;
     private readonly ReviewStep _review;
+    private IReadOnlyList<SyncGroup> _plannedGroups = [];
 
-    public BulkReplicationWizard(WizardContext context, ServerRegistration? source)
+    public BulkReplicationWizard(WizardContext context, SyncAgentService agent, ServerRegistration? source)
         : base("Replicate databases", "Copy one or many databases to other servers and keep them in sync.")
     {
         _context = context;
-        _source = new BulkSourceStep(context, source);
+        _agent = agent;
+        _source = new BulkSourceStep(context, agent, source);
         _destinations = new BulkDestinationStep(context, _source);
         _options = new BulkOptionsStep(_source, _destinations);
         _review = new ReviewStep("Start replication", BuildAsync, context.Dialogs);
         var execution = new ExecutionStep(context.Execution, () => _review.Script,
             "Replication is set up",
-            "Snapshots are being created and delivered. The copies will be ready in a few minutes, depending on data size. Follow the progress on the dashboard.");
+            "Snapshots are being created and delivered. The copies will be ready in a few minutes, depending on data size. Follow the progress on the dashboard.",
+            () => _source.UsesSyncEngine ? Handover() : null);
         Initialize(_source, _destinations, _options, _review, execution);
     }
 
-    private async Task<ReviewContent> BuildAsync()
+    public override string? FollowUpText => _source.UsesSyncEngine ? "Show the Sync page" : null;
+
+    /// <summary>Set by the launcher: opens the Sync page after the wizard closes.</summary>
+    public Func<Task>? ShowSyncPage { get; init; }
+
+    protected override Task OnFollowUpAsync() => ShowSyncPage?.Invoke() ?? Task.CompletedTask;
+
+    private FinalAction Handover() => new(
+        _plannedGroups.Count == 1 ? "Hand the sync group to the Sync Agent" : $"Hand the {_plannedGroups.Count} sync groups to the Sync Agent",
+        $"This computer · {Environment.MachineName}",
+        async cancellationToken =>
+        {
+            foreach (var group in _plannedGroups)
+            {
+                var servers = group.Members.Select(m => m.ServerId).Append(group.SourceServerId).Distinct()
+                    .Select(id => _context.Catalog.Find(id))
+                    .OfType<ServerRegistration>()
+                    .ToList();
+                await _agent.Client.SaveGroupAsync(group, servers, cancellationToken);
+            }
+        },
+        "The databases are ready, but the Sync Agent didn't take every group. Check the Sync Agent in Settings, then run the wizard again: the steps that already ran are safe to repeat.",
+        "The Sync Agent now copies the data to each destination and then keeps it up to date. Follow its progress on the Sync page.");
+
+    private Task<ReviewContent> BuildAsync() => _source.UsesSyncEngine ? BuildSyncAsync() : BuildReplicationAsync();
+
+    private async Task<ReviewContent> BuildReplicationAsync()
     {
         var server = _source.SelectedServer!;
         var info = await _context.Catalog.InspectAsync(server);
         var target = ScriptTarget.For(server);
-        var type = _source.Mode;
+        var type = _source.Type;
         var checks = PrerequisiteChecker.CheckPublisher(info, target, null, type, server.Address).ToList();
         var preparation = new ReplicationScript("Preparation");
 
@@ -76,7 +110,7 @@ public sealed class BulkReplicationWizard : WizardViewModel
             items.Add(new BulkDatabaseItem
             {
                 Database = db.Name,
-                Articles = database.EligibleTables(type).Select(ArticleSelection.From).ToList(),
+                Articles = database.EligibleTables(_source.Rules).Select(ArticleSelection.From).ToList(),
                 PublicationName = name,
                 EnableDatabaseForPublishing = !db.IsPublished,
                 CreateLogReaderAgent = !state.LogReaderAgentExists,
@@ -144,6 +178,173 @@ public sealed class BulkReplicationWizard : WizardViewModel
         summary.Add(new("Agents run as", _options.AgentAccount.Mode == AgentAccountMode.WindowsAccount ? _options.AgentAccount.Login! : "SQL Server Agent service account"));
         return new ReviewContent(summary, script, checks);
     }
+
+    /// <summary>One one-way sync group per database: Change Tracking at the source, copies at each destination.</summary>
+    private async Task<ReviewContent> BuildSyncAsync()
+    {
+        _plannedGroups = [];
+        var server = _source.SelectedServer!;
+        var checks = new List<PrerequisiteCheck>();
+        var script = new ReplicationScript($"Set up sync groups from {server.EffectiveName}");
+        var groups = new List<SyncGroup>();
+        var retention = _options.RetentionDaysValue;
+
+        await _agent.RefreshAsync();
+        if (!_agent.IsRunning)
+        {
+            checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, "The Sync Agent isn't running on this computer",
+                $"{_agent.Headline} Install or start it on the Source page or in Settings, then come back to this page."));
+        }
+
+        // Destination servers are inspected once, not once per database.
+        var destinations = new List<(DestinationItem Item, ServerInfo Info)>();
+        foreach (var destination in _destinations.Selected)
+        {
+            destinations.Add((destination, await _context.Catalog.InspectAsync(destination.Server)));
+        }
+
+        var takenNames = new HashSet<string>(_agent.Status?.Groups.Select(g => g.Group.Name) ?? [], StringComparer.OrdinalIgnoreCase);
+        var tableCount = 0;
+        foreach (var database in _source.SelectedDatabases)
+        {
+            var articles = database.EligibleTables(_source.Rules).Select(ArticleSelection.From).ToList();
+            var (schemas, _) = await WizardHelpers.OffUiThread(() =>
+                _context.Inspector.GetSyncSchemaAsync(server, database.Name, articles.Select(a => (a.Schema, a.Table)).ToList()));
+            var tables = new List<SyncDestinationTable>();
+            foreach (var article in articles)
+            {
+                var schema = schemas.FirstOrDefault(s => article.IsSameTable(s.Schema, s.Name));
+                if (schema is null)
+                {
+                    checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, $"{database.Name}: {article.QualifiedName} no longer exists"));
+                }
+                else if (schema.Problem(SyncDirection.OneWay) is { } problem)
+                {
+                    checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, $"{database.Name}: {schema.DisplayName} can't be synced", problem));
+                }
+                else
+                {
+                    tables.Add(new SyncDestinationTable(schema, article));
+                }
+            }
+
+            var buildable = tables.Count == articles.Count;
+            if (buildable)
+            {
+                script.AddRange(SyncScriptBuilder.PrepareSource(new SyncSourceRequest
+                {
+                    Server = ScriptTarget.For(server),
+                    Database = database.Name,
+                    Tables = articles,
+                    Direction = SyncDirection.OneWay,
+                    RetentionDays = retention,
+                }));
+            }
+
+            var members = new List<SyncMember>();
+            foreach (var (item, info) in destinations)
+            {
+                var name = NameRules.ApplyPattern(item.NamePattern.Trim(), database.Name);
+                var exists = info.FindDatabase(name) is not null;
+                var create = !exists && item.CreateDatabases && !info.IsAzureSqlDatabase;
+                if (!exists && !create)
+                {
+                    checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, $"{item.Server.EffectiveName} has no database named {name}",
+                        info.IsAzureSqlDatabase
+                            ? "Create the database in the Azure portal first; this app can't create Azure SQL databases."
+                            : "Turn on “Create missing databases” on the Destinations page, or create the database first."));
+                }
+
+                if (buildable)
+                {
+                    script.AddRange(SyncScriptBuilder.PrepareDestination(new SyncDestinationRequest
+                    {
+                        Server = ScriptTarget.For(item.Server),
+                        Database = name,
+                        CreateDatabase = create,
+                        Tables = tables,
+                        Initialization = SyncInitialization.CopyData,
+                        ExistingTables = ExistingTableAction.DropAndRecreate,
+                        Direction = SyncDirection.OneWay,
+                        RetentionDays = retention,
+                    }));
+                }
+
+                members.Add(new SyncMember { ServerId = item.Server.Id, Database = name, Initialization = SyncInitialization.CopyData, Index = members.Count + 1 });
+            }
+
+            var groupName = NameRules.ApplyPattern(_options.GroupNamePattern.Trim(), database.Name);
+            var unique = groupName;
+            for (var n = 2; !takenNames.Add(unique); n++)
+            {
+                unique = $"{groupName} {n}";
+            }
+
+            tableCount += articles.Count;
+            groups.Add(new SyncGroup
+            {
+                Name = unique,
+                Direction = SyncDirection.OneWay,
+                ConflictPolicy = SyncConflictPolicy.SourceWins,
+                SourceServerId = server.Id,
+                SourceDatabase = database.Name,
+                Tables = articles,
+                Members = members,
+                IntervalSeconds = _options.IntervalSeconds,
+                RetentionDays = retention,
+            });
+        }
+
+        // Existing tables at the destinations are replaced, as a native snapshot would.
+        foreach (var (item, info) in destinations)
+        {
+            var replaced = groups
+                .Select(g => NameRules.ApplyPattern(item.NamePattern.Trim(), g.SourceDatabase))
+                .Where(name => info.FindDatabase(name) is not null)
+                .ToList();
+            if (replaced.Count > 0)
+            {
+                checks.Add(new PrerequisiteCheck(CheckSeverity.Warning,
+                    $"{item.Server.EffectiveName}: tables that already exist in {WizardHelpers.DescribeNames(replaced)} are dropped and created again",
+                    "Tables with the same names as the source's are replaced by the source's copy. Other tables in those databases are left alone."));
+            }
+        }
+
+        var used = destinations.Select(d => d.Item.Server).Append(server).DistinctBy(s => s.Id).ToList();
+        foreach (var registration in used)
+        {
+            if (SyncWizardHelpers.SignInProblem(registration) is { } problem)
+            {
+                checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, $"The Sync Agent can't sign in to {registration.EffectiveName}", problem));
+            }
+        }
+
+        if (used.Any(SyncWizardHelpers.UsesWindowsSignIn))
+        {
+            checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "The Sync Agent signs in to Windows-authenticated servers as this computer's account",
+                _agent.AccountNote));
+        }
+
+        var summary = new List<SummaryItem>
+        {
+            new("Source", $"{server.EffectiveName} ({_source.Info?.ServerName})"),
+            new("Mode", "Sync Engine: one-way, with Change Tracking, run by the Sync Agent on this computer"),
+            new("Databases", $"{groups.Count}: {string.Join(", ", groups.Select(g => g.SourceDatabase))}"),
+            new("Tables", $"{tableCount} in total" + (_options.SkippedTableCount > 0 ? $"; {_options.SkippedTableCount} skipped (see Options)" : string.Empty)),
+        };
+
+        foreach (var (item, info) in destinations)
+        {
+            summary.Add(new("Destination", $"{item.Server.EffectiveName}: {string.Join(", ", groups.Select(g => NameRules.ApplyPattern(item.NamePattern.Trim(), g.SourceDatabase)))}"));
+        }
+
+        summary.Add(new("Sync groups", string.Join(", ", groups.Select(g => g.Name))));
+        summary.Add(new("Runs", SyncOptionsStep.DescribeInterval(_options.IntervalSeconds)));
+        summary.Add(new("Offline limit", $"Changes are kept {retention} day(s); a destination that misses more must be copied again"));
+
+        _plannedGroups = groups;
+        return new ReviewContent(summary, checks.Any(c => c.IsBlocking) ? new ReplicationScript("Not ready") : script, checks);
+    }
 }
 
 public sealed partial class SourceDatabaseItem(DatabaseInfo database, Action changed) : ObservableObject
@@ -167,27 +368,27 @@ public sealed partial class SourceDatabaseItem(DatabaseInfo database, Action cha
 
     public IReadOnlyList<TableInfo> Tables => _tables ?? [];
 
-    public IEnumerable<TableInfo> EligibleTables(ReplicationType type) =>
-        Tables.Where(t => ArticleEligibility.Evaluate(t, type).IsSupported);
+    public IEnumerable<TableInfo> EligibleTables(TableRules rules) =>
+        Tables.Where(t => rules.Evaluate(t).IsSupported);
 
-    public IEnumerable<TableInfo> SkippedTables(ReplicationType type) =>
-        Tables.Where(t => !ArticleEligibility.Evaluate(t, type).IsSupported);
+    public IEnumerable<TableInfo> SkippedTables(TableRules rules) =>
+        Tables.Where(t => !rules.Evaluate(t).IsSupported);
 
-    public void SetTables(IReadOnlyList<TableInfo> tables, ReplicationType type)
+    public void SetTables(IReadOnlyList<TableInfo> tables, TableRules rules)
     {
         _tables = tables;
         IsLoaded = true;
-        UpdateDetail(type);
+        UpdateDetail(rules);
     }
 
-    public void UpdateDetail(ReplicationType type)
+    public void UpdateDetail(TableRules rules)
     {
         if (!IsLoaded)
         {
             return;
         }
 
-        var eligible = EligibleTables(type).Count();
+        var eligible = EligibleTables(rules).Count();
         var skipped = Tables.Count - eligible;
         Detail = Tables.Count == 0
             ? "No tables"
@@ -199,15 +400,34 @@ public sealed partial class SourceDatabaseItem(DatabaseInfo database, Action cha
     partial void OnIsSelectedChanged(bool value) => changed();
 }
 
+/// <summary>How the bulk wizard keeps the copies up to date.</summary>
+public enum BulkMode
+{
+    /// <summary>Transactional replication.</summary>
+    Continuous,
+
+    /// <summary>Snapshot replication.</summary>
+    Scheduled,
+
+    /// <summary>One-way sync groups run by the Sync Agent.</summary>
+    SyncEngine,
+}
+
+public sealed record BulkModeOption(BulkMode Value, string Title, string Description, bool IsAvailable);
+
 public sealed partial class BulkSourceStep : WizardStep
 {
     private readonly WizardContext _context;
 
-    public BulkSourceStep(WizardContext context, ServerRegistration? source)
+    public BulkSourceStep(WizardContext context, SyncAgentService agent, ServerRegistration? source)
     {
         _context = context;
+        Agent = agent;
         _selectedServer = source;
+        BuildModes(null);
     }
+
+    public SyncAgentService Agent { get; }
 
     public override string Title => "Source";
     public override string Description => "Choose the server and the databases to replicate.";
@@ -216,19 +436,44 @@ public sealed partial class BulkSourceStep : WizardStep
     public ObservableCollection<SourceDatabaseItem> Databases { get; } = [];
     public ObservableCollection<PrerequisiteCheck> Checks { get; } = [];
 
-    public IReadOnlyList<Choice<ReplicationType>> Modes { get; } =
-    [
-        new(ReplicationType.Transactional, "Keep the copies continuously up to date",
-            "Every change is copied within seconds (transactional replication). Tables need a primary key."),
-        new(ReplicationType.Snapshot, "Refresh full copies on a schedule",
-            "The whole database is copied again on a schedule (snapshot replication). Good for small or rarely changing data."),
-    ];
+    public ObservableCollection<BulkModeOption> Modes { get; } = [];
 
     [ObservableProperty]
     private ServerRegistration? _selectedServer;
 
     [ObservableProperty]
-    private ReplicationType _mode = ReplicationType.Transactional;
+    [NotifyPropertyChangedFor(nameof(Type), nameof(UsesSyncEngine), nameof(Rules))]
+    private BulkMode _mode = BulkMode.Continuous;
+
+    /// <summary>The replication type of the native modes.</summary>
+    public ReplicationType Type => Mode == BulkMode.Scheduled ? ReplicationType.Snapshot : ReplicationType.Transactional;
+
+    public bool UsesSyncEngine => Mode == BulkMode.SyncEngine;
+
+    /// <summary>Which tables the chosen mode can copy.</summary>
+    public TableRules Rules => UsesSyncEngine ? TableRules.ForSync(SyncDirection.OneWay) : TableRules.For(Type);
+
+    /// <summary>
+    /// The native modes need a server that can publish; the Sync Engine works with any. A server that
+    /// can't publish (Express, Azure SQL Database) gets the Sync Engine chosen for it.
+    /// </summary>
+    private void BuildModes(ServerInfo? info)
+    {
+        var transactional = info is null || ReplicationCapabilities.CanPublish(info, ReplicationType.Transactional).IsSupported;
+        var snapshot = info is null || ReplicationCapabilities.CanPublish(info, ReplicationType.Snapshot).IsSupported;
+        Modes.Clear();
+        Modes.Add(new(BulkMode.Continuous, "Keep the copies continuously up to date",
+            "Every change is copied within seconds (transactional replication). Tables need a primary key.", transactional));
+        Modes.Add(new(BulkMode.Scheduled, "Refresh full copies on a schedule",
+            "The whole database is copied again on a schedule (snapshot replication). Good for small or rarely changing data.", snapshot));
+        Modes.Add(new(BulkMode.SyncEngine, "Sync with the Sync Engine",
+            "Changes are copied every few seconds with Change Tracking, without a distributor or SQL Server Agent. Works with Express and Azure SQL Database. Tables need a primary key.",
+            true));
+        if (Modes.FirstOrDefault(m => m.Value == Mode) is { IsAvailable: false })
+        {
+            Mode = BulkMode.SyncEngine;
+        }
+    }
 
     public ServerInfo? Info { get; private set; }
 
@@ -238,22 +483,39 @@ public sealed partial class BulkSourceStep : WizardStep
 
     public override async Task OnEnterAsync()
     {
+        await Agent.RefreshAsync();
         if (SelectedServer is not null && Info is null)
         {
             await LoadServerAsync();
         }
+
+        Validate();
     }
 
     async partial void OnSelectedServerChanged(ServerRegistration? value) => await LoadServerAsync();
 
-    partial void OnModeChanged(ReplicationType value)
+    partial void OnModeChanged(BulkMode value)
     {
         foreach (var db in Databases)
         {
-            db.UpdateDetail(value);
+            db.UpdateDetail(Rules);
         }
 
         RefreshChecks();
+    }
+
+    [RelayCommand]
+    private async Task InstallAgentAsync()
+    {
+        await Agent.InstallAsync();
+        Validate();
+    }
+
+    [RelayCommand]
+    private async Task StartAgentAsync()
+    {
+        await Agent.StartAsync();
+        Validate();
     }
 
     [RelayCommand]
@@ -294,6 +556,7 @@ public sealed partial class BulkSourceStep : WizardStep
             }
 
             Info = info;
+            BuildModes(info);
             foreach (var db in info.Databases.Where(d => d.IsUserDatabase && d.IsOnline && !d.IsReadOnly))
             {
                 Databases.Add(new SourceDatabaseItem(db, Changed));
@@ -309,14 +572,13 @@ public sealed partial class BulkSourceStep : WizardStep
 
         // Read table lists in the background, a few databases at a time.
         using var gate = new SemaphoreSlim(4);
-        var mode = Mode;
         await Task.WhenAll(Databases.ToList().Select(async item =>
         {
             await gate.WaitAsync();
             try
             {
                 var tables = await WizardHelpers.OffUiThread(() => _context.Inspector.GetTablesAsync(server, item.Name));
-                item.SetTables(tables, Mode);
+                item.SetTables(tables, Rules);
             }
             catch (Exception ex)
             {
@@ -339,10 +601,26 @@ public sealed partial class BulkSourceStep : WizardStep
             return;
         }
 
-        foreach (var check in PrerequisiteChecker.CheckPublisher(Info, ScriptTarget.For(SelectedServer), null, Mode, SelectedServer.Address)
-                     .Where(c => c.Severity != CheckSeverity.Passed))
+        if (UsesSyncEngine)
         {
-            Checks.Add(check);
+            if (SyncWizardHelpers.SignInProblem(SelectedServer) is { } signIn)
+            {
+                Checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, "The Sync Agent can't sign in to this server", signIn));
+            }
+
+            if (!Info.IsSysAdmin && !Info.IsAzureSqlDatabase)
+            {
+                Checks.Add(new PrerequisiteCheck(CheckSeverity.Warning, "You may not be allowed to turn on Change Tracking",
+                    "Your sign-in isn't a sysadmin. Turning on Change Tracking needs ALTER permission on each database, for example as its owner (db_owner)."));
+            }
+        }
+        else
+        {
+            foreach (var check in PrerequisiteChecker.CheckPublisher(Info, ScriptTarget.For(SelectedServer), null, Type, SelectedServer.Address)
+                         .Where(c => c.Severity != CheckSeverity.Passed))
+            {
+                Checks.Add(check);
+            }
         }
 
         Validate();
@@ -371,9 +649,14 @@ public sealed partial class BulkSourceStep : WizardStep
             return "Connecting…";
         }
 
+        if (UsesSyncEngine && !Agent.IsRunning)
+        {
+            return "The Sync Engine needs the Sync Agent running on this computer; see above.";
+        }
+
         if (Checks.Any(c => c.IsBlocking))
         {
-            return "This server can't publish yet; see the items marked in red.";
+            return UsesSyncEngine ? "This server isn't ready; see the items marked in red." : "This server can't publish yet; see the items marked in red.";
         }
 
         var selected = SelectedDatabases;
@@ -392,7 +675,7 @@ public sealed partial class BulkSourceStep : WizardStep
             return $"{failed.Name}: {failed.LoadError}";
         }
 
-        if (selected.FirstOrDefault(d => !d.EligibleTables(Mode).Any()) is { } empty)
+        if (selected.FirstOrDefault(d => !d.EligibleTables(Rules).Any()) is { } empty)
         {
             return $"'{empty.Name}' has no tables that can be replicated in this mode.";
         }
@@ -483,8 +766,25 @@ public sealed partial class BulkDestinationStep(WizardContext context, BulkSourc
             }
         }
 
+        foreach (var item in Items.Where(i => i.Info is not null))
+        {
+            item.Problem = ProblemFor(item.Server, item.Info!);
+        }
+
         Changed();
         return Task.CompletedTask;
+    }
+
+    /// <summary>Why a destination can't receive copies in the chosen mode; null when it can.</summary>
+    private string? ProblemFor(ServerRegistration server, ServerInfo info)
+    {
+        if (source.UsesSyncEngine)
+        {
+            return SyncWizardHelpers.SignInProblem(server);
+        }
+
+        var capability = ReplicationCapabilities.CanSubscribe(info, source.Type, SubscriptionKind.Push);
+        return capability.IsSupported ? null : capability.Reason;
     }
 
     [RelayCommand]
@@ -509,8 +809,7 @@ public sealed partial class BulkDestinationStep(WizardContext context, BulkSourc
         try
         {
             var info = await context.Catalog.InspectAsync(item.Server);
-            var capability = ReplicationCapabilities.CanSubscribe(info, source.Mode, SubscriptionKind.Push);
-            item.Problem = capability.IsSupported ? null : capability.Reason;
+            item.Problem = ProblemFor(item.Server, info);
             item.StatusText = WizardHelpers.Describe(info);
             item.Info = info;
         }
@@ -583,7 +882,7 @@ public sealed partial class BulkOptionsStep : WizardStep
 {
     private readonly BulkSourceStep _source;
     private readonly BulkDestinationStep _destinations;
-    private ReplicationType? _schedulesFor;
+    private BulkMode? _schedulesFor;
 
     public BulkOptionsStep(BulkSourceStep source, BulkDestinationStep destinations)
     {
@@ -614,6 +913,27 @@ public sealed partial class BulkOptionsStep : WizardStep
     [ObservableProperty]
     private int _skippedTableCount;
 
+    /// <summary>Sync Engine mode: the options of the sync groups instead of publications.</summary>
+    public bool UsesSyncEngine => _source.UsesSyncEngine;
+
+    public IReadOnlyList<Choice<int>> Intervals => SyncOptionsStep.IntervalChoices;
+
+    [ObservableProperty]
+    private int _intervalSeconds = SyncGroup.DefaultIntervalSeconds;
+
+    [ObservableProperty]
+    private string _retentionDays = SyncGroup.DefaultRetentionDays.ToString(CultureInfo.InvariantCulture);
+
+    [ObservableProperty]
+    private string _groupNamePattern = "{Database} sync";
+
+    public int RetentionDaysValue => ParseRetentionDays() ?? SyncGroup.DefaultRetentionDays;
+
+    private int? ParseRetentionDays() =>
+        int.TryParse(RetentionDays?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var days) && days is >= 1 and <= SyncScriptBuilder.MaxRetentionDays
+            ? days
+            : null;
+
     public ObservableCollection<string> SkippedTables { get; } = [];
 
     public AgentAccountEditor AgentAccount { get; }
@@ -623,10 +943,11 @@ public sealed partial class BulkOptionsStep : WizardStep
     {
         AgentAccount.RemoteDistributor = WizardHelpers.RemoteDistributorOf(_source.Info);
         var mode = _source.Mode;
+        OnPropertyChanged(nameof(UsesSyncEngine));
         if (_schedulesFor != mode)
         {
             _schedulesFor = mode;
-            if (mode == ReplicationType.Snapshot)
+            if (mode == BulkMode.Scheduled)
             {
                 DistributionSchedule = new ScheduleEditor("Synchronization", ScheduleKind.Daily, allowContinuous: false, Validate, dailyAt: "02:00");
                 SnapshotSchedule = new ScheduleEditor("New snapshots", ScheduleKind.Daily, allowContinuous: false, Validate, dailyAt: "01:00");
@@ -639,11 +960,12 @@ public sealed partial class BulkOptionsStep : WizardStep
         }
 
         SkippedTables.Clear();
+        var rules = _source.Rules;
         foreach (var db in _source.SelectedDatabases)
         {
-            foreach (var table in db.SkippedTables(mode))
+            foreach (var table in db.SkippedTables(rules))
             {
-                SkippedTables.Add($"{db.Name}: {table.QualifiedName} — {ArticleEligibility.Evaluate(table, mode).Reason}");
+                SkippedTables.Add($"{db.Name}: {table.QualifiedName} — {rules.Evaluate(table).Reason}");
             }
         }
 
@@ -654,9 +976,22 @@ public sealed partial class BulkOptionsStep : WizardStep
         return Task.CompletedTask;
     }
 
-    protected override string? GetProblem() =>
+    protected override string? GetProblem() => UsesSyncEngine ? GetSyncProblem() :
         (string.IsNullOrWhiteSpace(PublicationNamePattern) || !PublicationNamePattern.Contains("{Database}", StringComparison.OrdinalIgnoreCase)
             ? "The publication name must include {Database}."
             : NameRules.ValidatePublicationName(NameRules.ApplyPattern(PublicationNamePattern, "x"))) ??
         DistributionSchedule?.Problem ?? SnapshotSchedule?.Problem ?? AgentAccount?.Problem ?? SubscriberConnection?.Problem;
+
+    private string? GetSyncProblem()
+    {
+        if (string.IsNullOrWhiteSpace(GroupNamePattern) ||
+            (_source.SelectedDatabases.Count > 1 && !GroupNamePattern.Contains("{Database}", StringComparison.OrdinalIgnoreCase)))
+        {
+            return "The group name must include {Database} so each database gets its own group.";
+        }
+
+        return ParseRetentionDays() is null
+            ? $"Enter how many days the source keeps changes: a whole number from 1 to {SyncScriptBuilder.MaxRetentionDays}."
+            : null;
+    }
 }

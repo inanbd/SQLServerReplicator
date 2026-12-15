@@ -129,6 +129,9 @@
                                            Command="{Binding DataContext.NewPublicationCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                            CommandParameter="{Binding}" Content="New publication" />
                                 <ui:Button Margin="0,0,8,8"
+                                           Command="{Binding DataContext.NewSyncGroupCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                           CommandParameter="{Binding}" Content="New sync group" Icon="{ui:SymbolIcon ArrowSyncCircle24}" />
+                                <ui:Button Margin="0,0,8,8"
                                            Command="{Binding DataContext.SetUpDistributionCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                            CommandParameter="{Binding}" Content="Set up distribution" Icon="{ui:SymbolIcon BranchFork24}"
                                            Visibility="{Binding CanSetUpDistribution, Converter={StaticResource BoolToVisibility}}" />
