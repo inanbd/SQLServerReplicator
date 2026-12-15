@@ -40,6 +40,10 @@ public sealed partial class DashboardViewModel : ObservableObject, IPageViewMode
     [ObservableProperty]
     private int _subscriptionCount;
 
+    /// <summary>Destinations of the Sync Agent's groups.</summary>
+    [ObservableProperty]
+    private int _syncCount;
+
     [ObservableProperty]
     private int _healthyCount;
 
@@ -59,7 +63,7 @@ public sealed partial class DashboardViewModel : ObservableObject, IPageViewMode
     public bool ShowWelcome => ServerCount == 0;
 
     /// <summary>Servers exist but nothing is replicated: point at the main wizard.</summary>
-    public bool ShowGetStarted => ServerCount > 0 && PublicationCount == 0 && SubscriptionCount == 0 && !_overview.IsRefreshing;
+    public bool ShowGetStarted => ServerCount > 0 && PublicationCount == 0 && SubscriptionCount == 0 && SyncCount == 0 && !_overview.IsRefreshing;
 
     public bool ShowOverview => ServerCount > 0;
 
@@ -96,11 +100,16 @@ public sealed partial class DashboardViewModel : ObservableObject, IPageViewMode
         ServerCount = _catalog.Servers.Count;
         PublicationCount = overview.Publications.Count;
         SubscriptionCount = overview.Subscriptions.Count;
+        SyncCount = overview.Syncs.Count;
 
-        var healths = overview.Publications.Select(p => p.Health).Concat(overview.Subscriptions.Select(s => s.Health)).ToList();
+        var healths = overview.Publications.Select(p => p.Health)
+            .Concat(overview.Subscriptions.Select(s => s.Health))
+            .Concat(overview.Syncs.Select(s => s.Health))
+            .ToList();
+        var agentHealth = overview.SyncAgent?.Health;
         HealthyCount = healths.Count(h => h == HealthLevel.Healthy);
-        WarningCount = healths.Count(h => h == HealthLevel.Warning);
-        ErrorCount = healths.Count(h => h == HealthLevel.Error) + overview.Problems.Count;
+        WarningCount = healths.Count(h => h == HealthLevel.Warning) + (agentHealth == HealthLevel.Warning ? 1 : 0);
+        ErrorCount = healths.Count(h => h == HealthLevel.Error) + overview.Problems.Count + (agentHealth == HealthLevel.Error ? 1 : 0);
 
         OverallHealth = ErrorCount > 0 ? HealthLevel.Error : WarningCount > 0 ? HealthLevel.Warning : healths.Count > 0 ? HealthLevel.Healthy : HealthLevel.Unknown;
         HealthHeadline = OverallHealth switch
@@ -127,6 +136,16 @@ public sealed partial class DashboardViewModel : ObservableObject, IPageViewMode
         {
             Attention.Add(new AttentionItem(row.Health, $"Subscription {row.Name}",
                 row.ErrorText ?? row.WarningText ?? row.StateText, PageKind.Subscriptions));
+        }
+
+        if (overview.SyncAgent is { Health: HealthLevel.Error or HealthLevel.Warning } agent)
+        {
+            Attention.Add(new AttentionItem(agent.Health, "Sync Agent", agent.Message, PageKind.Sync));
+        }
+
+        foreach (var sync in overview.Syncs.Where(s => s.Health is HealthLevel.Error or HealthLevel.Warning))
+        {
+            Attention.Add(new AttentionItem(sync.Health, $"Sync '{sync.GroupName}' to {sync.Destination}", sync.Error ?? sync.StateText, PageKind.Sync));
         }
 
         Subscriptions.Clear();
@@ -164,6 +183,9 @@ public sealed partial class DashboardViewModel : ObservableObject, IPageViewMode
 
     [RelayCommand]
     private Task NewSubscriptionAsync() => _launcher.NewSubscriptionAsync();
+
+    [RelayCommand]
+    private Task NewSyncGroupAsync() => _launcher.NewSyncGroupAsync();
 
     [RelayCommand]
     private void Open(AttentionItem? item) => _navigation.NavigateTo(item?.Page ?? PageKind.Subscriptions);

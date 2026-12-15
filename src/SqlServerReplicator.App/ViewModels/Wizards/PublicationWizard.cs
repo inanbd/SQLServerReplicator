@@ -20,8 +20,9 @@ public sealed class PublicationWizard : WizardViewModel
     {
         _context = context;
         _source = new PublicationSourceStep(context, server, database);
-        _type = new PublicationTypeStep(_source, () => CloseAndThenAsync(() =>
-            context.Launcher.NewPeerToPeerAsync(_source.SelectedServer, _source.SelectedDatabase?.Name)));
+        _type = new PublicationTypeStep(_source,
+            () => CloseAndThenAsync(() => context.Launcher.NewPeerToPeerAsync(_source.SelectedServer, _source.SelectedDatabase?.Name)),
+            () => CloseAndThenAsync(() => context.Launcher.NewSyncGroupAsync(_source.SelectedServer, _source.SelectedDatabase?.Name)));
         _tables = new TablesStep(context, () => _source.SelectedServer!, () => _source.SelectedDatabase!.Name, () => _type.SelectedType);
         _settings = new PublicationSettingsStep(_source, _type);
         _review = new ReviewStep("Create publication", BuildAsync, context.Dialogs);
@@ -297,7 +298,7 @@ public sealed record ReplicationTypeOption(ReplicationType Type, string Title, s
     public bool HasOwnWizard => Type == ReplicationType.PeerToPeer;
 }
 
-public sealed partial class PublicationTypeStep(PublicationSourceStep source, Func<Task>? openPeerToPeer = null) : WizardStep
+public sealed partial class PublicationTypeStep(PublicationSourceStep source, Func<Task>? openPeerToPeer = null, Func<Task>? openSyncEngine = null) : WizardStep
 {
     public override string Title => "Replication type";
     public override string Description => "How should the copies be kept up to date?";
@@ -309,6 +310,16 @@ public sealed partial class PublicationTypeStep(PublicationSourceStep source, Fu
     private ReplicationType _selectedType = ReplicationType.Transactional;
 
     public bool IsPeerToPeer => SelectedType == ReplicationType.PeerToPeer;
+
+    /// <summary>The Sync Engine is offered for every source, and is the way forward when replication isn't available.</summary>
+    public bool OffersSyncEngine => openSyncEngine is not null;
+
+    /// <summary>No kind of SQL Server replication can publish from this server (e.g. Express or Azure SQL Database).</summary>
+    public bool NoTypeAvailable => Options.Count > 0 && Options.All(o => !o.IsAvailable);
+
+    public string SyncEngineText => NoTypeAvailable
+        ? "This server can't publish with SQL Server replication. The Sync Engine can sync its tables instead, one-way or two-way, without a distributor or SQL Server Agent."
+        : "Or use the Sync Engine: it syncs tables with Change Tracking, one-way or two-way, without a distributor or SQL Server Agent. It works with every edition, Express and Azure SQL Database included.";
 
     public override Task OnEnterAsync()
     {
@@ -329,11 +340,22 @@ public sealed partial class PublicationTypeStep(PublicationSourceStep source, Fu
             SelectedType = Options.FirstOrDefault(o => o.IsAvailable)?.Type ?? SelectedType;
         }
 
+        OnPropertyChanged(nameof(NoTypeAvailable));
+        OnPropertyChanged(nameof(SyncEngineText));
         Validate();
         return Task.CompletedTask;
     }
 
     partial void OnSelectedTypeChanged(ReplicationType value) => Validate();
+
+    [RelayCommand]
+    private async Task OpenSyncEngineAsync()
+    {
+        if (openSyncEngine is not null)
+        {
+            await openSyncEngine();
+        }
+    }
 
     [RelayCommand]
     private async Task OpenPeerToPeerAsync()
@@ -345,7 +367,9 @@ public sealed partial class PublicationTypeStep(PublicationSourceStep source, Fu
     }
 
     protected override string? GetProblem() =>
-        Options.FirstOrDefault(o => o.Type == SelectedType) is { IsAvailable: false } option
+        NoTypeAvailable && OffersSyncEngine
+            ? "Use the Sync Engine for this server; see below."
+            : Options.FirstOrDefault(o => o.Type == SelectedType) is { IsAvailable: false } option
             ? option.UnavailableReason ?? "This type isn't available."
             : IsPeerToPeer
                 ? "Peer-to-peer topologies are set up with their own wizard."

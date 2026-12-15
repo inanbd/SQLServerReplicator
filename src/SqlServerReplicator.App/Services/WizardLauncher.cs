@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using SqlServerReplicator.App.ViewModels;
 using SqlServerReplicator.App.ViewModels.Wizards;
+using SqlServerReplicator.Core.Sync;
 using SqlServerReplicator.SqlServer;
 
 namespace SqlServerReplicator.App.Services;
@@ -51,6 +52,31 @@ public sealed class WizardLauncher(IServiceProvider services)
 
     public Task<bool> ReplicateDatabasesAsync(ServerRegistration? source = null) =>
         ShowAsync(new BulkReplicationWizard(Context, source));
+
+    /// <summary>A new Sync Engine group, optionally from a given source database.</summary>
+    public Task<bool> NewSyncGroupAsync(ServerRegistration? server = null, string? database = null) =>
+        ShowAsync(new SyncWizard(Context, Agent, server, database) { ShowSyncPage = ShowSyncPageAsync });
+
+    /// <summary>More destinations for a sync group.</summary>
+    public Task<bool> AddSyncDestinationsAsync(SyncGroup group)
+    {
+        if (services.GetRequiredService<ServerCatalog>().Find(group.SourceServerId) is not { } source)
+        {
+            Dialogs.ShowMessage("The source server isn't in your server list",
+                "This group's source server was removed from the Servers page. Add it again to set up more destinations.", MessageKind.Warning);
+            return Task.FromResult(false);
+        }
+
+        return ShowAsync(new SyncWizard(Context, Agent, group, source) { ShowSyncPage = ShowSyncPageAsync });
+    }
+
+    private SyncAgentService Agent => services.GetRequiredService<SyncAgentService>();
+
+    private Task ShowSyncPageAsync()
+    {
+        services.GetRequiredService<NavigationService>().NavigateTo(PageKind.Sync);
+        return Task.CompletedTask;
+    }
 
     /// <summary>Opens the conflict viewer of a merge publication.</summary>
     public void ShowConflicts(ServerRegistration publisher, string database, string publication) =>

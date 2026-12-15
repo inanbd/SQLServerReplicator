@@ -167,6 +167,20 @@ public sealed class TwoWaySyncIntegrationTests(SqlServerFixture sql)
             ],
             log);
         Assert.Equal("{\"Code\":\"C\"}", await test.SourceScalarAsync<string>("SELECT TOP (1) row_key FROM replicator.sync_conflicts ORDER BY id DESC"));
+
+        // The app reads the log newest first, and the user can dismiss entries.
+        var reader = new SyncConflictReader(sql.Connections);
+        var conflicts = await reader.ReadAsync(sql.Server!, test.Source, test.Group.Id);
+        Assert.Equal(6, conflicts.Count);
+        Assert.True(conflicts[0] is { SourceWon: true, LosingDelete: true, LosingValues: null, Table: "dbo.Tags", RowKey: "{\"Code\":\"C\"}" });
+        Assert.True(conflicts[2] is { SourceWon: false, LosingDelete: false });
+        Assert.Equal(member.Id, conflicts[2].MemberId);
+        Assert.Equal(DateTimeKind.Utc, conflicts[2].DetectedUtc.Kind);
+        Assert.Empty(await reader.ReadAsync(sql.Server!, test.Source, Guid.NewGuid()));
+        Assert.Equal(1, await reader.DismissAsync(sql.Server!, test.Source, test.Group.Id, [conflicts[0].Id]));
+        Assert.Equal(0, await reader.DismissAsync(sql.Server!, test.Source, Guid.NewGuid(), null));
+        Assert.Equal(5, await reader.DismissAsync(sql.Server!, test.Source, test.Group.Id, null));
+        Assert.Empty(await reader.ReadAsync(sql.Server!, test.Source, test.Group.Id));
     }
 
     [Fact]

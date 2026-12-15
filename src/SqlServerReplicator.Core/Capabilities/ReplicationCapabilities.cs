@@ -10,7 +10,7 @@ public static class ReplicationCapabilities
 {
     public const int MinimumSupportedMajorVersion = 13; // SQL Server 2016
 
-    private const string SyncEngineNote = " Use the Sync Engine (planned for a later release) for this server instead.";
+    private const string SyncEngineNote = " Use the Sync Engine for this server instead: it needs neither a distributor nor SQL Server Agent.";
 
     public static Capability CanDistribute(ServerInfo server) => server.EngineEdition switch
     {

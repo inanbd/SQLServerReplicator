@@ -1,0 +1,768 @@
+using System.Globalization;
+using SqlServerReplicator.App.Services;
+using SqlServerReplicator.Core.Capabilities;
+using SqlServerReplicator.Core.Scripting;
+using SqlServerReplicator.Core.Sync;
+using SqlServerReplicator.SqlServer;
+
+namespace SqlServerReplicator.App.ViewModels.Wizards;
+
+/// <summary>
+/// Creates a Sync Engine group (source, one-way or two-way, tables, destinations), or adds
+/// destinations to an existing one. The wizard prepares the databases with T-SQL; the Sync Agent
+/// then copies the data and keeps it in sync.
+/// </summary>
+public sealed class SyncWizard : WizardViewModel
+{
+    private readonly WizardContext _context;
+    private readonly SyncAgentService _agent;
+    private readonly SyncGroup? _existing;
+    private readonly ServerRegistration? _existingSource;
+    private readonly SyncSourceStep? _source;
+    private readonly SyncOptionsStep? _options;
+    private readonly TablesStep? _tables;
+    private readonly SyncDestinationsStep _destinations;
+    private readonly ReviewStep _review;
+    private SyncGroup? _planned;
+
+    /// <summary>A new group, optionally starting from a source database.</summary>
+    public SyncWizard(WizardContext context, SyncAgentService agent, ServerRegistration? server = null, string? database = null)
+        : base("New sync group", "Keep tables up to date in other databases with the Sync Engine. It works with every edition, Express and Azure SQL Database included.")
+    {
+        _context = context;
+        _agent = agent;
+        _source = new SyncSourceStep(context, agent, server, database);
+        _options = new SyncOptionsStep(agent, _source);
+        _tables = new TablesStep(context, () => _source.SelectedServer!, () => _source.SelectedDatabase!.Name, () => TableRules.ForSync(_options.Direction),
+            description: "Choose the tables to sync. Each needs a primary key. One-way groups can also filter rows and columns.");
+        _destinations = new SyncDestinationsStep(context, () => SourceServer, () => SourceDatabase, () => Direction, null);
+        _review = new ReviewStep("Create sync group", BuildAsync, context.Dialogs);
+        var execution = new ExecutionStep(context.Execution, () => _review.Script,
+            "Sync group created",
+            "The Sync Agent now copies the data to each destination and then keeps it up to date. Follow its progress on the Sync page.",
+            Handover());
+        Initialize(_source, _options, _tables, _destinations, _review, execution);
+    }
+
+    /// <summary>More destinations for an existing group.</summary>
+    public SyncWizard(WizardContext context, SyncAgentService agent, SyncGroup group, ServerRegistration source)
+        : base($"Add destinations to '{group.Name}'", "Choose more databases to receive the group's tables. Existing destinations keep syncing.")
+    {
+        _context = context;
+        _agent = agent;
+        _existing = group;
+        _existingSource = source;
+        _destinations = new SyncDestinationsStep(context, () => source, () => group.SourceDatabase, () => group.Direction, group);
+        _review = new ReviewStep("Add destinations", BuildAsync, context.Dialogs);
+        var execution = new ExecutionStep(context.Execution, () => _review.Script,
+            "Destinations added",
+            "The Sync Agent now copies the data to the new destinations and then keeps them up to date.",
+            Handover());
+        Initialize(_destinations, _review, execution);
+    }
+
+    public override string? FollowUpText => "Show the Sync page";
+
+    /// <summary>Set by the launcher: opens the Sync page after the wizard closes.</summary>
+    public Func<Task>? ShowSyncPage { get; init; }
+
+    protected override Task OnFollowUpAsync() => ShowSyncPage?.Invoke() ?? Task.CompletedTask;
+
+    private ServerRegistration SourceServer => _existingSource ?? _source!.SelectedServer!;
+    private string SourceDatabase => _existing?.SourceDatabase ?? _source!.SelectedDatabase!.Name;
+    private SyncDirection Direction => _existing?.Direction ?? _options!.Direction;
+    private IReadOnlyList<ArticleSelection> Tables => _existing?.Tables ?? _tables!.SelectedArticles;
+
+    private FinalAction Handover() => new(
+        "Hand the group to the Sync Agent",
+        $"This computer · {Environment.MachineName}",
+        async cancellationToken =>
+        {
+            var group = _planned ?? throw new InvalidOperationException("The plan is missing. Go back to Review and try again.");
+            var servers = group.Members.Select(m => m.ServerId).Append(group.SourceServerId).Distinct()
+                .Select(id => _context.Catalog.Find(id))
+                .OfType<ServerRegistration>()
+                .ToList();
+            await _agent.Client.SaveGroupAsync(group, servers, cancellationToken);
+        },
+        "The databases are ready, but the Sync Agent didn't take the group. Check the Sync Agent in Settings.");
+
+    private async Task<ReviewContent> BuildAsync()
+    {
+        _planned = null;
+        var server = SourceServer;
+        var database = SourceDatabase;
+        var direction = Direction;
+        var articles = Tables;
+        var twoWay = direction == SyncDirection.TwoWay;
+        var checks = new List<PrerequisiteCheck>();
+        var summary = new List<SummaryItem>();
+
+        await _agent.RefreshAsync();
+        if (!_agent.IsRunning)
+        {
+            checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, "The Sync Agent isn't running on this computer",
+                $"{_agent.Headline} Install or start it in Settings, under Sync Engine, then come back to this page."));
+        }
+
+        // The source's table definitions decide what the destinations get.
+        var (schemas, dependencies) = await WizardHelpers.OffUiThread(() =>
+            _context.Inspector.GetSyncSchemaAsync(server, database, articles.Select(a => (a.Schema, a.Table)).ToList()));
+        var tables = new List<SyncDestinationTable>();
+        foreach (var article in articles)
+        {
+            var schema = schemas.FirstOrDefault(s => article.IsSameTable(s.Schema, s.Name));
+            if (schema is null)
+            {
+                checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, $"{article.QualifiedName} no longer exists in {database}"));
+            }
+            else if (schema.Problem(direction) is { } problem)
+            {
+                checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, $"{schema.DisplayName} can't be synced", problem));
+            }
+            else
+            {
+                tables.Add(new SyncDestinationTable(schema, article));
+            }
+        }
+
+        if (!twoWay)
+        {
+            checks.AddRange(await WizardHelpers.CheckFiltersAsync(_context, server, database, articles));
+        }
+
+        var script = new ReplicationScript(_existing is null
+            ? $"Set up sync group '{GroupName}' from {server.EffectiveName}, database {database}"
+            : $"Add destinations to sync group '{_existing.Name}'");
+        var buildable = tables.Count == articles.Count;
+        if (_existing is null && buildable)
+        {
+            script.AddRange(SyncScriptBuilder.PrepareSource(new SyncSourceRequest
+            {
+                Server = ScriptTarget.For(server),
+                Database = database,
+                Tables = articles,
+                Direction = direction,
+                RetentionDays = RetentionDays,
+            }));
+        }
+
+        summary.Add(new("Source", $"{server.EffectiveName}, database {database}"));
+        summary.Add(new("Sync", twoWay
+            ? "Two-way: the source and every destination accept changes"
+            : "One-way: destinations follow the source"));
+        if (twoWay)
+        {
+            summary.Add(new("When the same row changes on both sides", ConflictPolicy.DisplayName()));
+        }
+
+        summary.Add(new("Tables", WizardHelpers.DescribeTables(articles)));
+        if (articles.Any(a => a.IsFiltered))
+        {
+            summary.Add(new("Filters", string.Join("\n", articles.Where(a => a.IsFiltered).Select(a => $"{a.QualifiedName}: {a.DescribeFilters()}"))));
+        }
+
+        var members = new List<SyncMember>();
+        var nextIndex = _existing?.NextMemberIndex ?? 1;
+        var usesWindowsSignIn = SyncWizardHelpers.UsesWindowsSignIn(server);
+        foreach (var item in _destinations.Selected)
+        {
+            var name = item.Database.Trim();
+            var info = await _context.Catalog.InspectAsync(item.Server);
+            var exists = info.FindDatabase(name) is not null;
+            var serverName = item.Server.EffectiveName;
+            usesWindowsSignIn |= SyncWizardHelpers.UsesWindowsSignIn(item.Server);
+            if (!exists && (!item.CreateDatabase || info.IsAzureSqlDatabase))
+            {
+                checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, $"{serverName} has no database named {name}",
+                    info.IsAzureSqlDatabase
+                        ? "Create the database in the Azure portal first; this app can't create Azure SQL databases."
+                        : "Turn on “Create it if it doesn't exist” on the Destinations page, or choose an existing database."));
+            }
+
+            if (exists && buildable)
+            {
+                var present = await WizardHelpers.OffUiThread(() => _context.Inspector.GetTablesAsync(item.Server, name));
+                var found = articles.Where(a => present.Any(t => string.Equals(t.Schema, a.EffectiveDestinationSchema, StringComparison.OrdinalIgnoreCase) &&
+                                                                 string.Equals(t.Name, a.EffectiveDestinationTable, StringComparison.OrdinalIgnoreCase)))
+                    .Select(a => $"{a.EffectiveDestinationSchema}.{a.EffectiveDestinationTable}")
+                    .ToList();
+                var missing = articles.Count - found.Count;
+                if (item.Initialization == SyncInitialization.CopyData && found.Count > 0)
+                {
+                    checks.Add(new PrerequisiteCheck(CheckSeverity.Warning,
+                        item.ExistingTables == ExistingTableAction.DropAndRecreate
+                            ? $"{serverName}, {name}: {found.Count} existing table(s) will be dropped and created again"
+                            : $"{serverName}, {name}: the rows of {found.Count} existing table(s) will be replaced",
+                        $"{WizardHelpers.DescribeNames(found)}. Their current rows are replaced by the source's."));
+                }
+                else if (item.Initialization == SyncInitialization.AlreadyInSync && missing > 0)
+                {
+                    checks.Add(new PrerequisiteCheck(CheckSeverity.Warning, $"{serverName}, {name}: {missing} table(s) don't exist yet",
+                        "They are created empty, and only changes made from now on reach them. Choose “Copy all the rows” to fill them."));
+                }
+            }
+
+            if (twoWay)
+            {
+                foreach (var schema in tables.Select(t => t.Source).Where(s => s.IdentityColumn is not null))
+                {
+                    if (nextIndex > IdentityRanges.MaxMembers(schema.IdentityColumn!))
+                    {
+                        checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, $"{schema.DisplayName} has no room for another destination's identity range",
+                            $"Its {schema.IdentityColumn!.TypeName} identity column is split into ranges, one per destination, and they're all used. Change the column to bigint to add more."));
+                    }
+                }
+            }
+
+            if (buildable)
+            {
+                script.AddRange(SyncScriptBuilder.PrepareDestination(new SyncDestinationRequest
+                {
+                    Server = ScriptTarget.For(item.Server),
+                    Database = name,
+                    CreateDatabase = !exists && item.CreateDatabase && !info.IsAzureSqlDatabase,
+                    Tables = tables,
+                    Initialization = item.Initialization,
+                    ExistingTables = item.ExistingTables,
+                    Direction = direction,
+                    RetentionDays = RetentionDays,
+                }));
+            }
+
+            members.Add(new SyncMember { ServerId = item.Server.Id, Database = name, Initialization = item.Initialization, Index = nextIndex++ });
+            summary.Add(new("Destination", $"{serverName}, database {name}{(!exists ? " (created)" : string.Empty)} · " +
+                (item.Initialization == SyncInitialization.CopyData ? "all rows copied first" : "already has the data")));
+        }
+
+        if (twoWay && tables.Any(t => t.Source.IdentityColumn is not null))
+        {
+            checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "Each destination gets its own range of identity values",
+                "Rows inserted in different databases never get the same number: destinations count down from the top of the column's range, the source keeps counting up."));
+        }
+
+        if (twoWay && dependencies.Count > 0)
+        {
+            checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "Some tables reference each other",
+                "Changes are applied parents first and deletes children first. If a parent row is deleted in one place while a child row is added for it in another, the sync stops with a foreign key error until you fix the rows."));
+        }
+
+        if (usesWindowsSignIn)
+        {
+            checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "The Sync Agent signs in to Windows-authenticated servers as this computer's account",
+                _agent.AccountNote));
+        }
+
+        foreach (var used in members.Select(m => _context.Catalog.Find(m.ServerId)).Append(server).OfType<ServerRegistration>().DistinctBy(s => s.Id))
+        {
+            if (SyncWizardHelpers.SignInProblem(used) is { } problem)
+            {
+                checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, $"The Sync Agent can't sign in to {used.EffectiveName}", problem));
+            }
+        }
+
+        if (_existing is null)
+        {
+            summary.Add(new("Group name", GroupName));
+            summary.Add(new("Runs", $"{SyncOptionsStep.DescribeInterval(IntervalSeconds)}, by the Sync Agent on this computer"));
+            summary.Add(new("Offline limit", $"Changes are kept {RetentionDays} day(s); a destination that misses more must be copied again"));
+        }
+
+        _planned = _existing is null
+            ? new SyncGroup
+            {
+                Name = GroupName,
+                Direction = direction,
+                ConflictPolicy = ConflictPolicy,
+                SourceServerId = server.Id,
+                SourceDatabase = database,
+                Tables = articles,
+                Members = members,
+                IntervalSeconds = IntervalSeconds,
+                RetentionDays = RetentionDays,
+            }
+            : _existing with { Members = [.. _existing.Members, .. members] };
+        return new ReviewContent(summary, script, checks);
+    }
+
+    private string GroupName => _options?.GroupName.Trim() ?? _existing!.Name;
+    private SyncConflictPolicy ConflictPolicy => _options?.ConflictPolicy ?? _existing!.ConflictPolicy;
+    private int IntervalSeconds => _options?.IntervalSeconds ?? _existing!.IntervalSeconds;
+    private int RetentionDays => _options?.RetentionDaysValue ?? _existing!.RetentionDays;
+}
+
+internal static class SyncWizardHelpers
+{
+    /// <summary>Why the Sync Agent, a Windows service, can't sign in to a server; null when it can.</summary>
+    public static string? SignInProblem(ServerRegistration server) =>
+        server.Authentication == AuthenticationKind.EntraInteractive
+            ? "It signs in with an interactive Microsoft Entra sign-in, which a Windows service can't show. Edit the server on the Servers page to use a SQL login, a Microsoft Entra password, or Windows sign-in."
+            : null;
+
+    public static bool UsesWindowsSignIn(ServerRegistration server) =>
+        server.Authentication is AuthenticationKind.Windows or AuthenticationKind.EntraIntegrated;
+}
+
+/// <summary>The source database, and the Sync Agent that will run the group.</summary>
+public sealed partial class SyncSourceStep : WizardStep
+{
+    private readonly WizardContext _context;
+    private readonly string? _preselectedDatabase;
+
+    public SyncSourceStep(WizardContext context, SyncAgentService agent, ServerRegistration? server, string? database)
+    {
+        _context = context;
+        _preselectedDatabase = database;
+        _selectedServer = server;
+        Agent = agent;
+    }
+
+    public override string Title => "Source";
+    public override string Description => "Which database holds the tables to sync? Changes are read from it with SQL Server Change Tracking.";
+
+    public SyncAgentService Agent { get; }
+    public ObservableCollection<ServerRegistration> Servers => _context.Catalog.Servers;
+    public ObservableCollection<DatabaseChoice> Databases { get; } = [];
+    public ObservableCollection<PrerequisiteCheck> Checks { get; } = [];
+
+    [ObservableProperty]
+    private ServerRegistration? _selectedServer;
+
+    [ObservableProperty]
+    private DatabaseChoice? _selectedDatabase;
+
+    public ServerInfo? Info { get; private set; }
+
+    public override async Task OnEnterAsync()
+    {
+        await Agent.RefreshAsync();
+        if (SelectedServer is not null && Info is null)
+        {
+            await LoadServerAsync();
+        }
+    }
+
+    async partial void OnSelectedServerChanged(ServerRegistration? value) => await LoadServerAsync();
+
+    partial void OnSelectedDatabaseChanged(DatabaseChoice? value) => RefreshChecks();
+
+    [RelayCommand]
+    private async Task InstallAgentAsync()
+    {
+        await Agent.InstallAsync();
+        Validate();
+    }
+
+    [RelayCommand]
+    private async Task StartAgentAsync()
+    {
+        await Agent.StartAsync();
+        Validate();
+    }
+
+    private async Task LoadServerAsync()
+    {
+        Info = null;
+        Databases.Clear();
+        Checks.Clear();
+        var server = SelectedServer;
+        if (server is null)
+        {
+            return;
+        }
+
+        await LoadAsync($"Connecting to {server.EffectiveName}…", async () =>
+        {
+            var info = await _context.Catalog.InspectAsync(server);
+            if (SelectedServer != server)
+            {
+                return;
+            }
+
+            Info = info;
+            foreach (var db in info.Databases.Where(d => d.IsUserDatabase && d.IsOnline))
+            {
+                Databases.Add(new DatabaseChoice(db));
+            }
+
+            SelectedDatabase = Databases.FirstOrDefault(d => string.Equals(d.Name, _preselectedDatabase, StringComparison.OrdinalIgnoreCase));
+            RefreshChecks();
+        });
+    }
+
+    private void RefreshChecks()
+    {
+        Checks.Clear();
+        if (Info is null || SelectedServer is null)
+        {
+            return;
+        }
+
+        if (SyncWizardHelpers.SignInProblem(SelectedServer) is { } signIn)
+        {
+            Checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, "The Sync Agent can't sign in to this server", signIn));
+        }
+
+        if (SelectedDatabase?.Info is { IsReadOnly: true })
+        {
+            Checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, $"{SelectedDatabase.Name} is read-only", "Change Tracking can only be turned on in a database that can be changed."));
+        }
+
+        if (!Info.IsSysAdmin && !Info.IsAzureSqlDatabase)
+        {
+            Checks.Add(new PrerequisiteCheck(CheckSeverity.Warning, "You may not be allowed to turn on Change Tracking",
+                "Your sign-in isn't a sysadmin. Turning on Change Tracking needs ALTER permission on the database, for example as its owner (db_owner)."));
+        }
+
+        Validate();
+    }
+
+    protected override string? GetProblem()
+    {
+        if (!Agent.IsRunning)
+        {
+            return Agent.State == SyncAgentState.Unknown ? "Checking the Sync Agent…" : "The Sync Agent must be running on this computer; see above.";
+        }
+
+        if (SelectedServer is null)
+        {
+            return "Choose a server.";
+        }
+
+        if (Error is not null)
+        {
+            return "The server couldn't be reached.";
+        }
+
+        if (Info is null)
+        {
+            return "Connecting…";
+        }
+
+        if (Databases.Count == 0)
+        {
+            return "This server has no user databases.";
+        }
+
+        if (SelectedDatabase is null)
+        {
+            return "Choose a database.";
+        }
+
+        return Checks.Any(c => c.IsBlocking) ? "This server or database isn't ready; see the items marked in red." : null;
+    }
+}
+
+/// <summary>One-way or two-way, the conflict rule, the group's name and how often it runs.</summary>
+public sealed partial class SyncOptionsStep : WizardStep
+{
+    private readonly SyncAgentService _agent;
+    private readonly SyncSourceStep _source;
+    private string? _suggestedName;
+
+    public SyncOptionsStep(SyncAgentService agent, SyncSourceStep source)
+    {
+        _agent = agent;
+        _source = source;
+    }
+
+    public override string Title => "How to sync";
+    public override string Description => "Choose whether only the source changes the data, or every database can.";
+
+    public IReadOnlyList<Choice<SyncDirection>> Directions { get; } =
+    [
+        new(SyncDirection.OneWay, "One-way: copies that follow the source",
+            "Destinations get every change made at the source, a few seconds later. For reporting copies, read scale-out or a standby copy. Rows and columns can be filtered."),
+        new(SyncDirection.TwoWay, "Two-way: every database can change the data",
+            "The source and every destination accept changes, and the source passes each one on to the others. For branch offices or apps that write in several places."),
+    ];
+
+    public IReadOnlyList<Choice<SyncConflictPolicy>> ConflictPolicies { get; } =
+    [
+        new(SyncConflictPolicy.SourceWins, SyncConflictPolicy.SourceWins.DisplayName(),
+            "Recommended. Every losing change is kept in the conflict list, where you can review it."),
+        new(SyncConflictPolicy.LatestChangeWins, SyncConflictPolicy.LatestChangeWins.DisplayName(),
+            "Compares when each change was committed. The servers' clocks should be accurate."),
+        new(SyncConflictPolicy.DestinationWins, SyncConflictPolicy.DestinationWins.DisplayName(),
+            "For data that is owned at the destinations, such as records edited in branch offices."),
+    ];
+
+    public IReadOnlyList<Choice<int>> Intervals { get; } =
+    [
+        new(10, DescribeInterval(10), string.Empty),
+        new(30, DescribeInterval(30) + " (recommended)", string.Empty),
+        new(60, DescribeInterval(60), string.Empty),
+        new(300, DescribeInterval(300), string.Empty),
+        new(900, DescribeInterval(900), string.Empty),
+        new(3600, DescribeInterval(3600), string.Empty),
+        new(86400, DescribeInterval(86400), string.Empty),
+    ];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsTwoWay))]
+    private SyncDirection _direction = SyncDirection.OneWay;
+
+    [ObservableProperty]
+    private SyncConflictPolicy _conflictPolicy = SyncConflictPolicy.SourceWins;
+
+    [ObservableProperty]
+    private string _groupName = string.Empty;
+
+    [ObservableProperty]
+    private int _intervalSeconds = SyncGroup.DefaultIntervalSeconds;
+
+    [ObservableProperty]
+    private string _retentionDays = SyncGroup.DefaultRetentionDays.ToString(CultureInfo.InvariantCulture);
+
+    public bool IsTwoWay => Direction == SyncDirection.TwoWay;
+
+    public int RetentionDaysValue => ParseRetentionDays() ?? SyncGroup.DefaultRetentionDays;
+
+    public static string DescribeInterval(int seconds) => seconds switch
+    {
+        < 60 => $"Every {seconds} seconds",
+        60 => "Every minute",
+        < 3600 => $"Every {seconds / 60} minutes",
+        3600 => "Every hour",
+        86400 => "Once a day",
+        _ => $"Every {seconds / 3600} hours",
+    };
+
+    public override Task OnEnterAsync()
+    {
+        var suggestion = $"{_source.SelectedDatabase?.Name} sync";
+        if (string.IsNullOrWhiteSpace(GroupName) || GroupName == _suggestedName)
+        {
+            GroupName = suggestion;
+        }
+
+        _suggestedName = suggestion;
+        return Task.CompletedTask;
+    }
+
+    private int? ParseRetentionDays() =>
+        int.TryParse(RetentionDays?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var days) && days is >= 1 and <= SyncScriptBuilder.MaxRetentionDays
+            ? days
+            : null;
+
+    protected override string? GetProblem()
+    {
+        var name = GroupName?.Trim() ?? string.Empty;
+        if (name.Length == 0)
+        {
+            return "Give the group a name.";
+        }
+
+        if (name.Length > 128)
+        {
+            return "Use a name of at most 128 characters.";
+        }
+
+        if (_agent.Status?.Groups.Any(g => string.Equals(g.Group.Name, name, StringComparison.OrdinalIgnoreCase)) == true)
+        {
+            return "A sync group with this name already exists. Choose another name.";
+        }
+
+        return ParseRetentionDays() is null
+            ? $"Enter how many days the source keeps changes: a whole number from 1 to {SyncScriptBuilder.MaxRetentionDays}."
+            : null;
+    }
+}
+
+/// <summary>A server that can receive the group's tables, and how.</summary>
+public sealed partial class SyncDestinationItem(ServerRegistration server, Action changed) : ObservableObject
+{
+    public ServerRegistration Server { get; } = server;
+
+    [ObservableProperty]
+    private bool _isSelected;
+
+    [ObservableProperty]
+    private string _database = string.Empty;
+
+    [ObservableProperty]
+    private bool _createDatabase = true;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsCopying))]
+    private SyncInitialization _initialization = SyncInitialization.CopyData;
+
+    [ObservableProperty]
+    private ExistingTableAction _existingTables = ExistingTableAction.DropAndRecreate;
+
+    [ObservableProperty]
+    private bool _isChecking;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanCreateDatabase))]
+    private ServerInfo? _info;
+
+    [ObservableProperty]
+    private string? _problem;
+
+    [ObservableProperty]
+    private string _statusText = string.Empty;
+
+    public bool CanCreateDatabase => Info is null || !Info.IsAzureSqlDatabase;
+
+    public bool IsCopying => Initialization == SyncInitialization.CopyData;
+
+    partial void OnIsSelectedChanged(bool value) => changed();
+    partial void OnDatabaseChanged(string value) => changed();
+    partial void OnCreateDatabaseChanged(bool value) => changed();
+    partial void OnProblemChanged(string? value) => changed();
+    partial void OnInitializationChanged(SyncInitialization value) => changed();
+    partial void OnExistingTablesChanged(ExistingTableAction value) => changed();
+
+    partial void OnInfoChanged(ServerInfo? value)
+    {
+        if (value?.IsAzureSqlDatabase == true)
+        {
+            CreateDatabase = false;
+        }
+
+        changed();
+    }
+}
+
+/// <summary>The databases that receive the tables.</summary>
+public sealed partial class SyncDestinationsStep(
+    WizardContext context,
+    Func<ServerRegistration> source,
+    Func<string> sourceDatabase,
+    Func<SyncDirection> direction,
+    SyncGroup? existing) : WizardStep
+{
+    private (Guid, string)? _builtFor;
+
+    public override string Title => "Destinations";
+    public override string Description => "Choose the servers that receive the tables, and the database on each one.";
+
+    public ObservableCollection<SyncDestinationItem> Items { get; } = [];
+
+    public IReadOnlyList<SyncDestinationItem> Selected => Items.Where(i => i.IsSelected).ToList();
+
+    public IReadOnlyList<Choice<SyncInitialization>> InitializationOptions { get; } =
+    [
+        new(SyncInitialization.CopyData, "Copy all the rows", "Recommended. The Sync Agent copies every row first, then keeps the copy up to date."),
+        new(SyncInitialization.AlreadyInSync, "It already has the same data", "For example a restored backup. Only changes made from now on are synced."),
+    ];
+
+    public IReadOnlyList<Choice<ExistingTableAction>> ExistingTableOptions { get; } =
+    [
+        new(ExistingTableAction.DropAndRecreate, "Drop and recreate tables that exist", string.Empty),
+        new(ExistingTableAction.Truncate, "Keep tables that exist, replace their rows", string.Empty),
+    ];
+
+    /// <summary>Two-way destinations change data too, so they need Change Tracking of their own.</summary>
+    public bool IsTwoWay => direction() == SyncDirection.TwoWay;
+
+    public override Task OnEnterAsync()
+    {
+        var key = (source().Id, sourceDatabase());
+        OnPropertyChanged(nameof(IsTwoWay));
+        if (_builtFor == key && Items.Count == context.Catalog.Servers.Count)
+        {
+            return Task.CompletedTask;
+        }
+
+        _builtFor = key;
+        Items.Clear();
+        foreach (var server in context.Catalog.Servers)
+        {
+            var sameServer = server.Id == key.Item1;
+            var item = new SyncDestinationItem(server, Validate)
+            {
+                Database = sameServer ? $"{key.Item2}_Copy" : key.Item2,
+            };
+            item.PropertyChanged += async (_, e) =>
+            {
+                if (e.PropertyName == nameof(SyncDestinationItem.IsSelected) && item.IsSelected && item.Info is null && !item.IsChecking)
+                {
+                    await CheckAsync(item);
+                }
+            };
+            Items.Add(item);
+        }
+
+        Validate();
+        return Task.CompletedTask;
+    }
+
+    [RelayCommand]
+    private async Task AddServerAsync()
+    {
+        if (await context.Launcher.AddServerAsync() is { } server)
+        {
+            _builtFor = null;
+            await OnEnterAsync();
+            if (Items.FirstOrDefault(i => i.Server.Id == server.Id) is { } item)
+            {
+                item.IsSelected = true;
+            }
+        }
+    }
+
+    private async Task CheckAsync(SyncDestinationItem item)
+    {
+        item.IsChecking = true;
+        item.StatusText = "Checking…";
+        try
+        {
+            var info = await context.Catalog.InspectAsync(item.Server);
+            item.Problem = SyncWizardHelpers.SignInProblem(item.Server);
+            item.StatusText = WizardHelpers.Describe(info);
+            item.Info = info;
+        }
+        catch (Exception ex)
+        {
+            item.Problem = SqlErrorTranslator.ToFriendlyMessage(ex);
+            item.StatusText = "Couldn't connect";
+        }
+        finally
+        {
+            item.IsChecking = false;
+        }
+    }
+
+    protected override string? GetProblem()
+    {
+        var selected = Selected;
+        if (selected.Count == 0)
+        {
+            return existing is null ? "Select at least one destination." : "Select at least one new destination.";
+        }
+
+        foreach (var item in selected)
+        {
+            var name = item.Server.EffectiveName;
+            if (item.IsChecking || item.Info is null && item.Problem is null)
+            {
+                return $"Checking {name}…";
+            }
+
+            if (item.Problem is not null)
+            {
+                return $"{name}: {item.Problem}";
+            }
+
+            if (NameRules.ValidateDatabaseName(item.Database) is { } nameError)
+            {
+                return $"{name}: {nameError}";
+            }
+
+            var database = item.Database.Trim();
+            if (item.Server.Id == source().Id && string.Equals(database, sourceDatabase(), StringComparison.OrdinalIgnoreCase))
+            {
+                return $"{name}: the source database can't also be a destination. Choose a different database name.";
+            }
+
+            if (existing?.Members.Any(m => m.ServerId == item.Server.Id && string.Equals(m.Database, database, StringComparison.OrdinalIgnoreCase)) == true)
+            {
+                return $"{name}: {database} is already a destination of this group.";
+            }
+        }
+
+        return null;
+    }
+}

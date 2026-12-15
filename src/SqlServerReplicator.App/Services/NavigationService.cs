@@ -6,6 +6,7 @@ public enum PageKind
     Servers,
     Publications,
     Subscriptions,
+    Sync,
     Activity,
     Settings,
 }
@@ -14,6 +15,9 @@ public enum PageKind
 public sealed class NavigationService
 {
     public event EventHandler<PageKind>? NavigationRequested;
+
+    /// <summary>The page on screen, so pages can refresh only while they are shown.</summary>
+    public PageKind Current { get; set; } = PageKind.Dashboard;
 
     public void NavigateTo(PageKind page) => NavigationRequested?.Invoke(this, page);
 }

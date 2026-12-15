@@ -1,6 +1,7 @@
 using Microsoft.Data.SqlClient;
 using SqlServerReplicator.Core.Models;
 using SqlServerReplicator.Core.Scripting;
+using SqlServerReplicator.Core.Sync;
 
 namespace SqlServerReplicator.SqlServer;
 
@@ -403,6 +404,20 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
 
             return values;
         }
+    }
+
+    /// <summary>
+    /// The definitions of tables the Sync Engine will sync, and the foreign keys among them. Tables
+    /// that don't exist are left out.
+    /// </summary>
+    public async Task<(IReadOnlyList<SyncTableSchema> Tables, IReadOnlyList<TableDependency> Dependencies)> GetSyncSchemaAsync(
+        ServerRegistration server, string database, IReadOnlyList<(string Schema, string Table)> tables, CancellationToken cancellationToken = default)
+    {
+        await using var connection = connections.Create(server, database);
+        await connection.OpenAsync(cancellationToken);
+        var schemas = await SyncSchemaReader.ReadAsync(connection, tables, cancellationToken: cancellationToken);
+        var dependencies = await SyncSchemaReader.ReadDependenciesAsync(connection, tables, cancellationToken: cancellationToken);
+        return (schemas, dependencies);
     }
 
     /// <summary>Whether a system procedure has a parameter, to use options that only newer versions offer.</summary>
