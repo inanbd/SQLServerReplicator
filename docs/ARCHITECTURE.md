@@ -434,6 +434,14 @@ that runs as LocalSystem with delayed automatic start. The app ships it in its `
 prompt. The elevated process writes its outcome to a file the app reads, because the app can't
 read an elevated process's output. Update, start and remove work the same way.
 
+With Windows sign-in, the agent reaches SQL Server on its own computer as `NT AUTHORITY\SYSTEM`
+and other servers as the computer's domain account, and SQL Server lets neither into databases by
+default. `SyncScriptBuilder.GrantAgentAccess` makes the step the sync and bulk wizards add for
+each database the agent on this computer will use: a login if there is none, a user, and
+`db_owner` (nothing for a sysadmin or the database's owner), safe to run again. `ThisComputer`
+decides the account; without a domain, a server on another computer gets a blocking check
+instead, since it can't accept the agent's sign-in at all.
+
 - **Store**: `%ProgramData%\SQL Server Replicator\Agent\agent.db` (SQLite) holds the groups,
   the servers they use, each destination's state and recent runs. The folder is limited to the
   system and the administrators. The agent keeps its own copy of each server's password,

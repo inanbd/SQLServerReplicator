@@ -210,14 +210,35 @@ internal static class ServiceInstaller
             !Path.GetFullPath(AppContext.BaseDirectory).StartsWith(Path.GetFullPath(InstallFolder), StringComparison.OrdinalIgnoreCase))
         {
             Directory.Delete(InstallFolder, recursive: true);
+            DeleteIfEmpty(Path.GetDirectoryName(InstallFolder));
         }
 
         if (args.Contains("--remove-data") && Directory.Exists(AgentOptions.DefaultDataFolder))
         {
             Directory.Delete(AgentOptions.DefaultDataFolder, recursive: true);
+            DeleteIfEmpty(Path.GetDirectoryName(AgentOptions.DefaultDataFolder));
         }
 
         return (0, $"{AgentProtocol.ServiceDisplayName} is removed.");
+    }
+
+    /// <summary>
+    /// The "SQL Server Replicator" folders that hold the agent's folders in Program Files and ProgramData: removed with
+    /// the agent unless something else is kept there.
+    /// </summary>
+    private static void DeleteIfEmpty(string? folder)
+    {
+        try
+        {
+            if (folder is not null && Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any())
+            {
+                Directory.Delete(folder);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // An empty folder left behind is harmless.
+        }
     }
 
     private static ServiceController? Find() =>
