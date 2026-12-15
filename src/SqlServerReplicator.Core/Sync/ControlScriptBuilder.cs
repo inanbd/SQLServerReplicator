@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using SqlServerReplicator.Core.Scripting;
 
 namespace SqlServerReplicator.Core.Sync;
@@ -147,8 +148,9 @@ public static class ControlScriptBuilder
     }
 
     /// <summary>
-    /// Forgets an agent: its settings, status, commands and runs. The agent's database user is
-    /// removed when no other agent shares it; a SQL login made for it is removed too.
+    /// Forgets an agent: its settings, status, commands and runs. With <paramref name="databaseUser"/>,
+    /// its database user is removed too (pass it only when no other agent signs in as that user), and
+    /// with <paramref name="dropSqlLogin"/> the SQL login made for it.
     /// </summary>
     public static IReadOnlyList<ScriptStep> RemoveAgent(ScriptTarget server, string database, Guid agentId, string? databaseUser, bool dropSqlLogin)
     {
@@ -182,6 +184,54 @@ public static class ControlScriptBuilder
         }
 
         return steps;
+    }
+
+    /// <summary>
+    /// A random password for an agent's SQL login or contained user. It meets SQL Server's and Azure
+    /// SQL Database's complexity rules and avoids quotes, semicolons and braces, which are awkward in
+    /// connection strings and scripts. Nobody types it: it travels in the agent's package.
+    /// </summary>
+    public static string GeneratePassword(int length = 32)
+    {
+        const string lower = "abcdefghijkmnopqrstuvwxyz";
+        const string upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+        const string digits = "23456789";
+        const string symbols = "!#%*+-?@^_~";
+        const string all = lower + upper + digits + symbols;
+        if (length < 12)
+        {
+            throw new ArgumentOutOfRangeException(nameof(length), "Use at least 12 characters.");
+        }
+
+        var chars = new char[length];
+        chars[0] = lower[RandomNumberGenerator.GetInt32(lower.Length)];
+        chars[1] = upper[RandomNumberGenerator.GetInt32(upper.Length)];
+        chars[2] = digits[RandomNumberGenerator.GetInt32(digits.Length)];
+        chars[3] = symbols[RandomNumberGenerator.GetInt32(symbols.Length)];
+        for (var i = 4; i < length; i++)
+        {
+            chars[i] = all[RandomNumberGenerator.GetInt32(all.Length)];
+        }
+
+        RandomNumberGenerator.Shuffle(chars.AsSpan());
+        return new string(chars);
+    }
+
+    /// <summary>
+    /// The address an agent on another server should use for a server this app reaches at
+    /// <paramref name="address"/>: "localhost", "." and the like only work on this computer, so they
+    /// become <paramref name="machineName"/>, keeping the instance name and port.
+    /// </summary>
+    public static string SuggestAgentAddress(string address, string machineName)
+    {
+        var text = address.Trim();
+        var prefix = text.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase) ? text[..4] : string.Empty;
+        var rest = text[prefix.Length..];
+        var end = rest.IndexOfAny(['\\', ',']);
+        var host = end < 0 ? rest : rest[..end];
+        return host.ToLowerInvariant() is "localhost" or "." or "(local)" or "127.0.0.1" or "::1"
+            ? prefix + machineName + (end < 0 ? string.Empty : rest[end..])
+            : text;
     }
 
     /// <summary>A login name for an agent: letters, digits and underscores from its name.</summary>

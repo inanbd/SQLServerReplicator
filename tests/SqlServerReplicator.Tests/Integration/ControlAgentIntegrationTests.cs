@@ -32,7 +32,7 @@ public sealed class ControlAgentIntegrationTests(SqlServerFixture sql)
         var source = $"ReplTest_Managed_{suffix}";
         var destination = source + "_Dst";
         var login = $"replicator_agent_test_{suffix}";
-        var password = $"Aa1!{Guid.NewGuid():N}";
+        var password = ControlScriptBuilder.GeneratePassword();
         var agentId = Guid.NewGuid();
         var key = AgentKey.Generate();
         var folder = Path.Combine(Path.GetTempPath(), "replicator-managed-agent-" + Guid.NewGuid().ToString("N"));
@@ -51,6 +51,13 @@ public sealed class ControlAgentIntegrationTests(SqlServerFixture sql)
 
         try
         {
+            // What the wizard checks first: no database yet, a server that takes SQL logins.
+            var before = await ControlDatabase.ProbeAsync(sql.Connections, server, controlDb, databaseExists: false, azureSqlDatabase: false, login);
+            Assert.False(before.HasTables);
+            Assert.False(before.LoginExists);
+            Assert.False(before.WindowsSignInOnly);
+            Assert.True(before.CanCreateLogins);
+
             // The console prepares the control database (twice: the wizard may run again) and registers the agent with its own login.
             await sql.RunAsync(new ReplicationScript("Control database",
                 ControlScriptBuilder.PrepareDatabase(new ControlDatabaseRequest { Server = sql.Target, Database = controlDb, CreateDatabase = true })));
@@ -68,6 +75,11 @@ public sealed class ControlAgentIntegrationTests(SqlServerFixture sql)
             })));
             var console = new ControlAgentClient(new ControlDatabase(sql.Connections, server, controlDb), agentId, key, "integration test");
             await console.InitializeAsync();
+            var after = await ControlDatabase.ProbeAsync(sql.Connections, server, controlDb, databaseExists: true, azureSqlDatabase: false, login);
+            Assert.True(after.HasTables);
+            Assert.True(after.LoginExists);
+            Assert.True(after.UserExists);
+            Assert.Equal((agentId, "Branch test"), Assert.Single(after.Agents));
 
             await sql.ExecAsync($"CREATE DATABASE {TSql.QuoteName(source)};");
             await sql.ExecAsync(
@@ -221,7 +233,23 @@ public sealed class ControlAgentIntegrationTests(SqlServerFixture sql)
                 await sql.ExecAsync($"ALTER LOGIN {TSql.QuoteName(login)} ENABLE;");
                 await SqlServerFixture.WaitUntilAsync(() => Task.FromResult(emails.Any(e => e.Email.Subject.Contains("The Sync Agent works again"))),
                     Timeout, "the email that the control database is back");
+
+                // Removing the agent in the app first takes its groups away, and the agent stops them.
+                await console.ResetAsync([], [], alerts: null);
+                await SqlServerFixture.WaitUntilAsync(async () => !(await console.GetSnapshotAsync()).IsApplying, Timeout, "the agent to stop its groups");
+                Assert.Empty((await agent.Client.GetStatusAsync()).Groups);
             }
+
+            // Then the agent's rows, database user and login go.
+            SqlConnection.ClearAllPools();
+            await KillSessionsAsync(login);
+            await sql.RunAsync(new ReplicationScript("Remove agent", ControlScriptBuilder.RemoveAgent(sql.Target, controlDb, agentId, login, dropSqlLogin: true)));
+            var removed = await ControlDatabase.ProbeAsync(sql.Connections, server, controlDb, databaseExists: true, azureSqlDatabase: false, login);
+            Assert.True(removed.HasTables);
+            Assert.False(removed.LoginExists);
+            Assert.False(removed.UserExists);
+            Assert.Empty(removed.Agents);
+            Assert.Equal(0, await sql.ScalarAsync<int>($"SELECT COUNT(*) FROM replicator.agent_runs WHERE agent_id = '{agentId}';", controlDb));
 
             Assert.DoesNotContain(log, l => l.Contains(password) || l.Contains("MailPa55"));
         }

@@ -63,9 +63,12 @@ public sealed partial class AlertService : ObservableObject
         }
 
         // Problems that already existed when the app started were most likely emailed by its previous run.
-        if (preferences.SendEmail && preferences.Email.Problem is null && !first)
+        // Agents on other servers that email their own alerts already told everyone about their destinations.
+        var emailedByAgents = overview.Syncs.Where(s => s.EmailedByAgent).Select(s => AlertMonitor.SyncKey(s.GroupId, s.MemberId)).ToHashSet();
+        var toEmail = alerts.Where(a => !emailedByAgents.Contains(a.Key)).ToList();
+        if (preferences.SendEmail && preferences.Email.Problem is null && !first && toEmail.Count > 0)
         {
-            await SendAsync(preferences.Email, AlertText.ForEmail(alerts, Environment.MachineName), $"Alert email sent: {AlertText.Headline(alerts)}");
+            await SendAsync(preferences.Email, AlertText.ForEmail(toEmail, Environment.MachineName), $"Alert email sent: {AlertText.Headline(toEmail)}");
         }
     }
 
@@ -103,6 +106,7 @@ public sealed partial class AlertService : ObservableObject
                        overview.Subscriptions.Count(s => s.Health == HealthLevel.Error) +
                        overview.Syncs.Count(s => s.Health == HealthLevel.Error) +
                        (overview.SyncAgent?.Health == HealthLevel.Error ? 1 : 0) +
+                       overview.RemoteAgents.Count(a => a.Health == HealthLevel.Error) +
                        overview.Problems.Count;
         _tray.SetStatus(problems switch
         {

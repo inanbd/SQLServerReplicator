@@ -4,22 +4,22 @@ using SqlServerReplicator.SqlServer;
 namespace SqlServerReplicator.App.Services;
 
 /// <summary>
-/// The latest replication health across all servers, plus the Sync Agent's groups. One refresh
+/// The latest replication health across all servers, plus the Sync Agents' groups. One refresh
 /// feeds the dashboard, publications, subscriptions and sync pages, and it refreshes itself on a timer.
 /// </summary>
 public sealed partial class OverviewState : ObservableObject
 {
     private readonly ReplicationOverviewService _service;
     private readonly ServerCatalog _catalog;
-    private readonly SyncAgentService _agent;
+    private readonly AgentDirectory _agents;
     private readonly DispatcherTimer _timer;
     private CancellationTokenSource? _refreshCts;
 
-    public OverviewState(ReplicationOverviewService service, ServerCatalog catalog, SyncAgentService agent)
+    public OverviewState(ReplicationOverviewService service, ServerCatalog catalog, AgentDirectory agents)
     {
         _service = service;
         _catalog = catalog;
-        _agent = agent;
+        _agents = agents;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         _timer.Tick += async (_, _) => await RefreshAsync();
     }
@@ -56,9 +56,9 @@ public sealed partial class OverviewState : ObservableObject
         {
             var servers = _catalog.Servers.ToList();
             var replication = Task.Run(() => _service.GetOverviewAsync(servers, _refreshCts.Token));
-            await _agent.RefreshAsync(_refreshCts.Token);
-            var (syncs, agent) = _agent.Health();
-            Current = await replication with { Syncs = syncs, SyncAgent = agent };
+            await _agents.RefreshAsync(_refreshCts.Token);
+            var (syncs, local, remote) = _agents.Health();
+            Current = await replication with { Syncs = syncs, SyncAgent = local, RemoteAgents = remote };
         }
         catch (OperationCanceledException)
         {

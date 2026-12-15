@@ -132,6 +132,7 @@
                             <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap">
                                 <Run Text="{Binding GroupTitle, Mode=OneWay}" /><Run Text=" · from " /><Run Text="{Binding Source, Mode=OneWay}" />
                             </TextBlock>
+                            <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding AgentText}" TextWrapping="Wrap" />
                             <Grid Margin="0,12,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="130" />

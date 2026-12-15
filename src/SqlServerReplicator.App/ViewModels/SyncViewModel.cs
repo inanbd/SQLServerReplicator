@@ -14,11 +14,18 @@ namespace SqlServerReplicator.App.ViewModels;
 /// <summary>One destination of a sync group, updated in place at every refresh so the list doesn't jump.</summary>
 public sealed partial class SyncDestinationRow : ObservableObject
 {
-    private SyncDestinationRow(SyncGroup group, SyncMember member)
+    private SyncDestinationRow(ISyncAgentHandle agent, SyncGroup group, SyncMember member)
     {
+        Agent = agent;
         Group = group;
         Member = member;
     }
+
+    /// <summary>The Sync Agent that runs the group.</summary>
+    public ISyncAgentHandle Agent { get; private set; }
+
+    /// <summary>"the Sync Agent on this computer" or "the Sync Agent 'Branch 1'".</summary>
+    public string AgentText => Agent.RemoteId is null ? "Run by the Sync Agent on this computer" : $"Run by the Sync Agent '{Agent.Name}' · {Agent.Location}";
 
     public SyncGroup Group { get; private set; }
     public SyncMember Member { get; private set; }
@@ -58,15 +65,16 @@ public sealed partial class SyncDestinationRow : ObservableObject
 
     public string ConflictsText => Report.Conflicts == 1 ? "1 conflict" : $"{Report.Conflicts.ToString("N0", CultureInfo.CurrentCulture)} conflicts";
 
-    public static SyncDestinationRow Create(AgentStatus status, AgentGroupStatus group, SyncMember member, DateTimeOffset now)
+    public static SyncDestinationRow Create(ISyncAgentHandle agent, AgentStatus status, AgentGroupStatus group, SyncMember member, DateTimeOffset now, bool showAgent)
     {
-        var row = new SyncDestinationRow(group.Group, member);
-        row.Update(status, group, member, now);
+        var row = new SyncDestinationRow(agent, group.Group, member);
+        row.Update(agent, status, group, member, now, showAgent);
         return row;
     }
 
-    public void Update(AgentStatus status, AgentGroupStatus group, SyncMember member, DateTimeOffset now)
+    public void Update(ISyncAgentHandle agent, AgentStatus status, AgentGroupStatus group, SyncMember member, DateTimeOffset now, bool showAgent)
     {
+        Agent = agent;
         Group = group.Group;
         Member = member;
         Report = group.Members.FirstOrDefault(m => m.MemberId == member.Id) ?? new AgentMemberStatus { MemberId = member.Id, State = member.State };
@@ -74,6 +82,11 @@ public sealed partial class SyncDestinationRow : ObservableObject
         Source = $"{source} · {Group.SourceDatabase}";
         Name = $"{AgentStatusText.ServerName(status, member.ServerId)} · {member.Database}";
         GroupDetail = $"{DirectionText} from {Source} · {IntervalText.ToLower(CultureInfo.CurrentCulture)}";
+        if (showAgent)
+        {
+            GroupDetail = $"On {(agent.RemoteId is null ? "this computer" : agent.Name)} · {GroupDetail}";
+        }
+
         NextRunText = Group.IsPaused ? "Paused" : Report.IsRunning ? "Running now" : AgentStatusText.Until(Report.NextRunUtc, now);
 
         // Every displayed value derives from the fields above.
@@ -99,10 +112,10 @@ public sealed class SyncRunRow(SyncRunResult run)
     public string Duration { get; } = $"{run.Duration.TotalSeconds:0.0} s";
 }
 
-/// <summary>The Sync Engine's groups and destinations, as the Sync Agent reports them, with actions.</summary>
+/// <summary>The Sync Engine's groups and destinations, as the Sync Agents report them, with actions.</summary>
 public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
 {
-    private readonly SyncAgentService _agent;
+    private readonly AgentDirectory _agents;
     private readonly ServerCatalog _catalog;
     private readonly WizardLauncher _launcher;
     private readonly DialogService _dialogs;
@@ -115,7 +128,7 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
     private DateTimeOffset? _historyFor;
 
     public SyncViewModel(
-        SyncAgentService agent,
+        AgentDirectory agents,
         ServerCatalog catalog,
         WizardLauncher launcher,
         DialogService dialogs,
@@ -124,7 +137,7 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
         NavigationService navigation,
         SyncConflictReader conflicts)
     {
-        _agent = agent;
+        _agents = agents;
         _catalog = catalog;
         _launcher = launcher;
         _dialogs = dialogs;
@@ -138,7 +151,7 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
                                                          r.Name.Contains(SearchText.Trim(), StringComparison.OrdinalIgnoreCase) ||
                                                          r.GroupTitle.Contains(SearchText.Trim(), StringComparison.OrdinalIgnoreCase) ||
                                                          r.Source.Contains(SearchText.Trim(), StringComparison.OrdinalIgnoreCase));
-        agent.Refreshed += (_, _) => Rebuild();
+        agents.Refreshed += (_, _) => Rebuild();
 
         // While the page is shown, check every few seconds so copies and syncs can be followed.
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
@@ -150,11 +163,12 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
                 return;
             }
 
-            await _agent.RefreshAsync();
+            await _agents.RefreshAsync();
         };
     }
 
-    public SyncAgentService Agent => _agent;
+    /// <summary>The agent on this computer, for the panel shown when no agent runs yet.</summary>
+    public SyncAgentService Agent => _agents.Local;
     public ObservableCollection<SyncDestinationRow> Items { get; } = [];
     public ICollectionView View { get; }
     public ObservableCollection<SyncRunRow> History { get; } = [];
@@ -174,11 +188,11 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
 
     public bool HasSelection => Selected is not null;
 
-    /// <summary>The agent isn't running, so the page explains that instead of listing groups.</summary>
-    public bool ShowAgentPanel => _agent.State is not (SyncAgentState.Running or SyncAgentState.Unknown);
+    /// <summary>No agent runs (and none on other servers is set up), so the page explains that instead of listing groups.</summary>
+    public bool ShowAgentPanel => !_agents.HasRemote && Agent.State is not (SyncAgentState.Running or SyncAgentState.Unknown);
 
-    /// <summary>The agent runs but has no groups yet.</summary>
-    public bool IsEmpty => _agent.IsRunning && Items.Count == 0;
+    /// <summary>An agent runs but has no groups yet.</summary>
+    public bool IsEmpty => (Agent.IsRunning || _agents.HasRemote) && Items.Count == 0;
 
     public bool HasItems => Items.Count > 0;
 
@@ -194,33 +208,34 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
     public async Task OnNavigatedToAsync()
     {
         Rebuild();
-        await _agent.RefreshAsync();
+        await _agents.RefreshAsync();
         _timer.Start();
     }
 
     private void Rebuild()
     {
         var now = DateTimeOffset.UtcNow;
-        var status = _agent.Status;
-        var wanted = status is null
-            ? []
-            : status.Groups.SelectMany(g => g.Group.Members.Select(m => (Group: g, Member: m))).ToList();
+        var showAgent = _agents.HasRemote;
+        var wanted = _agents.All
+            .Where(a => a.Status is not null)
+            .SelectMany(a => a.Status!.Groups.SelectMany(g => g.Group.Members.Select(m => (Agent: a, Status: a.Status!, Group: g, Member: m))))
+            .ToList();
 
         // Same destinations as before: update the rows in place. Otherwise rebuild the list.
-        if (status is not null && wanted.Count == Items.Count && wanted.Select(w => (w.Group.Group.Id, w.Member.Id)).SequenceEqual(Items.Select(i => i.Key)))
+        if (wanted.Count == Items.Count && wanted.Select(w => (w.Group.Group.Id, w.Member.Id)).SequenceEqual(Items.Select(i => i.Key)))
         {
             for (var i = 0; i < wanted.Count; i++)
             {
-                Items[i].Update(status, wanted[i].Group, wanted[i].Member, now);
+                Items[i].Update(wanted[i].Agent, wanted[i].Status, wanted[i].Group, wanted[i].Member, now, showAgent);
             }
         }
-        else if (status is not null || _agent.State != SyncAgentState.Running)
+        else
         {
             var selectedKey = Selected?.Key;
             Items.Clear();
-            foreach (var (group, member) in wanted)
+            foreach (var (agent, status, group, member) in wanted)
             {
-                Items.Add(SyncDestinationRow.Create(status!, group, member, now));
+                Items.Add(SyncDestinationRow.Create(agent, status, group, member, now, showAgent));
             }
 
             Selected = Items.FirstOrDefault(i => i.Key == selectedKey) ?? Items.FirstOrDefault();
@@ -240,7 +255,7 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
     private async Task LoadHistoryAsync(SyncDestinationRow? row)
     {
         var version = ++_historyVersion;
-        if (row is null || !_agent.IsRunning)
+        if (row is null || !row.Agent.IsAvailable && row.Agent.RemoteId is null)
         {
             return;
         }
@@ -249,7 +264,7 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
         IsLoadingHistory = History.Count == 0;
         try
         {
-            var runs = await _agent.Client.GetHistoryAsync(row.Group.Id, row.Member.Id, 20);
+            var runs = await row.Agent.Client.GetHistoryAsync(row.Group.Id, row.Member.Id, 20);
             if (version != _historyVersion)
             {
                 return;
@@ -280,31 +295,32 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
     }
 
     [RelayCommand]
-    private Task RefreshAsync() => _agent.RefreshAsync();
+    private Task RefreshAsync() => _agents.RefreshAsync();
 
     [RelayCommand]
     private Task NewSyncGroupAsync() => _launcher.NewSyncGroupAsync();
 
     [RelayCommand]
-    private Task InstallAgentAsync() => _agent.InstallAsync();
+    private Task InstallAgentAsync() => Agent.InstallAsync();
 
     [RelayCommand]
-    private Task StartAgentAsync() => _agent.StartAsync();
+    private Task StartAgentAsync() => Agent.StartAsync();
 
     [RelayCommand]
     private void OpenSettings() => _navigation.NavigateTo(PageKind.Settings);
 
     [RelayCommand]
     private Task SyncNowAsync(SyncDestinationRow? row) =>
-        row is null ? Task.CompletedTask : CallAgentAsync(c => c.SyncNowAsync(row.Group.Id, row.Member.Id), "Syncing now", $"{row.Name} syncs now.");
+        row is null ? Task.CompletedTask : CallAgentAsync(row, c => c.SyncNowAsync(row.Group.Id, row.Member.Id), "Syncing now", SoonText(row, $"{row.Name} syncs now."));
 
     [RelayCommand]
     private Task SyncGroupNowAsync(SyncDestinationRow? row) =>
-        row is null ? Task.CompletedTask : CallAgentAsync(c => c.SyncNowAsync(row.Group.Id), "Syncing now", $"Every destination of '{row.Group.Name}' syncs now.");
+        row is null ? Task.CompletedTask : CallAgentAsync(row, c => c.SyncNowAsync(row.Group.Id), "Syncing now",
+            SoonText(row, $"Every destination of '{row.Group.Name}' syncs now."));
 
     [RelayCommand]
     private Task PauseAsync(SyncDestinationRow? row) =>
-        row is null ? Task.CompletedTask : CallAgentAsync(c => c.SetPausedAsync(row.Group.Id, !row.IsPaused),
+        row is null ? Task.CompletedTask : CallAgentAsync(row, c => c.SetPausedAsync(row.Group.Id, !row.IsPaused),
             row.IsPaused ? "Sync resumed" : "Sync paused",
             row.IsPaused
                 ? $"'{row.Group.Name}' syncs again."
@@ -337,13 +353,13 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
             return;
         }
 
-        await CallAgentAsync(c => c.ReinitializeAsync(row.Group.Id, row.Member.Id, recreateTables), "Copying the data again",
-            $"The Sync Agent copies all the data to {row.Name} now.");
+        await CallAgentAsync(row, c => c.ReinitializeAsync(row.Group.Id, row.Member.Id, recreateTables), "Copying the data again",
+            SoonText(row, $"The Sync Agent copies all the data to {row.Name} now."));
     }
 
     [RelayCommand]
     private Task AddDestinationsAsync(SyncDestinationRow? row) =>
-        row is null ? Task.CompletedTask : _launcher.AddSyncDestinationsAsync(row.Group);
+        row is null ? Task.CompletedTask : _launcher.AddSyncDestinationsAsync(row.Group, row.Agent);
 
     [RelayCommand]
     private void ShowConflicts(SyncDestinationRow? row)
@@ -385,7 +401,7 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
             return;
         }
 
-        if (!await CallAgentAsync(c => c.SaveGroupAsync(group with { Members = group.Members.Where(m => m.Id != row.Member.Id).ToList() }, []),
+        if (!await CallAgentAsync(row, c => c.SaveGroupAsync(group with { Members = group.Members.Where(m => m.Id != row.Member.Id).ToList() }, []),
                 null, null))
         {
             return;
@@ -411,7 +427,7 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
             return;
         }
 
-        if (!await CallAgentAsync(c => c.DeleteGroupAsync(group.Id), null, null))
+        if (!await CallAgentAsync(row, c => c.DeleteGroupAsync(group.Id), null, null))
         {
             return;
         }
@@ -435,19 +451,23 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
         if (script.Steps.Count == 0)
         {
             _toast.Show(script.Title, successMessage);
-            await _agent.RefreshAsync();
+            await _agents.RefreshAsync();
             return;
         }
 
         await _actions.RunAsync(script, successMessage);
     }
 
-    /// <summary>Sends a request to the agent; failures are shown, successes optionally toasted.</summary>
-    private async Task<bool> CallAgentAsync(Func<AgentClient, Task> call, string? title, string? message)
+    /// <summary>An agent on another server picks requests up from its control database within seconds.</summary>
+    private static string SoonText(SyncDestinationRow row, string message) =>
+        row.Agent.RemoteId is null ? message : message.Replace(" now.", " within a few seconds, when its agent picks up the request.", StringComparison.Ordinal);
+
+    /// <summary>Sends a request to the agent that runs the row's group; failures are shown, successes optionally toasted.</summary>
+    private async Task<bool> CallAgentAsync(SyncDestinationRow row, Func<ISyncAgentClient, Task> call, string? title, string? message)
     {
         try
         {
-            await call(_agent.Client);
+            await call(row.Agent.Client);
             if (title is not null)
             {
                 _toast.Show(title, message ?? string.Empty);
@@ -462,7 +482,7 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
         }
         finally
         {
-            await _agent.RefreshAsync();
+            await _agents.RefreshAsync();
         }
     }
 }

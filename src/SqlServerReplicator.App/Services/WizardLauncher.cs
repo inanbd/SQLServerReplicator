@@ -51,14 +51,14 @@ public sealed class WizardLauncher(IServiceProvider services)
         ShowAsync(new EditPublicationWizard(Context, publisher, database, publication, type));
 
     public Task<bool> ReplicateDatabasesAsync(ServerRegistration? source = null) =>
-        ShowAsync(new BulkReplicationWizard(Context, Agent, source) { ShowSyncPage = ShowSyncPageAsync });
+        ShowAsync(new BulkReplicationWizard(Context, Agents, source) { ShowSyncPage = ShowSyncPageAsync });
 
     /// <summary>A new Sync Engine group, optionally from a given source database.</summary>
     public Task<bool> NewSyncGroupAsync(ServerRegistration? server = null, string? database = null) =>
-        ShowAsync(new SyncWizard(Context, Agent, server, database) { ShowSyncPage = ShowSyncPageAsync });
+        ShowAsync(new SyncWizard(Context, Agents, server, database) { ShowSyncPage = ShowSyncPageAsync });
 
-    /// <summary>More destinations for a sync group.</summary>
-    public Task<bool> AddSyncDestinationsAsync(SyncGroup group)
+    /// <summary>More destinations for a sync group, run by <paramref name="agent"/>.</summary>
+    public Task<bool> AddSyncDestinationsAsync(SyncGroup group, ISyncAgentHandle agent)
     {
         if (services.GetRequiredService<ServerCatalog>().Find(group.SourceServerId) is not { } source)
         {
@@ -67,10 +67,18 @@ public sealed class WizardLauncher(IServiceProvider services)
             return Task.FromResult(false);
         }
 
-        return ShowAsync(new SyncWizard(Context, Agent, group, source) { ShowSyncPage = ShowSyncPageAsync });
+        return ShowAsync(new SyncWizard(Context, agent, group, source) { ShowSyncPage = ShowSyncPageAsync });
     }
 
-    private SyncAgentService Agent => services.GetRequiredService<SyncAgentService>();
+    /// <summary>A Sync Agent on another server, managed through a control database.</summary>
+    public Task<bool> AddRemoteAgentAsync()
+    {
+        var packages = services.GetRequiredService<AgentPackageService>();
+        return ShowAsync(new RemoteAgentWizard(Context, Agents, services.GetRequiredService<AppSettings>(),
+            services.GetRequiredService<ISqlConnectionFactory>(), async agent => await packages.SaveAsync(agent)));
+    }
+
+    private AgentDirectory Agents => services.GetRequiredService<AgentDirectory>();
 
     private Task ShowSyncPageAsync()
     {

@@ -484,7 +484,6 @@ public sealed class ControlLink : BackgroundService
             ProtocolVersion = status.Agent.ProtocolVersion,
             Account = status.Agent.Account,
             StartedUtc = status.Agent.StartedUtc,
-            HeartbeatUtc = now,
             AppliedRevision = _applied,
             ConfigError = _configError,
             Status = json,

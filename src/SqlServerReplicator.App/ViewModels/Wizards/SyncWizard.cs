@@ -15,7 +15,7 @@ namespace SqlServerReplicator.App.ViewModels.Wizards;
 public sealed class SyncWizard : WizardViewModel
 {
     private readonly WizardContext _context;
-    private readonly SyncAgentService _agent;
+    private readonly Func<ISyncAgentHandle> _agent;
     private readonly SyncGroup? _existing;
     private readonly ServerRegistration? _existingSource;
     private readonly SyncSourceStep? _source;
@@ -26,13 +26,14 @@ public sealed class SyncWizard : WizardViewModel
     private SyncGroup? _planned;
 
     /// <summary>A new group, optionally starting from a source database.</summary>
-    public SyncWizard(WizardContext context, SyncAgentService agent, ServerRegistration? server = null, string? database = null)
+    public SyncWizard(WizardContext context, AgentDirectory agents, ServerRegistration? server = null, string? database = null)
         : base("New sync group", "Keep tables up to date in other databases with the Sync Engine. It works with every edition, Express and Azure SQL Database included.")
     {
         _context = context;
-        _agent = agent;
-        _source = new SyncSourceStep(context, agent, server, database);
-        _options = new SyncOptionsStep(agent, _source);
+        var picker = new AgentPicker(agents);
+        _agent = () => picker.Selected;
+        _source = new SyncSourceStep(context, picker, server, database);
+        _options = new SyncOptionsStep(picker, _source);
         _tables = new TablesStep(context, () => _source.SelectedServer!, () => _source.SelectedDatabase!.Name, () => TableRules.ForSync(_options.Direction),
             description: "Choose the tables to sync. Each needs a primary key. One-way groups can also filter rows and columns.");
         _destinations = new SyncDestinationsStep(context, () => SourceServer, () => SourceDatabase, () => Direction, null);
@@ -45,11 +46,11 @@ public sealed class SyncWizard : WizardViewModel
     }
 
     /// <summary>More destinations for an existing group.</summary>
-    public SyncWizard(WizardContext context, SyncAgentService agent, SyncGroup group, ServerRegistration source)
+    public SyncWizard(WizardContext context, ISyncAgentHandle agent, SyncGroup group, ServerRegistration source)
         : base($"Add destinations to '{group.Name}'", "Choose more databases to receive the group's tables. Existing destinations keep syncing.")
     {
         _context = context;
-        _agent = agent;
+        _agent = () => agent;
         _existing = group;
         _existingSource = source;
         _destinations = new SyncDestinationsStep(context, () => source, () => group.SourceDatabase, () => group.Direction, group);
@@ -73,19 +74,23 @@ public sealed class SyncWizard : WizardViewModel
     private SyncDirection Direction => _existing?.Direction ?? _options!.Direction;
     private IReadOnlyList<ArticleSelection> Tables => _existing?.Tables ?? _tables!.SelectedArticles;
 
-    private FinalAction Handover() => new(
-        "Hand the group to the Sync Agent",
-        $"This computer · {Environment.MachineName}",
-        async cancellationToken =>
-        {
-            var group = _planned ?? throw new InvalidOperationException("The plan is missing. Go back to Review and try again.");
-            var servers = group.Members.Select(m => m.ServerId).Append(group.SourceServerId).Distinct()
-                .Select(id => _context.Catalog.Find(id))
-                .OfType<ServerRegistration>()
-                .ToList();
-            await _agent.Client.SaveGroupAsync(group, servers, cancellationToken);
-        },
-        "The databases are ready, but the Sync Agent didn't take the group. Check the Sync Agent in Settings.");
+    private FinalAction Handover()
+    {
+        var agent = _agent();
+        return new FinalAction(
+            agent.RemoteId is null ? "Hand the group to the Sync Agent" : $"Hand the group to the Sync Agent '{agent.Name}'",
+            agent.Location,
+            async cancellationToken =>
+            {
+                var group = _planned ?? throw new InvalidOperationException("The plan is missing. Go back to Review and try again.");
+                var servers = group.Members.Select(m => m.ServerId).Append(group.SourceServerId).Distinct()
+                    .Select(id => _context.Catalog.Find(id))
+                    .OfType<ServerRegistration>()
+                    .ToList();
+                await agent.Client.SaveGroupAsync(group, servers, cancellationToken);
+            },
+            "The databases are ready, but the Sync Agent didn't take the group. Check the Sync Agent in Settings.");
+    }
 
     private async Task<ReviewContent> BuildAsync()
     {
@@ -98,12 +103,9 @@ public sealed class SyncWizard : WizardViewModel
         var checks = new List<PrerequisiteCheck>();
         var summary = new List<SummaryItem>();
 
-        await _agent.RefreshAsync();
-        if (!_agent.IsRunning)
-        {
-            checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, "The Sync Agent isn't running on this computer",
-                $"{_agent.Headline} Install or start it in Settings, under Sync Engine, then come back to this page."));
-        }
+        var agent = _agent();
+        await agent.RefreshAsync();
+        checks.AddRange(SyncWizardHelpers.AgentChecks(agent));
 
         // The source's table definitions decide what the destinations get.
         var (schemas, dependencies) = await WizardHelpers.OffUiThread(() =>
@@ -249,8 +251,11 @@ public sealed class SyncWizard : WizardViewModel
 
         if (usesWindowsSignIn)
         {
-            checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "The Sync Agent signs in to Windows-authenticated servers as this computer's account",
-                _agent.AccountNote));
+            checks.Add(new PrerequisiteCheck(CheckSeverity.Info,
+                agent.RemoteId is null
+                    ? "The Sync Agent signs in to Windows-authenticated servers as this computer's account"
+                    : "The Sync Agent signs in to Windows-authenticated servers as its server's account",
+                agent.AccountNote));
         }
 
         foreach (var used in members.Select(m => _context.Catalog.Find(m.ServerId)).Append(server).OfType<ServerRegistration>().DistinctBy(s => s.Id))
@@ -264,7 +269,9 @@ public sealed class SyncWizard : WizardViewModel
         if (_existing is null)
         {
             summary.Add(new("Group name", GroupName));
-            summary.Add(new("Runs", $"{SyncOptionsStep.DescribeInterval(IntervalSeconds)}, by the Sync Agent on this computer"));
+            summary.Add(new("Runs", agent.RemoteId is null
+                ? $"{SyncOptionsStep.DescribeInterval(IntervalSeconds)}, by the Sync Agent on this computer"
+                : $"{SyncOptionsStep.DescribeInterval(IntervalSeconds)}, by the Sync Agent '{agent.Name}' ({agent.Location})"));
             summary.Add(new("Offline limit", $"Changes are kept {RetentionDays} day(s); a destination that misses more must be copied again"));
         }
 
@@ -301,6 +308,33 @@ internal static class SyncWizardHelpers
 
     public static bool UsesWindowsSignIn(ServerRegistration server) =>
         server.Authentication is AuthenticationKind.Windows or AuthenticationKind.EntraIntegrated;
+
+    /// <summary>Whether the agent that will run a group can take it, as Review checks.</summary>
+    public static IEnumerable<PrerequisiteCheck> AgentChecks(ISyncAgentHandle agent)
+    {
+        switch (agent)
+        {
+            case SyncAgentService local when local.Info?.ManagedBy is { } managedBy:
+                yield return new PrerequisiteCheck(CheckSeverity.Blocker, "The Sync Agent on this computer is managed from another computer",
+                    $"It takes its sync groups from {managedBy}. Choose another agent, or set up the group in the app that manages it.");
+                break;
+            case SyncAgentService { IsRunning: false } local:
+                yield return new PrerequisiteCheck(CheckSeverity.Blocker, "The Sync Agent isn't running on this computer",
+                    $"{local.Headline} Install or start it in Settings, under Sync Engine, then come back to this page.");
+                break;
+            case RemoteAgentHandle { IsAvailable: false } remote:
+                yield return new PrerequisiteCheck(CheckSeverity.Blocker, $"The Sync Agent '{remote.Name}' can't take changes now", remote.Headline);
+                break;
+            case RemoteAgentHandle { HasReported: false } remote:
+                yield return new PrerequisiteCheck(CheckSeverity.Warning, $"The Sync Agent '{remote.Name}' isn't installed yet",
+                    "The group waits in its control database and starts when the agent is installed on its server. Save its package in Settings.");
+                break;
+            case RemoteAgentHandle { IsLate: true } remote:
+                yield return new PrerequisiteCheck(CheckSeverity.Warning, $"The Sync Agent '{remote.Name}' hasn't reported for a while",
+                    $"{remote.Headline} The group waits in the control database until the agent picks it up.");
+                break;
+        }
+    }
 }
 
 /// <summary>The source database, and the Sync Agent that will run the group.</summary>
@@ -309,18 +343,19 @@ public sealed partial class SyncSourceStep : WizardStep
     private readonly WizardContext _context;
     private readonly string? _preselectedDatabase;
 
-    public SyncSourceStep(WizardContext context, SyncAgentService agent, ServerRegistration? server, string? database)
+    public SyncSourceStep(WizardContext context, AgentPicker agents, ServerRegistration? server, string? database)
     {
         _context = context;
         _preselectedDatabase = database;
         _selectedServer = server;
-        Agent = agent;
+        Agents = agents;
+        agents.Changed += (_, _) => Validate();
     }
 
     public override string Title => "Source";
     public override string Description => "Which database holds the tables to sync? Changes are read from it with SQL Server Change Tracking.";
 
-    public SyncAgentService Agent { get; }
+    public AgentPicker Agents { get; }
     public ObservableCollection<ServerRegistration> Servers => _context.Catalog.Servers;
     public ObservableCollection<DatabaseChoice> Databases { get; } = [];
     public ObservableCollection<PrerequisiteCheck> Checks { get; } = [];
@@ -335,7 +370,7 @@ public sealed partial class SyncSourceStep : WizardStep
 
     public override async Task OnEnterAsync()
     {
-        await Agent.RefreshAsync();
+        await Agents.RefreshAsync();
         if (SelectedServer is not null && Info is null)
         {
             await LoadServerAsync();
@@ -349,14 +384,14 @@ public sealed partial class SyncSourceStep : WizardStep
     [RelayCommand]
     private async Task InstallAgentAsync()
     {
-        await Agent.InstallAsync();
+        await Agents.Local.InstallAsync();
         Validate();
     }
 
     [RelayCommand]
     private async Task StartAgentAsync()
     {
-        await Agent.StartAsync();
+        await Agents.Local.StartAsync();
         Validate();
     }
 
@@ -419,9 +454,9 @@ public sealed partial class SyncSourceStep : WizardStep
 
     protected override string? GetProblem()
     {
-        if (!Agent.IsRunning)
+        if (Agents.Problem is { } agent)
         {
-            return Agent.State == SyncAgentState.Unknown ? "Checking the Sync Agent…" : "The Sync Agent must be running on this computer; see above.";
+            return agent;
         }
 
         if (SelectedServer is null)
@@ -456,13 +491,13 @@ public sealed partial class SyncSourceStep : WizardStep
 /// <summary>One-way or two-way, the conflict rule, the group's name and how often it runs.</summary>
 public sealed partial class SyncOptionsStep : WizardStep
 {
-    private readonly SyncAgentService _agent;
+    private readonly AgentPicker _agents;
     private readonly SyncSourceStep _source;
     private string? _suggestedName;
 
-    public SyncOptionsStep(SyncAgentService agent, SyncSourceStep source)
+    public SyncOptionsStep(AgentPicker agents, SyncSourceStep source)
     {
-        _agent = agent;
+        _agents = agents;
         _source = source;
     }
 
@@ -560,9 +595,9 @@ public sealed partial class SyncOptionsStep : WizardStep
             return "Use a name of at most 128 characters.";
         }
 
-        if (_agent.Status?.Groups.Any(g => string.Equals(g.Group.Name, name, StringComparison.OrdinalIgnoreCase)) == true)
+        if (_agents.Selected.Status?.Groups.Any(g => string.Equals(g.Group.Name, name, StringComparison.OrdinalIgnoreCase)) == true)
         {
-            return "A sync group with this name already exists. Choose another name.";
+            return "This Sync Agent already has a sync group with this name. Choose another name.";
         }
 
         return ParseRetentionDays() is null

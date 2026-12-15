@@ -15,19 +15,19 @@ namespace SqlServerReplicator.App.ViewModels.Wizards;
 public sealed class BulkReplicationWizard : WizardViewModel
 {
     private readonly WizardContext _context;
-    private readonly SyncAgentService _agent;
+    private readonly AgentPicker _agents;
     private readonly BulkSourceStep _source;
     private readonly BulkDestinationStep _destinations;
     private readonly BulkOptionsStep _options;
     private readonly ReviewStep _review;
     private IReadOnlyList<SyncGroup> _plannedGroups = [];
 
-    public BulkReplicationWizard(WizardContext context, SyncAgentService agent, ServerRegistration? source)
+    public BulkReplicationWizard(WizardContext context, AgentDirectory agents, ServerRegistration? source)
         : base("Replicate databases", "Copy one or many databases to other servers and keep them in sync.")
     {
         _context = context;
-        _agent = agent;
-        _source = new BulkSourceStep(context, agent, source);
+        _agents = new AgentPicker(agents);
+        _source = new BulkSourceStep(context, _agents, source);
         _destinations = new BulkDestinationStep(context, _source);
         _options = new BulkOptionsStep(_source, _destinations);
         _review = new ReviewStep("Start replication", BuildAsync, context.Dialogs);
@@ -45,22 +45,26 @@ public sealed class BulkReplicationWizard : WizardViewModel
 
     protected override Task OnFollowUpAsync() => ShowSyncPage?.Invoke() ?? Task.CompletedTask;
 
-    private FinalAction Handover() => new(
-        _plannedGroups.Count == 1 ? "Hand the sync group to the Sync Agent" : $"Hand the {_plannedGroups.Count} sync groups to the Sync Agent",
-        $"This computer · {Environment.MachineName}",
-        async cancellationToken =>
-        {
-            foreach (var group in _plannedGroups)
+    private FinalAction Handover()
+    {
+        var agent = _agents.Selected;
+        return new FinalAction(
+            _plannedGroups.Count == 1 ? "Hand the sync group to the Sync Agent" : $"Hand the {_plannedGroups.Count} sync groups to the Sync Agent",
+            agent.Location,
+            async cancellationToken =>
             {
-                var servers = group.Members.Select(m => m.ServerId).Append(group.SourceServerId).Distinct()
-                    .Select(id => _context.Catalog.Find(id))
-                    .OfType<ServerRegistration>()
-                    .ToList();
-                await _agent.Client.SaveGroupAsync(group, servers, cancellationToken);
-            }
-        },
-        "The databases are ready, but the Sync Agent didn't take every group. Check the Sync Agent in Settings, then run the wizard again: the steps that already ran are safe to repeat.",
-        "The Sync Agent now copies the data to each destination and then keeps it up to date. Follow its progress on the Sync page.");
+                foreach (var group in _plannedGroups)
+                {
+                    var servers = group.Members.Select(m => m.ServerId).Append(group.SourceServerId).Distinct()
+                        .Select(id => _context.Catalog.Find(id))
+                        .OfType<ServerRegistration>()
+                        .ToList();
+                    await agent.Client.SaveGroupAsync(group, servers, cancellationToken);
+                }
+            },
+            "The databases are ready, but the Sync Agent didn't take every group. Check the Sync Agent in Settings, then run the wizard again: the steps that already ran are safe to repeat.",
+            "The Sync Agent now copies the data to each destination and then keeps it up to date. Follow its progress on the Sync page.");
+    }
 
     private Task<ReviewContent> BuildAsync() => _source.UsesSyncEngine ? BuildSyncAsync() : BuildReplicationAsync();
 
@@ -189,12 +193,9 @@ public sealed class BulkReplicationWizard : WizardViewModel
         var groups = new List<SyncGroup>();
         var retention = _options.RetentionDaysValue;
 
-        await _agent.RefreshAsync();
-        if (!_agent.IsRunning)
-        {
-            checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, "The Sync Agent isn't running on this computer",
-                $"{_agent.Headline} Install or start it on the Source page or in Settings, then come back to this page."));
-        }
+        var agent = _agents.Selected;
+        await agent.RefreshAsync();
+        checks.AddRange(SyncWizardHelpers.AgentChecks(agent));
 
         // Destination servers are inspected once, not once per database.
         var destinations = new List<(DestinationItem Item, ServerInfo Info)>();
@@ -203,7 +204,7 @@ public sealed class BulkReplicationWizard : WizardViewModel
             destinations.Add((destination, await _context.Catalog.InspectAsync(destination.Server)));
         }
 
-        var takenNames = new HashSet<string>(_agent.Status?.Groups.Select(g => g.Group.Name) ?? [], StringComparer.OrdinalIgnoreCase);
+        var takenNames = new HashSet<string>(agent.Status?.Groups.Select(g => g.Group.Name) ?? [], StringComparer.OrdinalIgnoreCase);
         var tableCount = 0;
         foreach (var database in _source.SelectedDatabases)
         {
@@ -321,8 +322,11 @@ public sealed class BulkReplicationWizard : WizardViewModel
 
         if (used.Any(SyncWizardHelpers.UsesWindowsSignIn))
         {
-            checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "The Sync Agent signs in to Windows-authenticated servers as this computer's account",
-                _agent.AccountNote));
+            checks.Add(new PrerequisiteCheck(CheckSeverity.Info,
+                agent.RemoteId is null
+                    ? "The Sync Agent signs in to Windows-authenticated servers as this computer's account"
+                    : "The Sync Agent signs in to Windows-authenticated servers as its server's account",
+                agent.AccountNote));
         }
 
         var summary = new List<SummaryItem>
@@ -419,15 +423,16 @@ public sealed partial class BulkSourceStep : WizardStep
 {
     private readonly WizardContext _context;
 
-    public BulkSourceStep(WizardContext context, SyncAgentService agent, ServerRegistration? source)
+    public BulkSourceStep(WizardContext context, AgentPicker agents, ServerRegistration? source)
     {
         _context = context;
-        Agent = agent;
+        Agents = agents;
+        agents.Changed += (_, _) => Validate();
         _selectedServer = source;
         BuildModes(null);
     }
 
-    public SyncAgentService Agent { get; }
+    public AgentPicker Agents { get; }
 
     public override string Title => "Source";
     public override string Description => "Choose the server and the databases to replicate.";
@@ -483,7 +488,7 @@ public sealed partial class BulkSourceStep : WizardStep
 
     public override async Task OnEnterAsync()
     {
-        await Agent.RefreshAsync();
+        await Agents.RefreshAsync();
         if (SelectedServer is not null && Info is null)
         {
             await LoadServerAsync();
@@ -507,14 +512,14 @@ public sealed partial class BulkSourceStep : WizardStep
     [RelayCommand]
     private async Task InstallAgentAsync()
     {
-        await Agent.InstallAsync();
+        await Agents.Local.InstallAsync();
         Validate();
     }
 
     [RelayCommand]
     private async Task StartAgentAsync()
     {
-        await Agent.StartAsync();
+        await Agents.Local.StartAsync();
         Validate();
     }
 
@@ -649,9 +654,9 @@ public sealed partial class BulkSourceStep : WizardStep
             return "Connecting…";
         }
 
-        if (UsesSyncEngine && !Agent.IsRunning)
+        if (UsesSyncEngine && Agents.Problem is { } agent)
         {
-            return "The Sync Engine needs the Sync Agent running on this computer; see above.";
+            return agent;
         }
 
         if (Checks.Any(c => c.IsBlocking))
