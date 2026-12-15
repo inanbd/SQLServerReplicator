@@ -37,7 +37,7 @@ public sealed record MemberRecord
 /// </summary>
 public sealed class AgentStore(string databasePath, ICredentialProtector protector)
 {
-    private const int SchemaVersion = 1;
+    private const int SchemaVersion = 2;
 
     private readonly string _connectionString = new SqliteConnectionStringBuilder
     {
@@ -78,6 +78,38 @@ public sealed class AgentStore(string databasePath, ICredentialProtector protect
                 CREATE INDEX IF NOT EXISTS ix_runs_member ON runs (group_id, member_id, id);
                 PRAGMA user_version = 1;
                 """, null, cancellationToken);
+        }
+
+        if (version < 2)
+        {
+            await ExecAsync(connection,
+                """
+                CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+                PRAGMA user_version = 2;
+                """, null, cancellationToken);
+        }
+    }
+
+    /// <summary>A value the agent keeps for itself, such as the newest settings revision it applied.</summary>
+    public async Task<string?> GetSettingAsync(string name, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        return await ScalarAsync(connection, "SELECT value FROM settings WHERE name = $name;", [("$name", name)], cancellationToken) as string;
+    }
+
+    /// <summary>Stores a value; null removes it.</summary>
+    public async Task SetSettingAsync(string name, string? value, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        if (value is null)
+        {
+            await ExecAsync(connection, "DELETE FROM settings WHERE name = $name;", [("$name", name)], cancellationToken);
+        }
+        else
+        {
+            await ExecAsync(connection,
+                "INSERT INTO settings (name, value) VALUES ($name, $value) ON CONFLICT (name) DO UPDATE SET value = excluded.value;",
+                [("$name", name), ("$value", value)], cancellationToken);
         }
     }
 
@@ -244,6 +276,29 @@ public sealed class AgentStore(string databasePath, ICredentialProtector protect
         }
 
         return runs;
+    }
+
+    /// <summary>Runs recorded after the one numbered <paramref name="afterId"/>, oldest first, with their numbers.</summary>
+    public async Task<IReadOnlyList<(long Id, SyncRunResult Run)>> GetRunsAfterAsync(long afterId, int count, CancellationToken cancellationToken)
+    {
+        var runs = new List<(long, SyncRunResult)>();
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = Command(connection, "SELECT id, json FROM runs WHERE id > $after ORDER BY id LIMIT $count;",
+            [("$after", afterId), ("$count", Math.Clamp(count, 1, 1000))]);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            runs.Add((reader.GetInt64(0), JsonSerializer.Deserialize<SyncRunResult>(reader.GetString(1), AgentProtocol.Json)!));
+        }
+
+        return runs;
+    }
+
+    /// <summary>The number of the newest run recorded; 0 when there is none.</summary>
+    public async Task<long> GetLastRunIdAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        return Convert.ToInt64(await ScalarAsync(connection, "SELECT COALESCE(MAX(id), 0) FROM runs;", null, cancellationToken), CultureInfo.InvariantCulture);
     }
 
     /// <summary>Deletes runs that finished before <paramref name="before"/>.</summary>

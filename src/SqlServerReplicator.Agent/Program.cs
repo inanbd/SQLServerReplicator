@@ -1,10 +1,13 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using SqlServerReplicator.Agent;
 using SqlServerReplicator.Storage;
 
 // SQL Server Replicator Agent: runs the sync groups as a Windows service.
 //   SqlServerReplicator.Agent.exe                      run (as the service, or in a console for troubleshooting)
 //   SqlServerReplicator.Agent.exe install --allow-user <SID> [--result <file>]
+//   SqlServerReplicator.Agent.exe install --join <join.json> [--replace]    (managed through a control database)
 //   SqlServerReplicator.Agent.exe start [--result <file>]
 //   SqlServerReplicator.Agent.exe uninstall [--remove-data] [--result <file>]
 if (!OperatingSystem.IsWindows())
@@ -29,11 +32,20 @@ catch (UnauthorizedAccessException)
     return 5;
 }
 
+// The installer can't encrypt for the service's account, so it leaves a join file for the service to take in.
+var protector = new DpapiCredentialProtector(DpapiCredentialProtector.AgentPurpose);
+var (settings, joined) = AgentSettings.TakeInPendingJoin(dataFolder, protector);
 var options = new AgentOptions
 {
     DataFolder = dataFolder,
-    AllowedUserSids = AgentSettings.Read(dataFolder).AllowedUserSids,
+    AllowedUserSids = settings.AllowedUserSids,
+    Control = settings.Control,
 };
-using var host = AgentHost.Build(options, new DpapiCredentialProtector(DpapiCredentialProtector.AgentPurpose), args);
+using var host = AgentHost.Build(options, protector, args);
+if (joined is not null)
+{
+    host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("SqlServerReplicator.Agent").LogInformation("{Message}", joined);
+}
+
 await host.RunAsync();
 return 0;

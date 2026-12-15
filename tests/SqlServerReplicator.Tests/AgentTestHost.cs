@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using SqlServerReplicator.Agent;
@@ -22,15 +23,23 @@ internal sealed class AgentTestHost : IAsyncDisposable
 
     public AgentClient Client { get; }
 
-    public static async Task<AgentTestHost> StartAsync(string dataFolder, string pipeName, ConcurrentQueue<string> log)
+    public IServiceProvider Services => _host.Services;
+
+    /// <summary>The stand-in for DPAPI the test agents encrypt with.</summary>
+    public static ICredentialProtector Protector { get; } = new ReversingProtector();
+
+    public static async Task<AgentTestHost> StartAsync(
+        string dataFolder, string pipeName, ConcurrentQueue<string> log, Func<AgentOptions, AgentOptions>? configure = null,
+        Action<IServiceCollection>? services = null)
     {
         var options = new AgentOptions { DataFolder = dataFolder, PipeName = pipeName };
-        var host = AgentHost.Build(options, new ReversingProtector(), logging: builder =>
+        options = configure?.Invoke(options) ?? options;
+        var host = AgentHost.Build(options, Protector, logging: builder =>
         {
             builder.ClearProviders();
             builder.SetMinimumLevel(LogLevel.Debug);
             builder.AddProvider(new QueueLoggerProvider(log));
-        });
+        }, services: services);
         await host.StartAsync();
         await ((SyncAgent)host.Services.GetService(typeof(SyncAgent))!).Ready;
         return new AgentTestHost(host, pipeName);

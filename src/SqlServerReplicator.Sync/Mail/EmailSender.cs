@@ -3,10 +3,16 @@ using MailKit.Security;
 using MimeKit;
 using SqlServerReplicator.Core.Alerts;
 
-namespace SqlServerReplicator.App.Services;
+namespace SqlServerReplicator.Sync.Mail;
+
+/// <summary>Sends alert emails.</summary>
+public interface IEmailSender
+{
+    Task SendAsync(EmailSettings settings, AlertEmail email, CancellationToken cancellationToken = default);
+}
 
 /// <summary>Sends alert emails through the person's own mail server.</summary>
-public sealed class EmailSender
+public sealed class EmailSender : IEmailSender
 {
     public async Task SendAsync(EmailSettings settings, AlertEmail email, CancellationToken cancellationToken = default)
     {

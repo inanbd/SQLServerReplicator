@@ -29,7 +29,7 @@ public sealed class AgentUnavailableException(string message, Exception? innerEx
 public sealed class AgentRequestException(string message) : Exception(message);
 
 /// <summary>Talks to the Sync Agent on this computer.</summary>
-public sealed class AgentClient(AgentClientOptions? options = null)
+public sealed class AgentClient(AgentClientOptions? options = null) : ISyncAgentClient
 {
     private readonly AgentClientOptions _options = options ?? new AgentClientOptions();
 

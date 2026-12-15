@@ -59,6 +59,12 @@ public sealed record AgentInfo
     /// <summary>The Windows account the agent runs as; Windows sign-ins to SQL Server use it.</summary>
     public required string Account { get; init; }
     public required DateTimeOffset StartedUtc { get; init; }
+
+    /// <summary>
+    /// Where the agent takes its settings from when it's managed from another computer, e.g.
+    /// "ReplicatorControl on SQL01"; null when the app on this computer manages it.
+    /// </summary>
+    public string? ManagedBy { get; init; }
 }
 
 /// <summary>A server the agent connects to, without its password.</summary>
