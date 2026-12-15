@@ -178,7 +178,7 @@
                 <ListBox ItemTemplate="{StaticResource ChoiceTemplate}" ItemsSource="{Binding LocationOptions}" SelectedValue="{Binding Location}"
                          SelectedValuePath="Value" Style="{StaticResource ChoiceList}" />
                 <StackPanel Margin="32,0,0,0" Visibility="{Binding IsRemote, Converter={StaticResource BoolToVisibility}}">
-                    <ComboBox MinWidth="360" HorizontalAlignment="Left" ItemTemplate="{StaticResource ServerTemplate}" ItemsSource="{Binding OtherServers}"
+                    <ComboBox MinWidth="360" HorizontalAlignment="Left" AutomationProperties.Name="Distributor" ItemTemplate="{StaticResource ServerTemplate}" ItemsSource="{Binding OtherServers}"
                               SelectedItem="{Binding Distributor}" />
                     <TextBlock Style="{StaticResource Hint}"
                                Text="If that server isn't a distributor yet, it is set up as one first. Missing from the list? Add it on the Servers page." />
@@ -569,7 +569,7 @@
                                     </StackPanel>
                                     <ui:Button Grid.Column="2" VerticalAlignment="Center" Appearance="Transparent"
                                                Command="{Binding DataContext.RemoveNodeCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                               CommandParameter="{Binding}" Icon="{ui:SymbolIcon Dismiss24}" ToolTip="Remove this node" />
+                                               CommandParameter="{Binding}" Icon="{ui:SymbolIcon Dismiss24}" ToolTip="Remove this node" AutomationProperties.Name="Remove this node" />
                                 </Grid>
                             </Border>
                         </DataTemplate>
@@ -1296,7 +1296,7 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="100" />
                         </Grid.ColumnDefinitions>
-                        <ui:TextBox PlaceholderText="smtp.example.com" Text="{Binding MailServer, UpdateSourceTrigger=PropertyChanged}" />
+                        <ui:TextBox AutomationProperties.Name="Mail server" PlaceholderText="smtp.example.com" Text="{Binding MailServer, UpdateSourceTrigger=PropertyChanged}" />
                         <ui:TextBox Grid.Column="1" Margin="8,0,0,0" PlaceholderText="Port" Text="{Binding Port, UpdateSourceTrigger=PropertyChanged}" />
                     </Grid>
                     <CheckBox Margin="0,8,0,0" Content="Use an encrypted connection (SSL/TLS)" IsChecked="{Binding EnableSsl}" />
@@ -1390,7 +1390,7 @@
                     </StackPanel>
                 </Grid>
             </StackPanel>
-            <TextBox Grid.Row="1" MinHeight="160" Style="{StaticResource Mono}" Text="{Binding ScriptText, Mode=OneWay}"
+            <TextBox Grid.Row="1" MinHeight="160" AutomationProperties.Name="Script" Style="{StaticResource Mono}" Text="{Binding ScriptText, Mode=OneWay}"
                      Visibility="{Binding HasScript, Converter={StaticResource BoolToVisibility}}" />
         </Grid>
     </DataTemplate>
@@ -1457,7 +1457,7 @@
             <Expander Grid.Row="3" Margin="0,12,0,0" Header="Technical log" Visibility="{Binding IsFinished, Converter={StaticResource BoolToVisibility}}">
                 <StackPanel>
                     <ui:Button Margin="0,0,0,8" HorizontalAlignment="Right" Command="{Binding CopyLogCommand}" Content="Copy log" Icon="{ui:SymbolIcon Copy24}" />
-                    <TextBox MaxHeight="200" Style="{StaticResource Mono}" Text="{Binding Log, Mode=OneWay}" />
+                    <TextBox MaxHeight="200" AutomationProperties.Name="Log" Style="{StaticResource Mono}" Text="{Binding Log, Mode=OneWay}" />
                 </StackPanel>
             </Expander>
         </Grid>

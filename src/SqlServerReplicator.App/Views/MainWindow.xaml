@@ -39,6 +39,7 @@
             <DockPanel Grid.Column="0" Margin="12,8,8,12">
                 <Button
                     x:Name="SettingsButton"
+                    AutomationProperties.Name="Settings"
                     Margin="0,8,0,0"
                     HorizontalAlignment="Stretch"
                     HorizontalContentAlignment="Stretch"

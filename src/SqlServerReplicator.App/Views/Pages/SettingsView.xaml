@@ -30,7 +30,7 @@
                         <TextBlock Style="{StaticResource Hint}" Text="Choose light or dark, or follow Windows." />
                     </StackPanel>
                 </ui:CardControl.Header>
-                <ComboBox MinWidth="200" DisplayMemberPath="Title" ItemsSource="{Binding Themes}" SelectedValue="{Binding SelectedTheme}" SelectedValuePath="Value" />
+                <ComboBox MinWidth="200" AutomationProperties.Name="Appearance" DisplayMemberPath="Title" ItemsSource="{Binding Themes}" SelectedValue="{Binding SelectedTheme}" SelectedValuePath="Value" />
             </ui:CardControl>
 
             <ui:CardControl Margin="0,8,0,0" Icon="{ui:SymbolIcon ArrowSync24}">
@@ -40,7 +40,7 @@
                         <TextBlock Style="{StaticResource Hint}" Text="How often the dashboard asks your distributors for the latest replication status." />
                     </StackPanel>
                 </ui:CardControl.Header>
-                <ComboBox MinWidth="200" DisplayMemberPath="Title" ItemsSource="{Binding RefreshIntervals}" SelectedValue="{Binding RefreshSeconds}" SelectedValuePath="Value" />
+                <ComboBox MinWidth="200" AutomationProperties.Name="Refresh status" DisplayMemberPath="Title" ItemsSource="{Binding RefreshIntervals}" SelectedValue="{Binding RefreshSeconds}" SelectedValuePath="Value" />
             </ui:CardControl>
 
             <ui:CardControl Margin="0,8,0,0" Icon="{ui:SymbolIcon Folder24}">
@@ -264,7 +264,7 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="90" />
                         </Grid.ColumnDefinitions>
-                        <ui:TextBox PlaceholderText="smtp.example.com" Text="{Binding EmailHost, UpdateSourceTrigger=PropertyChanged}" />
+                        <ui:TextBox AutomationProperties.Name="Mail server" PlaceholderText="smtp.example.com" Text="{Binding EmailHost, UpdateSourceTrigger=PropertyChanged}" />
                         <ui:TextBox Grid.Column="1" Margin="8,0,0,0" PlaceholderText="Port" Text="{Binding EmailPort, UpdateSourceTrigger=PropertyChanged}" ToolTip="Usually 587, or 465 for SSL/TLS, or 25 for a relay" />
                     </Grid>
                     <TextBlock Grid.Row="1" Margin="0,0,12,0" VerticalAlignment="Center" Text="Security" />
@@ -400,7 +400,7 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <ui:TextBox PlaceholderText="https://… or \\server\share\folder" Text="{Binding UpdateSourceText, UpdateSourceTrigger=PropertyChanged}" />
+                        <ui:TextBox AutomationProperties.Name="Update location" PlaceholderText="https://… or \\server\share\folder" Text="{Binding UpdateSourceText, UpdateSourceTrigger=PropertyChanged}" />
                         <ui:Button Grid.Column="1" Margin="8,0,0,0" Command="{Binding SaveUpdateSourceCommand}" Content="Save" Icon="{ui:SymbolIcon Save24}" />
                     </Grid>
                     <TextBlock Margin="0,4,0,0" Style="{StaticResource Hint}" Foreground="{DynamicResource SystemFillColorCautionBrush}" Text="{Binding UpdateSourceProblem}"

@@ -136,7 +136,9 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
     /// <summary>Which Windows account signs in to SQL Server when a server uses Windows sign-in.</summary>
     public string AccountNote =>
         $"The agent runs as {(Info?.Account is { Length: > 0 } account ? account : @"NT AUTHORITY\SYSTEM")}. Servers that use Windows sign-in see it as that account on this computer, " +
-        $"and as {Environment.UserDomainName}\\{Environment.MachineName}$ on other computers in the domain. Give that account access, or use SQL Server sign-ins.";
+        (ComputerDomain.Name is { } domain
+            ? $"and as {domain}\\{Environment.MachineName}$ on other computers in the domain. Give that account access, or use SQL Server sign-ins."
+            : "but this computer isn't in a domain, so servers on other computers can't accept the agent's Windows sign-in. Use SQL Server sign-ins for them.");
 
     /// <summary>Checks the service and, when it runs, reads the agent's status.</summary>
     public async Task<AgentStatus?> RefreshAsync(CancellationToken cancellationToken = default)

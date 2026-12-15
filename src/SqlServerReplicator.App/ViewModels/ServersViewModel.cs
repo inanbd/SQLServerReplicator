@@ -83,16 +83,13 @@ public sealed partial class ServerItemViewModel(ServerRegistration registration)
                 roles.Add(subscribed == 1 ? "Receives 1 database" : $"Receives {subscribed} databases");
             }
 
-            if (Info.AgentState == AgentServiceState.Stopped)
-            {
-                roles.Add("SQL Server Agent stopped");
-            }
-
+            // SQL Server Agent has its own row next to this one.
             return roles.Count == 0 ? "Not replicating yet" : string.Join(" · ", roles);
         }
     }
 
-    public string CapabilityText => Info is null ? string.Empty : ServerEditorViewModel.DescribeRoles(Info);
+    /// <summary>What the server can do, without the version and name, which have their own rows.</summary>
+    public string CapabilityText => Info is null ? string.Empty : ServerEditorViewModel.DescribeRoles(Info, includeVersion: false);
 
     public IReadOnlyList<DatabaseInfo> UserDatabases => Info?.Databases.Where(d => d.IsUserDatabase).ToList() ?? [];
 
