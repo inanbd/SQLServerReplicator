@@ -5,10 +5,15 @@ using SqlServerReplicator.SqlServer;
 
 namespace SqlServerReplicator.App.ViewModels.Wizards;
 
-public sealed partial class ExecutionItem(ScriptStep step) : ObservableObject
+public sealed partial class ExecutionItem(string description, string location) : ObservableObject
 {
-    public string Description { get; } = step.Description;
-    public string Location { get; } = $"{step.Target.DisplayName} · {step.Database}";
+    public ExecutionItem(ScriptStep step)
+        : this(step.Description, $"{step.Target.DisplayName} · {step.Database}")
+    {
+    }
+
+    public string Description { get; } = description;
+    public string Location { get; } = location;
 
     [ObservableProperty]
     private StepState _state = StepState.Pending;
@@ -20,12 +25,16 @@ public sealed partial class ExecutionItem(ScriptStep step) : ObservableObject
     private string? _duration;
 }
 
+/// <summary>Work that follows a successful script, shown as one more step, e.g. handing a sync group to the Sync Agent.</summary>
+public sealed record FinalAction(string Description, string Location, Func<CancellationToken, Task> RunAsync, string FailureAdvice);
+
 /// <summary>Runs the reviewed script and shows each step's progress.</summary>
 public sealed partial class ExecutionStep(
     ScriptExecutionService execution,
     Func<ReplicationScript?> scriptProvider,
     string successTitle,
-    string successMessage) : WizardStep
+    string successMessage,
+    FinalAction? finalAction = null) : WizardStep
 {
     private CancellationTokenSource? _cts;
 
@@ -77,6 +86,12 @@ public sealed partial class ExecutionStep(
             Items.Add(new ExecutionItem(step));
         }
 
+        var final = finalAction is null ? null : new ExecutionItem(finalAction.Description, finalAction.Location);
+        if (final is not null)
+        {
+            Items.Add(final);
+        }
+
         IsRunning = true;
         StatusText = $"Running step 1 of {Items.Count}…";
         Wizard?.RefreshCommands();
@@ -97,6 +112,11 @@ public sealed partial class ExecutionStep(
         });
 
         var result = await execution.RunAsync(script, progress, _cts.Token);
+        if (final is not null)
+        {
+            result = await RunFinalAsync(final, result);
+        }
+
         Log = result.Log;
         Succeeded = result.Succeeded;
         IsRunning = false;
@@ -118,12 +138,53 @@ public sealed partial class ExecutionStep(
         else
         {
             ResultTitle = "Something went wrong";
-            ResultMessage = result.ErrorMessage + "\n\nSteps that already ran were not undone. Fix the cause and run the wizard again, or remove the partly created objects from the Publications or Subscriptions page.";
+            ResultMessage = result.ErrorMessage + (finalAction is null
+                ? "\n\nSteps that already ran were not undone. Fix the cause and run the wizard again, or remove the partly created objects from the Publications or Subscriptions page."
+                : "\n\nSteps that already ran were not undone. They can safely run again, so fix the cause and run the wizard again.");
             StatusText = "Stopped because of an error.";
         }
 
         Wizard?.RefreshCommands();
         Completed?.Invoke(this, result);
+    }
+
+    private async Task<ScriptRunResult> RunFinalAsync(ExecutionItem item, ScriptRunResult result)
+    {
+        if (!result.Succeeded)
+        {
+            item.State = StepState.Skipped;
+            return result;
+        }
+
+        item.State = StepState.Running;
+        StatusText = $"Running step {Items.Count} of {Items.Count}: {item.Description}";
+        var started = DateTimeOffset.UtcNow;
+        try
+        {
+            await finalAction!.RunAsync(_cts!.Token);
+            item.State = StepState.Succeeded;
+            return result;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !_cts!.IsCancellationRequested)
+        {
+            item.State = StepState.Failed;
+            item.Message = ex.Message;
+            return result with
+            {
+                Succeeded = false,
+                ErrorMessage = $"{ex.Message} {finalAction!.FailureAdvice}",
+                Log = result.Log + $"\n{item.Description}: {ex.Message}",
+            };
+        }
+        catch (OperationCanceledException)
+        {
+            item.State = StepState.Skipped;
+            return result with { Succeeded = false, Cancelled = true };
+        }
+        finally
+        {
+            item.Duration = $"{(DateTimeOffset.UtcNow - started).TotalSeconds:0.0} s";
+        }
     }
 
     public void RequestCancel()

@@ -1,0 +1,142 @@
+<ui:FluentWindow
+    x:Class="SqlServerReplicator.App.Views.SyncConflictsWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    xmlns:vm="clr-namespace:SqlServerReplicator.App.ViewModels"
+    Title="{Binding WindowTitle}"
+    Width="1000"
+    Height="660"
+    MinWidth="720"
+    MinHeight="440"
+    d:DataContext="{d:DesignInstance Type=vm:SyncConflictsViewModel}"
+    ExtendsContentIntoTitleBar="True"
+    ResizeMode="CanResize"
+    ShowInTaskbar="False"
+    WindowBackdropType="Mica"
+    WindowCornerPreference="Round"
+    WindowStartupLocation="CenterOwner"
+    mc:Ignorable="d">
+    <ui:FluentWindow.InputBindings>
+        <KeyBinding Key="Escape" Command="{x:Static SystemCommands.CloseWindowCommand}" />
+        <KeyBinding Key="F5" Command="{Binding LoadCommand}" />
+    </ui:FluentWindow.InputBindings>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar Title="{Binding WindowTitle}" ShowMinimize="False" />
+
+        <Grid Grid.Row="1" Margin="28,4,28,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock FontSize="22" FontWeight="SemiBold" Text="{Binding WindowTitle}" />
+                <TextBlock Style="{StaticResource PageSubtitle}">
+                    <Run Text="{Binding Subtitle, Mode=OneWay}" /><Run Text="  ·  " /><Run Text="{Binding CountText, Mode=OneWay}" />
+                </TextBlock>
+            </StackPanel>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal">
+                <ui:ProgressRing Width="18" Height="18" Margin="0,0,10,0" IsIndeterminate="True" Visibility="{Binding IsLoading, Converter={StaticResource BoolToVisibility}}" />
+                <ui:Button Command="{Binding LoadCommand}" Content="Refresh" Icon="{ui:SymbolIcon ArrowClockwise24}" />
+            </StackPanel>
+        </Grid>
+
+        <Grid Grid.Row="2" Margin="28,0,28,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="340" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <ui:InfoBar Grid.ColumnSpan="2" VerticalAlignment="Top" Title="The conflicts couldn't be read" IsClosable="False" IsOpen="True" Message="{Binding Error}"
+                        Severity="Error" Visibility="{Binding Error, Converter={StaticResource EmptyToCollapsed}}" />
+
+            <StackPanel Grid.ColumnSpan="2" Margin="0,40,0,0" HorizontalAlignment="Center" Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}">
+                <ui:SymbolIcon HorizontalAlignment="Center" FontSize="48" Foreground="{DynamicResource SystemFillColorSuccessBrush}" Symbol="CheckmarkCircle24" />
+                <TextBlock Margin="0,12,0,0" HorizontalAlignment="Center" FontSize="16" FontWeight="SemiBold" Text="No conflicts" />
+                <TextBlock MaxWidth="520" Style="{StaticResource Hint}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"
+                           Text="When the same row changes at the source and at a destination between two syncs, the group's rule picks the winner and the losing change appears here." />
+            </StackPanel>
+
+            <Border Padding="4" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Visibility="{Binding Items, Converter={StaticResource EmptyToCollapsed}}">
+                <ListBox Background="Transparent" BorderThickness="0" ItemsSource="{Binding Items}" SelectedItem="{Binding Selected}"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate DataType="{x:Type vm:SyncConflictRow}">
+                            <StackPanel Margin="4,6">
+                                <TextBlock FontWeight="SemiBold" Text="{Binding Table}" />
+                                <TextBlock FontSize="12" Text="{Binding KeyText}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}">
+                                    <Run Text="{Binding Destination, Mode=OneWay}" /><Run Text="  ·  " /><Run Text="{Binding Time, Mode=OneWay, Converter={StaticResource RelativeTime}}" />
+                                </TextBlock>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Border>
+
+            <Grid Grid.Column="1" Margin="16,0,0,0" Visibility="{Binding Selected, Converter={StaticResource EmptyToCollapsed}}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Style="{StaticResource SectionTitle}" Text="{Binding Selected.Table}" />
+                <StackPanel Grid.Row="1">
+                    <TextBlock Text="{Binding Selected.Outcome}" TextWrapping="Wrap" />
+                    <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="{Binding PolicyText}" />
+                    <TextBlock Margin="0,10,0,0" FontWeight="SemiBold" Text="{Binding Selected.LosingText}" TextWrapping="Wrap" />
+                </StackPanel>
+
+                <Border Grid.Row="2" Margin="0,8,0,0" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1" CornerRadius="6" Visibility="{Binding Selected.LosingValues, Converter={StaticResource EmptyToCollapsed}}">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <ItemsControl Margin="12,8" ItemsSource="{Binding Selected.LosingValues}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate DataType="{x:Type vm:SyncConflictValue}">
+                                    <Border Padding="0,4" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="180" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{Binding Column}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Column}" />
+                                            <TextBlock Grid.Column="1" FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="12"
+                                                       Text="{Binding Value, TargetNullValue=NULL}" TextWrapping="Wrap" />
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </Border>
+
+                <StackPanel Grid.Row="3" Margin="0,12,0,0">
+                    <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                               Text="The winning version is already in every database. To use the losing values after all, change the row in any database; the change syncs everywhere." />
+                    <StackPanel Margin="0,8,0,0" Orientation="Horizontal">
+                        <ui:Button Appearance="Primary" Command="{Binding DismissCommand}" Content="Keep current data" Icon="{ui:SymbolIcon Checkmark24}"
+                                   ToolTip="Remove this conflict from the list." />
+                        <ui:Button Margin="8,0,0,0" Command="{Binding DismissAllCommand}" Content="Clear the list" Icon="{ui:SymbolIcon Delete24}"
+                                   ToolTip="Remove every conflict of this group from the list." />
+                    </StackPanel>
+                </StackPanel>
+            </Grid>
+        </Grid>
+
+        <Border Grid.Row="3" Margin="0,16,0,0" Padding="28,14" Background="{DynamicResource LayerFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
+            <ui:Button HorizontalAlignment="Right" Click="OnClose" Content="Close" />
+        </Border>
+    </Grid>
+</ui:FluentWindow>

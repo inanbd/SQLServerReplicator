@@ -80,14 +80,16 @@
                                        ToolTip="Copy one or many databases to other servers in one guided step" />
                             <ui:Button Margin="0,0,8,0" Padding="12,8" Command="{Binding NewPublicationCommand}" Content="New publication"
                                        ToolTip="Choose exactly which tables of one database to share" />
-                            <ui:Button Padding="12,8" Command="{Binding NewSubscriptionCommand}" Content="New subscription"
+                            <ui:Button Margin="0,0,8,0" Padding="12,8" Command="{Binding NewSubscriptionCommand}" Content="New subscription"
                                        ToolTip="Send an existing publication to more servers" />
+                            <ui:Button Padding="12,8" Command="{Binding NewSyncGroupCommand}" Content="New sync group"
+                                       ToolTip="Sync tables with the Sync Engine, one-way or two-way; works with Express and Azure SQL Database" />
                         </WrapPanel>
                     </Grid>
                 </Border>
 
                 <!--  Numbers  -->
-                <UniformGrid Margin="0,16,0,0" Columns="4">
+                <UniformGrid Margin="0,16,0,0" Columns="5">
                     <Border Margin="0,0,8,0" Style="{StaticResource Panel}">
                         <StackPanel>
                             <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Servers" />
@@ -104,6 +106,12 @@
                         <StackPanel>
                             <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Subscriptions" />
                             <TextBlock Style="{StaticResource BigNumber}" Text="{Binding SubscriptionCount}" />
+                        </StackPanel>
+                    </Border>
+                    <Border Margin="4,0,4,0" Style="{StaticResource Panel}">
+                        <StackPanel>
+                            <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Sync destinations" />
+                            <TextBlock Style="{StaticResource BigNumber}" Text="{Binding SyncCount}" />
                         </StackPanel>
                     </Border>
                     <Border Margin="8,0,0,0" Style="{StaticResource Panel}">

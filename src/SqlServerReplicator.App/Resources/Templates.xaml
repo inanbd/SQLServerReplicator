@@ -17,6 +17,9 @@
     <DataTemplate DataType="{x:Type vm:SubscriptionsViewModel}">
         <pages:SubscriptionsView />
     </DataTemplate>
+    <DataTemplate DataType="{x:Type vm:SyncViewModel}">
+        <pages:SyncView />
+    </DataTemplate>
     <DataTemplate DataType="{x:Type vm:ActivityViewModel}">
         <pages:ActivityView />
     </DataTemplate>
