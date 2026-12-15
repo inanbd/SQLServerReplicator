@@ -16,7 +16,9 @@ public sealed record ControlAgentReport
     public int ProtocolVersion { get; init; } = AgentProtocol.Version;
     public required string Account { get; init; }
     public required DateTimeOffset StartedUtc { get; init; }
-    public required DateTimeOffset HeartbeatUtc { get; init; }
+
+    /// <summary>When the report was written, by the database server's clock (what the agent sends is ignored).</summary>
+    public DateTimeOffset HeartbeatUtc { get; init; }
 
     /// <summary>The newest settings revision the agent has applied.</summary>
     public long AppliedRevision { get; init; }
@@ -39,12 +41,40 @@ public sealed record ControlAgentRow
     public byte[]? ConfigSignature { get; init; }
     public DateTimeOffset? ConfigUpdatedUtc { get; init; }
     public ControlAgentReport? Report { get; init; }
+
+    /// <summary>The database server's time when the row was read, to judge how old the report is without trusting either computer's clock.</summary>
+    public DateTimeOffset ReadUtc { get; init; }
+
+    /// <summary>How long ago the agent last reported; null when it never did.</summary>
+    public TimeSpan? ReportAge => Report is { } report ? ReadUtc - report.HeartbeatUtc : null;
 }
 
 public sealed record ControlCommandRow(long Id, string Command, byte[] Signature);
 
 /// <summary>An agent's signed settings as stored, and the newest revision it reported applying.</summary>
 public sealed record ControlConfigRow(long Revision, string? Config, byte[]? Signature, long? AppliedRevision);
+
+/// <summary>What the app checks before it sets up a control database and an agent's sign-in.</summary>
+public sealed record ControlDatabaseProbe
+{
+    /// <summary>The control tables are there already.</summary>
+    public bool HasTables { get; init; }
+
+    /// <summary>The agents registered in the control database (empty when it has no tables yet, or the list can't be read).</summary>
+    public IReadOnlyList<(Guid Id, string Name)> Agents { get; init; } = [];
+
+    /// <summary>The server only takes Windows sign-ins, so SQL logins can't sign in.</summary>
+    public bool WindowsSignInOnly { get; init; }
+
+    /// <summary>The login the agent would use exists already.</summary>
+    public bool LoginExists { get; init; }
+
+    /// <summary>The database user the agent would use exists already.</summary>
+    public bool UserExists { get; init; }
+
+    /// <summary>Your sign-in may create logins (null when it couldn't be told).</summary>
+    public bool? CanCreateLogins { get; init; }
+}
 
 /// <summary>
 /// Reads and writes the control database. Consoles use it to manage agents on other servers, and
@@ -159,12 +189,12 @@ public sealed class ControlDatabase(ISqlConnectionFactory connections, ServerReg
             $"""
             UPDATE {ControlScriptBuilder.StatusTable}
             SET machine_name = @machine, version = @version, protocol_version = @protocol, account = @account, started_utc = @started,
-                heartbeat_utc = @heartbeat, applied_revision = @applied, config_error = @error, status = @status
+                heartbeat_utc = SYSUTCDATETIME(), applied_revision = @applied, config_error = @error, status = @status
             WHERE agent_id = @agent;
             IF @@ROWCOUNT = 0
                 INSERT INTO {ControlScriptBuilder.StatusTable}
                     (agent_id, machine_name, version, protocol_version, account, started_utc, heartbeat_utc, applied_revision, config_error, status)
-                VALUES (@agent, @machine, @version, @protocol, @account, @started, @heartbeat, @applied, @error, @status);
+                VALUES (@agent, @machine, @version, @protocol, @account, @started, SYSUTCDATETIME(), @applied, @error, @status);
             """);
         var p = command.Parameters;
         p.Add("@agent", SqlDbType.UniqueIdentifier).Value = agentId;
@@ -173,7 +203,6 @@ public sealed class ControlDatabase(ISqlConnectionFactory connections, ServerReg
         p.Add("@protocol", SqlDbType.Int).Value = report.ProtocolVersion;
         p.Add("@account", SqlDbType.NVarChar, 256).Value = Truncate(report.Account, 256);
         p.Add("@started", SqlDbType.DateTime2).Value = report.StartedUtc.UtcDateTime;
-        p.Add("@heartbeat", SqlDbType.DateTime2).Value = report.HeartbeatUtc.UtcDateTime;
         p.Add("@applied", SqlDbType.BigInt).Value = report.AppliedRevision;
         p.Add("@error", SqlDbType.NVarChar, -1).Value = (object?)report.ConfigError ?? DBNull.Value;
         p.Add("@status", SqlDbType.NVarChar, -1).Value = (object?)report.Status ?? DBNull.Value;
@@ -256,12 +285,91 @@ public sealed class ControlDatabase(ISqlConnectionFactory connections, ServerReg
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Looks at the server and, when it exists, the control database: whether the tables are there,
+    /// which agents are registered and whether the agent's login or user exists.
+    /// </summary>
+    public static async Task<ControlDatabaseProbe> ProbeAsync(
+        ISqlConnectionFactory connections, ServerRegistration server, string database, bool databaseExists, bool azureSqlDatabase,
+        string? principal, CancellationToken cancellationToken = default)
+    {
+        var probe = new ControlDatabaseProbe();
+        if (!azureSqlDatabase)
+        {
+            await using var connection = connections.Create(server);
+            await connection.OpenAsync(cancellationToken);
+            await using var command = Command(connection,
+                """
+                SELECT CAST(SERVERPROPERTY('IsIntegratedSecurityOnly') AS int),
+                       CASE WHEN @login IS NOT NULL AND SUSER_ID(@login) IS NOT NULL THEN 1 ELSE 0 END,
+                       HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY LOGIN');
+                """);
+            command.Parameters.Add("@login", SqlDbType.NVarChar, 128).Value = (object?)principal ?? DBNull.Value;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                probe = probe with
+                {
+                    WindowsSignInOnly = !reader.IsDBNull(0) && reader.GetInt32(0) == 1,
+                    LoginExists = reader.GetInt32(1) == 1,
+                    CanCreateLogins = reader.IsDBNull(2) ? null : reader.GetInt32(2) == 1,
+                };
+            }
+        }
+
+        if (!databaseExists)
+        {
+            return probe;
+        }
+
+        await using (var connection = connections.Create(server, database))
+        {
+            await connection.OpenAsync(cancellationToken);
+            await using (var command = Command(connection,
+                $"""
+                SELECT CASE WHEN OBJECT_ID(N'{ControlScriptBuilder.AgentsTable}', N'U') IS NULL THEN 0 ELSE 1 END,
+                       CASE WHEN @user IS NOT NULL AND DATABASE_PRINCIPAL_ID(@user) IS NOT NULL THEN 1 ELSE 0 END;
+                """))
+            {
+                command.Parameters.Add("@user", SqlDbType.NVarChar, 128).Value = (object?)principal ?? DBNull.Value;
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                if (await reader.ReadAsync(cancellationToken))
+                {
+                    probe = probe with { HasTables = reader.GetInt32(0) == 1, UserExists = reader.GetInt32(1) == 1 };
+                }
+            }
+
+            if (probe.HasTables)
+            {
+                try
+                {
+                    await using var command = Command(connection, $"SELECT agent_id, name FROM {ControlScriptBuilder.AgentsTable};");
+                    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                    var agents = new List<(Guid, string)>();
+                    while (await reader.ReadAsync(cancellationToken))
+                    {
+                        agents.Add((reader.GetGuid(0), reader.GetString(1)));
+                    }
+
+                    probe = probe with { Agents = agents };
+                }
+                catch (SqlException ex) when (ex.Number == 229)
+                {
+                    // No permission to read the list: the script that follows will say so too.
+                }
+            }
+        }
+
+        return probe;
+    }
+
     private async Task<IReadOnlyList<ControlAgentRow>> ReadAgentsAsync(SqlConnection connection, Guid? agentId, CancellationToken cancellationToken)
     {
         await using var command = Command(connection,
             $"""
             SELECT a.agent_id, a.name, a.created_utc, a.config_revision, a.config, a.config_signature, a.config_updated_utc,
-                   s.machine_name, s.version, s.protocol_version, s.account, s.started_utc, s.heartbeat_utc, s.applied_revision, s.config_error, s.status
+                   s.machine_name, s.version, s.protocol_version, s.account, s.started_utc, s.heartbeat_utc, s.applied_revision, s.config_error, s.status,
+                   SYSUTCDATETIME()
             FROM {ControlScriptBuilder.AgentsTable} AS a
             LEFT JOIN {ControlScriptBuilder.StatusTable} AS s ON s.agent_id = a.agent_id
             WHERE @agent IS NULL OR a.agent_id = @agent
@@ -281,6 +389,7 @@ public sealed class ControlDatabase(ISqlConnectionFactory connections, ServerReg
                 Config = reader.IsDBNull(4) ? null : reader.GetString(4),
                 ConfigSignature = reader.IsDBNull(5) ? null : (byte[])reader[5],
                 ConfigUpdatedUtc = reader.IsDBNull(6) ? null : Utc(reader.GetDateTime(6)),
+                ReadUtc = Utc(reader.GetDateTime(16)),
                 Report = reader.IsDBNull(7) ? null : new ControlAgentReport
                 {
                     MachineName = reader.GetString(7),

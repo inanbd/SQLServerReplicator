@@ -5,6 +5,7 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    xmlns:services="clr-namespace:SqlServerReplicator.App.Services"
     xmlns:vm="clr-namespace:SqlServerReplicator.App.ViewModels"
     d:DataContext="{d:DesignInstance Type=vm:SettingsViewModel}"
     mc:Ignorable="d">
@@ -55,12 +56,12 @@
 
             <TextBlock Margin="0,32,0,0" Style="{StaticResource SectionTitle}" Text="Sync Engine" />
             <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
-                       Text="Sync groups copy changes with SQL Server Change Tracking, without a distributor or SQL Server Agent, so they also work with Express and Azure SQL Database. A Windows service on this computer, the Sync Agent, runs them." />
+                       Text="Sync groups copy changes with SQL Server Change Tracking, without a distributor or SQL Server Agent, so they also work with Express and Azure SQL Database. A Windows service, the Sync Agent, runs them: on this computer, or on servers of your choice." />
 
             <ui:CardExpander Margin="0,8,0,0" Icon="{ui:SymbolIcon ArrowSyncCircle24}" IsExpanded="True">
                 <ui:CardExpander.Header>
                     <StackPanel>
-                        <TextBlock FontWeight="SemiBold" Text="Sync Agent" />
+                        <TextBlock FontWeight="SemiBold" Text="Sync Agent on this computer" />
                         <TextBlock Style="{StaticResource Hint}" Text="{Binding Agent.Headline}" TextWrapping="Wrap" />
                     </StackPanel>
                 </ui:CardExpander.Header>
@@ -85,6 +86,97 @@
                                Visibility="{Binding Agent.ActionMessage, Converter={StaticResource EmptyToCollapsed}}" />
                 </StackPanel>
             </ui:CardExpander>
+
+            <Grid Margin="0,20,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Margin="0,0,16,0">
+                    <TextBlock FontWeight="SemiBold" Text="Sync Agents on other servers" />
+                    <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                               Text="Run sync groups on servers close to the data, and manage them from here. This app and each agent meet in a small control database on a SQL Server that both reach, so no new network ports are needed." />
+                </StackPanel>
+                <ui:Button Grid.Column="1" VerticalAlignment="Top" Command="{Binding AddRemoteAgentCommand}" Content="Add an agent…" Icon="{ui:SymbolIcon Add24}" />
+            </Grid>
+            <ItemsControl ItemsSource="{Binding Agents.Remote}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type services:RemoteAgentHandle}">
+                        <ui:CardExpander Margin="0,8,0,0" Icon="{ui:SymbolIcon Server24}">
+                            <ui:CardExpander.Header>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
+                                        <TextBlock Style="{StaticResource Hint}" Text="{Binding Headline}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ContentControl Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" Content="{Binding Health}" Focusable="False" />
+                                </Grid>
+                            </ui:CardExpander.Header>
+                            <StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="160" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Style="{StaticResource Hint}" Text="Control database" />
+                                    <TextBlock Grid.Column="1" Text="{Binding ControlText}" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="1" Margin="0,4,0,0" Style="{StaticResource Hint}" Text="Runs on" />
+                                    <TextBlock Grid.Row="1" Grid.Column="1" Margin="0,4,0,0" Text="{Binding MachineText}" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="2" Margin="0,4,0,0" Style="{StaticResource Hint}" Text="Last report"
+                                               Visibility="{Binding LastReportText, Converter={StaticResource EmptyToCollapsed}}" />
+                                    <TextBlock Grid.Row="2" Grid.Column="1" Margin="0,4,0,0" Text="{Binding LastReportText}"
+                                               Visibility="{Binding LastReportText, Converter={StaticResource EmptyToCollapsed}}" />
+                                    <TextBlock Grid.Row="3" Margin="0,4,0,0" Style="{StaticResource Hint}" Text="Key fingerprint" />
+                                    <TextBlock Grid.Row="3" Grid.Column="1" Margin="0,4,0,0" FontFamily="Consolas" Text="{Binding Fingerprint}" />
+                                </Grid>
+                                <TextBlock Margin="0,12,0,0" Style="{StaticResource Hint}" Text="{Binding AccountNote}" TextWrapping="Wrap" />
+
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="The agent emails its own alerts" />
+                                        <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                                                   Text="With the email settings under Alerts below, so its problems are reported even when this app isn't running." />
+                                    </StackPanel>
+                                    <ui:ToggleSwitch Grid.Column="1" Margin="12,0,0,0" IsChecked="{Binding EmailAlerts, Mode=OneWay}"
+                                                     Command="{Binding DataContext.ToggleAgentEmailCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                     CommandParameter="{Binding}" />
+                                </Grid>
+
+                                <WrapPanel Margin="0,12,0,0">
+                                    <ui:Button Margin="0,0,8,0" Command="{Binding DataContext.SaveAgentPackageCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                               CommandParameter="{Binding}" Content="Save package…" Icon="{ui:SymbolIcon Save24}" />
+                                    <ui:Button Margin="0,0,8,0" Appearance="Primary"
+                                               Command="{Binding DataContext.RepairAgentCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                               CommandParameter="{Binding}" Content="Repair settings" Icon="{ui:SymbolIcon ArrowReset24}"
+                                               Visibility="{Binding HasSettingsProblem, Converter={StaticResource BoolToVisibility}}" />
+                                    <ui:Button Margin="0,0,8,0" Command="{Binding DataContext.CheckRemoteAgentCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                               CommandParameter="{Binding}" Content="Check again" Icon="{ui:SymbolIcon ArrowClockwise24}" />
+                                    <ui:Button Margin="0,0,8,0" Command="{Binding DataContext.RemoveRemoteAgentCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                               CommandParameter="{Binding}" Content="Remove…" Icon="{ui:SymbolIcon Delete24}" />
+                                    <ui:ProgressRing Width="20" Height="20" VerticalAlignment="Center" IsIndeterminate="True"
+                                                     Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}" />
+                                </WrapPanel>
+                                <TextBlock Margin="0,8,0,0" Text="{Binding ActionMessage}" TextWrapping="Wrap"
+                                           Visibility="{Binding ActionMessage, Converter={StaticResource EmptyToCollapsed}}" />
+                            </StackPanel>
+                        </ui:CardExpander>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
 
             <TextBlock Margin="0,32,0,0" Style="{StaticResource SectionTitle}" Text="Alerts" />
             <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"

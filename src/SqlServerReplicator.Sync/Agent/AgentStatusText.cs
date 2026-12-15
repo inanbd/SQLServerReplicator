@@ -62,7 +62,8 @@ public static class AgentStatusText
         status.Servers.FirstOrDefault(s => s.Id == serverId)?.DisplayName ?? "an unknown server";
 
     /// <summary>Every destination of every group, for the overview that feeds the dashboard and alerts.</summary>
-    public static IReadOnlyList<SyncDestinationStatus> Destinations(AgentStatus status)
+    /// <param name="agentName">The remote agent that runs the groups; null for the agent on this computer.</param>
+    public static IReadOnlyList<SyncDestinationStatus> Destinations(AgentStatus status, string? agentName = null, bool emailedByAgent = false)
     {
         var list = new List<SyncDestinationStatus>();
         foreach (var (group, members) in status.Groups)
@@ -79,7 +80,11 @@ public static class AgentStatusText
                     $"{ServerName(status, member.ServerId)} / {member.Database}",
                     Health(group, report),
                     State(group, report),
-                    report.LastError));
+                    report.LastError)
+                {
+                    AgentName = agentName,
+                    EmailedByAgent = emailedByAgent,
+                });
             }
         }
 

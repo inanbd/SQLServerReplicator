@@ -3,12 +3,12 @@ using Microsoft.Data.Sqlite;
 namespace SqlServerReplicator.Storage;
 
 /// <summary>
-/// The app's local SQLite database (registered servers, activity history, settings).
+/// The app's local SQLite database (registered servers, remote Sync Agents, activity history, settings).
 /// Stored per Windows user in %LOCALAPPDATA%\SQLServerReplicator.
 /// </summary>
 public sealed class AppDatabase
 {
-    private const int CurrentSchemaVersion = 1;
+    private const int CurrentSchemaVersion = 2;
     private readonly string _connectionString;
     private readonly SemaphoreSlim _initLock = new(1, 1);
     private bool _initialized;
@@ -103,7 +103,22 @@ public sealed class AppDatabase
                     """, cancellationToken);
             }
 
-            // Future schema changes: add "if (version < 2) { ... PRAGMA user_version = 2; }" here.
+            if (version < 2)
+            {
+                // Sync Agents on other servers, managed through a control database.
+                await ExecuteAsync(connection,
+                    """
+                    CREATE TABLE IF NOT EXISTS remote_agents (
+                        id TEXT PRIMARY KEY,
+                        json TEXT NOT NULL,
+                        protected_key TEXT NOT NULL,
+                        protected_password TEXT NULL
+                    );
+                    PRAGMA user_version = 2;
+                    """, cancellationToken);
+            }
+
+            // Future schema changes: add "if (version < 3) { ... PRAGMA user_version = 3; }" here.
             _initialized = true;
         }
         finally

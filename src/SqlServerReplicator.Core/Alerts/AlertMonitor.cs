@@ -128,6 +128,12 @@ public sealed class AlertMonitor
 
     private const string ServerPrefix = "SERVER|";
 
+    /// <summary>The key of a sync destination's alerts.</summary>
+    public static string SyncKey(Guid groupId, Guid memberId) => $"SYNC|{groupId}|{memberId}";
+
+    /// <summary>The key of a remote Sync Agent's alerts.</summary>
+    public static string AgentKey(Guid agentId) => $"AGENT|{agentId}";
+
     private sealed record Item(string Key, HealthLevel Health, string Title, string ErrorTitle, string WarningTitle, string RecoveredTitle, string Message)
     {
         public bool IsRetrying { get; init; }
@@ -172,10 +178,16 @@ public sealed class AlertMonitor
                 "The Sync Agent works again", agent.Message);
         }
 
+        foreach (var remote in overview.RemoteAgents)
+        {
+            var name = $"Sync Agent '{remote.Name}'";
+            yield return new Item(AgentKey(remote.AgentId), remote.Health, name, $"{name} isn't working", $"{name} needs attention", $"{name} works again", remote.Message);
+        }
+
         foreach (var sync in overview.Syncs)
         {
             var name = $"Sync '{sync.GroupName}' to {sync.Destination}";
-            yield return new Item($"SYNC|{sync.GroupId}|{sync.MemberId}", sync.Health, name, $"{name} has a problem", $"{name} needs attention",
+            yield return new Item(SyncKey(sync.GroupId, sync.MemberId), sync.Health, name, $"{name} has a problem", $"{name} needs attention",
                 $"{name} works again", sync.Error ?? sync.StateText);
         }
     }

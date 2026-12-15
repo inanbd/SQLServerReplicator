@@ -31,6 +31,7 @@ public partial class App : Application
         {
             await settings.LoadAsync();
             await _services.GetRequiredService<ServerCatalog>().LoadAsync();
+            await _services.GetRequiredService<AgentDirectory>().LoadAsync();
         }
         catch (Exception ex)
         {
@@ -123,6 +124,7 @@ public partial class App : Application
         services.AddSingleton(_ => new AppDatabase(AppDatabase.DefaultPath));
         services.AddSingleton<ICredentialProtector, DpapiCredentialProtector>();
         services.AddSingleton<IServerRepository, SqliteServerRepository>();
+        services.AddSingleton<SqliteRemoteAgentRepository>();
         services.AddSingleton<IActivityLog, SqliteActivityLog>();
         services.AddSingleton<ISettingsStore, SqliteSettingsStore>();
 
@@ -140,6 +142,8 @@ public partial class App : Application
         services.AddSingleton<AppSettings>();
         services.AddSingleton<ServerCatalog>();
         services.AddSingleton<SyncAgentService>();
+        services.AddSingleton<AgentDirectory>();
+        services.AddSingleton<AgentPackageService>();
         services.AddSingleton<OverviewState>();
         services.AddSingleton<ScriptExecutionService>();
         services.AddSingleton<DialogService>();

@@ -35,7 +35,7 @@ public sealed record SyncAgentActionResult(bool Succeeded, bool Cancelled, strin
 /// latest status. Installing, starting and removing it run the bundled agent elevated, which shows
 /// one UAC prompt.
 /// </summary>
-public sealed partial class SyncAgentService : ObservableObject
+public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandle
 {
     private const int ErrorCancelled = 1223;
 
@@ -47,6 +47,17 @@ public sealed partial class SyncAgentService : ObservableObject
 
     public AgentClient Client { get; } = new();
 
+    ISyncAgentClient ISyncAgentHandle.Client => Client;
+
+    public Guid? RemoteId => null;
+
+    public string Name => "This computer";
+
+    public string Location => $"This computer · {Environment.MachineName}";
+
+    /// <summary>Runs and takes changes from this app (an agent managed from another computer doesn't).</summary>
+    public bool IsAvailable => IsRunning && Info?.ManagedBy is null;
+
     /// <summary>The agent that ships with the app, in its Agent folder.</summary>
     public static string BundledAgentPath => Path.Combine(AppContext.BaseDirectory, "Agent", "SqlServerReplicator.Agent.exe");
 
@@ -54,13 +65,13 @@ public sealed partial class SyncAgentService : ObservableObject
     public string? BundledVersion { get; }
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsInstalled), nameof(CanInstall), nameof(CanStart), nameof(CanUpdate), nameof(UpdateText), nameof(CanRemove), nameof(IsRunning),
+    [NotifyPropertyChangedFor(nameof(IsInstalled), nameof(CanInstall), nameof(CanStart), nameof(CanUpdate), nameof(UpdateText), nameof(CanRemove), nameof(IsRunning), nameof(IsAvailable),
         nameof(Headline), nameof(InstalledVersion))]
     private SyncAgentState _state;
 
     /// <summary>The installed agent's details; null unless it answered the last check.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanUpdate), nameof(UpdateText), nameof(Headline), nameof(AccountNote), nameof(InstalledVersion))]
+    [NotifyPropertyChangedFor(nameof(CanUpdate), nameof(UpdateText), nameof(Headline), nameof(AccountNote), nameof(InstalledVersion), nameof(IsAvailable))]
     private AgentInfo? _info;
 
     /// <summary>The groups and destinations from the last check; null unless the agent answered.</summary>
@@ -113,6 +124,8 @@ public sealed partial class SyncAgentService : ObservableObject
         SyncAgentState.NotInstalled => "Not installed. Install it to keep sync groups running, even when this app is closed.",
         SyncAgentState.Stopped => "Installed, but stopped. Sync groups don't run until it starts.",
         SyncAgentState.Starting => "Starting…",
+        SyncAgentState.Running when Info is { ManagedBy: { } managedBy } =>
+            $"Running · version {Info.Version} · managed through {managedBy}, so its sync groups are changed in the app that manages it",
         SyncAgentState.Running when Info is not null => $"Running · version {Info.Version}",
         SyncAgentState.Running => "Running",
         SyncAgentState.Unreachable => Problem ?? "Installed, but it doesn't answer.",

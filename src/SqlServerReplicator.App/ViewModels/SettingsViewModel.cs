@@ -6,6 +6,8 @@ using System.Windows;
 using SqlServerReplicator.App.ViewModels.Wizards;
 using SqlServerReplicator.App.Services;
 using SqlServerReplicator.Core.Alerts;
+using SqlServerReplicator.Core.Scripting;
+using SqlServerReplicator.Core.Sync;
 using SqlServerReplicator.Storage;
 
 namespace SqlServerReplicator.App.ViewModels;
@@ -17,6 +19,8 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
     private readonly OverviewState _overview;
     private readonly WizardLauncher _launcher;
     private readonly DialogService _dialogs;
+    private readonly AgentPackageService _packages;
+    private readonly QuickActions _actions;
     private bool _loading;
 
     public SettingsViewModel(
@@ -27,6 +31,9 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
         AlertService alerts,
         WizardLauncher launcher,
         SyncAgentService agent,
+        AgentDirectory agents,
+        AgentPackageService packages,
+        QuickActions actions,
         DialogService dialogs)
     {
         _settings = settings;
@@ -34,8 +41,11 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
         _overview = overview;
         _launcher = launcher;
         _dialogs = dialogs;
+        _packages = packages;
+        _actions = actions;
         Alerts = alerts;
         Agent = agent;
+        Agents = agents;
         DataFolder = Path.GetDirectoryName(database.DatabasePath) ?? string.Empty;
     }
 
@@ -44,6 +54,9 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
 
     /// <summary>The Sync Agent's state and the outcome of the last install, start or removal.</summary>
     public SyncAgentService Agent { get; }
+
+    /// <summary>The Sync Agents on other servers, managed through control databases.</summary>
+    public AgentDirectory Agents { get; }
 
     public IReadOnlyList<Choice<EmailSecurity>> SecurityOptions { get; } =
     [
@@ -151,7 +164,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
     public async Task OnNavigatedToAsync()
     {
         LoadSettings();
-        await Agent.RefreshAsync();
+        await Agents.RefreshAsync();
     }
 
     private void LoadSettings()
@@ -319,6 +332,104 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
             "Keep them",
             destructive: true);
         await Agent.RemoveAsync(removeData);
+        await _overview.RefreshAsync();
+    }
+
+    [RelayCommand]
+    private Task AddRemoteAgentAsync() => _launcher.AddRemoteAgentAsync();
+
+    [RelayCommand]
+    private Task CheckRemoteAgentAsync(RemoteAgentHandle agent) => agent.RefreshAsync();
+
+    [RelayCommand]
+    private Task SaveAgentPackageAsync(RemoteAgentHandle agent) => _packages.SaveAsync(agent);
+
+    /// <summary>Turns the agent's own alert emails on or off; they use this app's email settings.</summary>
+    [RelayCommand]
+    private async Task ToggleAgentEmailAsync(RemoteAgentHandle agent)
+    {
+        var on = !agent.EmailAlerts;
+        if (on && _settings.Alerts.Email.Problem is { } problem)
+        {
+            agent.ShowRegistration();
+            _dialogs.ShowMessage("Fill in the email settings first",
+                $"The agent sends its alerts with this app's email settings, under Alerts below. {problem}", MessageKind.Warning);
+            return;
+        }
+
+        await Agents.SetEmailAlertsAsync(agent, on);
+    }
+
+    [RelayCommand]
+    private async Task RepairAgentAsync(RemoteAgentHandle agent)
+    {
+        if (_dialogs.Confirm("Write the agent's settings again?",
+                $"The settings of '{agent.Name}' in its control database were changed outside this app, so the agent ignores them and keeps its last good settings. " +
+                "The app writes them again, signed with the agent's key: the sync groups the agent last reported, with the servers from your list.",
+                "Write them again"))
+        {
+            await Agents.RepairAsync(agent);
+        }
+    }
+
+    [RelayCommand]
+    private async Task RemoveRemoteAgentAsync(RemoteAgentHandle agent)
+    {
+        await agent.RefreshAsync();
+        var registration = agent.Registration;
+        var server = agent.ControlServer;
+        var groups = agent.Status?.Groups.Count ?? 0;
+        var message = groups switch
+        {
+            0 => string.Empty,
+            1 => "Its sync group stops syncing; the databases are left as they are. ",
+            _ => $"Its {groups} sync groups stop syncing; the databases are left as they are. ",
+        };
+        message += server is null
+            ? "The server that holds its control database isn't in your list any more, so the agent is only removed from this app."
+            : $"Its settings, status and sign-in are removed from {registration.ControlDatabase}.";
+        message += " To remove the service from its server too, run Uninstall.cmd from the agent's package there.";
+        if (!_dialogs.Confirm($"Remove the Sync Agent '{agent.Name}'?", message, "Remove", destructive: true))
+        {
+            return;
+        }
+
+        if (server is null)
+        {
+            await Agents.ForgetAsync(agent);
+            await _overview.RefreshAsync();
+            return;
+        }
+
+        // Groups first: an agent that's no longer registered keeps running the settings it last had.
+        var stopped = await Agents.StopAllAsync(agent);
+        if (!stopped && !_dialogs.Confirm($"'{agent.Name}' hasn't stopped its groups",
+                (agent.IsLate || !agent.HasReported
+                    ? "The agent isn't running, so it couldn't be told to stop. "
+                    : "The agent didn't pick up the change within a minute. ") +
+                "If it runs while it's removed, it keeps syncing its groups until you run Uninstall.cmd on its server. Remove it anyway?",
+                "Remove anyway", destructive: true))
+        {
+            return;
+        }
+
+        // The agent's database user (and SQL login) goes too, unless another agent signs in the same way.
+        var shared = Agents.Remote.Any(a => a != agent && a.Registration.ControlServerId == registration.ControlServerId &&
+                                            string.Equals(a.Registration.ControlDatabase, registration.ControlDatabase, StringComparison.OrdinalIgnoreCase) &&
+                                            string.Equals(a.Registration.Principal, registration.Principal, StringComparison.OrdinalIgnoreCase));
+        var user = shared || registration.Principal.Length == 0 ? null : registration.Principal;
+        var script = new ReplicationScript($"Remove the Sync Agent '{agent.Name}'",
+            ControlScriptBuilder.RemoveAgent(ScriptTarget.For(server), registration.ControlDatabase, registration.Id, user,
+                dropSqlLogin: user is not null && registration.SignIn == ControlSignIn.SqlLogin));
+        if (!await _actions.RunAsync(script, $"'{agent.Name}' was removed from {registration.ControlDatabase}.") &&
+            !_dialogs.Confirm("Remove it from this app anyway?",
+                $"'{agent.Name}' is still registered in {registration.ControlDatabase}. Remove it from this app anyway? You can't manage it from here afterwards.",
+                "Remove from this app", destructive: true))
+        {
+            return;
+        }
+
+        await Agents.ForgetAsync(agent);
         await _overview.RefreshAsync();
     }
 

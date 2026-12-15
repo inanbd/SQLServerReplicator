@@ -783,20 +783,26 @@
                 </Grid.ColumnDefinitions>
                 <ui:SymbolIcon Margin="0,0,12,0" VerticalAlignment="Center" FontSize="24" Symbol="ArrowSyncCircle24" />
                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock FontWeight="SemiBold" Text="Sync Agent on this computer" />
-                    <TextBlock Style="{StaticResource Hint}" Text="{Binding Agent.Headline}" TextWrapping="Wrap" />
-                    <TextBlock Margin="0,4,0,0" FontSize="12" Text="{Binding Agent.ActionMessage}" TextWrapping="Wrap"
-                               Visibility="{Binding Agent.ActionMessage, Converter={StaticResource EmptyToCollapsed}}" />
+                    <TextBlock FontWeight="SemiBold" Text="Sync Agent on this computer"
+                               Visibility="{Binding Agents.ShowChoice, Converter={StaticResource InverseBoolToVisibility}}" />
+                    <StackPanel Orientation="Horizontal" Visibility="{Binding Agents.ShowChoice, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock Margin="0,0,12,0" VerticalAlignment="Center" FontWeight="SemiBold" Text="Run by the Sync Agent" />
+                        <ComboBox MinWidth="240" DisplayMemberPath="Name" ItemsSource="{Binding Agents.All}" SelectedItem="{Binding Agents.Selected}"
+                                  AutomationProperties.Name="Sync Agent that runs the group" />
+                    </StackPanel>
+                    <TextBlock Margin="0,4,0,0" Style="{StaticResource Hint}" Text="{Binding Agents.Selected.Headline}" TextWrapping="Wrap" />
+                    <TextBlock Margin="0,4,0,0" FontSize="12" Text="{Binding Agents.ActionMessage}" TextWrapping="Wrap"
+                               Visibility="{Binding Agents.ActionMessage, Converter={StaticResource EmptyToCollapsed}}" />
                 </StackPanel>
                 <StackPanel Grid.Column="2" Margin="12,0,0,0" VerticalAlignment="Center" Orientation="Horizontal">
                     <ui:ProgressRing Width="18" Height="18" Margin="0,0,8,0" IsIndeterminate="True"
-                                     Visibility="{Binding Agent.IsBusy, Converter={StaticResource BoolToVisibility}}" />
+                                     Visibility="{Binding Agents.ShowLocalBusy, Converter={StaticResource BoolToVisibility}}" />
                     <ui:Button Appearance="Primary" Command="{Binding InstallAgentCommand}" Content="Install" Icon="{ui:SymbolIcon ArrowDownload24}"
-                               Visibility="{Binding Agent.CanInstall, Converter={StaticResource BoolToVisibility}}" />
+                               Visibility="{Binding Agents.CanInstall, Converter={StaticResource BoolToVisibility}}" />
                     <ui:Button Appearance="Primary" Command="{Binding StartAgentCommand}" Content="Start" Icon="{ui:SymbolIcon Play24}"
-                               Visibility="{Binding Agent.CanStart, Converter={StaticResource BoolToVisibility}}" />
+                               Visibility="{Binding Agents.CanStart, Converter={StaticResource BoolToVisibility}}" />
                     <ui:SymbolIcon FontSize="20" Foreground="{DynamicResource SystemFillColorSuccessBrush}" Symbol="CheckmarkCircle24"
-                                   Visibility="{Binding Agent.IsRunning, Converter={StaticResource BoolToVisibility}}" />
+                                   Visibility="{Binding Agents.Selected.IsAvailable, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
             </Grid>
         </Border>
@@ -1123,6 +1129,70 @@
     </DataTemplate>
 
     <!--  ============================== Review and execution ==============================  -->
+
+    <DataTemplate DataType="{x:Type w:ControlDatabaseStep}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel MaxWidth="760" Margin="0,0,16,16" HorizontalAlignment="Left">
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Agent name" />
+                <ui:TextBox MaxWidth="420" HorizontalAlignment="Stretch" PlaceholderText="For example: Berlin office, or APPSRV01"
+                            Text="{Binding AgentName, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Hint}" Text="Shown in this app wherever the agent's sync groups appear." />
+
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,4" Text="Server for the control database" />
+                <ComboBox MinWidth="360" HorizontalAlignment="Left" ItemTemplate="{StaticResource ServerTemplate}" ItemsSource="{Binding Servers}"
+                          SelectedItem="{Binding SelectedServer}" />
+                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                           Text="Any SQL Server 2016 or later, or Azure SQL Database, that this computer and the agent's server both reach. Often one of the servers you sync." />
+
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,4" Text="Database" />
+                <ui:TextBox MaxWidth="420" HorizontalAlignment="Stretch" Text="{Binding DatabaseName, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Hint}" Text="{Binding DatabaseNote}" TextWrapping="Wrap"
+                           Visibility="{Binding DatabaseNote, Converter={StaticResource EmptyToCollapsed}}" />
+
+                <TextBlock Margin="0,16,0,8" Style="{StaticResource SectionTitle}" Text="Readiness" Visibility="{Binding Checks, Converter={StaticResource EmptyToCollapsed}}" />
+                <ItemsControl ItemsSource="{Binding Checks}" />
+            </StackPanel>
+        </ScrollViewer>
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type w:ControlSignInStep}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel MaxWidth="760" Margin="0,0,16,16" HorizontalAlignment="Left">
+                <ListBox ItemTemplate="{StaticResource ChoiceTemplate}" ItemsSource="{Binding Options}" SelectedValue="{Binding SignIn}" SelectedValuePath="Value"
+                         Style="{StaticResource ChoiceList}" />
+
+                <StackPanel Margin="0,12,0,0" Visibility="{Binding UsesPassword, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="{Binding PrincipalLabel}" />
+                    <ui:TextBox MaxWidth="420" HorizontalAlignment="Stretch" Text="{Binding LoginName, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                               Text="The password is made for you, 32 random characters. Nobody needs to type it: it travels in the agent's package." />
+                </StackPanel>
+
+                <StackPanel Margin="0,12,0,0" Visibility="{Binding IsWindows, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Computer account of the agent's server" />
+                    <ui:TextBox MaxWidth="420" HorizontalAlignment="Stretch" PlaceholderText="CONTOSO\APPSRV01$"
+                                Text="{Binding WindowsAccount, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                               Text="The server's domain, a backslash, the server's name and a dollar sign. A domain group that holds the computer works too." />
+                </StackPanel>
+
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,4" Text="The agent reaches the server at" />
+                <ui:TextBox MaxWidth="420" HorizontalAlignment="Stretch" Text="{Binding AgentAddress, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Hint}" Text="{Binding AddressHint}" TextWrapping="Wrap" />
+
+                <CheckBox Margin="0,20,0,0" IsChecked="{Binding EmailAlerts}" IsEnabled="{Binding EmailReady}">
+                    <StackPanel>
+                        <TextBlock Text="The agent emails its own alerts" />
+                        <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                                   Text="With this app's email settings, so problems are reported even when this app isn't running." />
+                    </StackPanel>
+                </CheckBox>
+                <TextBlock Margin="28,4,0,0" Style="{StaticResource Hint}" TextWrapping="Wrap"
+                           Text="Fill in the email settings under Settings, Alerts first. You can turn this on there later."
+                           Visibility="{Binding EmailReady, Converter={StaticResource InverseBoolToVisibility}}" />
+            </StackPanel>
+        </ScrollViewer>
+    </DataTemplate>
 
     <DataTemplate DataType="{x:Type w:AlertServersStep}">
         <ScrollViewer VerticalScrollBarVisibility="Auto">

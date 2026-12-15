@@ -145,10 +145,20 @@ public sealed record SyncDestinationStatus(
     string Destination,
     HealthLevel Health,
     string StateText,
-    string? Error);
+    string? Error)
+{
+    /// <summary>The Sync Agent on another server that runs the group; null for the agent on this computer.</summary>
+    public string? AgentName { get; init; }
+
+    /// <summary>That agent emails its own alerts, so the app doesn't email about this destination too.</summary>
+    public bool EmailedByAgent { get; init; }
+}
 
 /// <summary>The Sync Agent itself, when sync groups are set up on this computer.</summary>
 public sealed record SyncAgentHealth(HealthLevel Health, string Message);
+
+/// <summary>A Sync Agent on another server, as its reports in the control database show it.</summary>
+public sealed record RemoteAgentHealth(Guid AgentId, string Name, HealthLevel Health, string Message);
 
 public sealed record ReplicationOverview(
     IReadOnlyList<PublicationStatus> Publications,
@@ -163,4 +173,7 @@ public sealed record ReplicationOverview(
 
     /// <summary>The Sync Agent; null when it isn't installed on this computer.</summary>
     public SyncAgentHealth? SyncAgent { get; init; }
+
+    /// <summary>The Sync Agents on other servers this app manages.</summary>
+    public IReadOnlyList<RemoteAgentHealth> RemoteAgents { get; init; } = [];
 }

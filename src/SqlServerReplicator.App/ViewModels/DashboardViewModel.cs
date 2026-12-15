@@ -106,10 +106,10 @@ public sealed partial class DashboardViewModel : ObservableObject, IPageViewMode
             .Concat(overview.Subscriptions.Select(s => s.Health))
             .Concat(overview.Syncs.Select(s => s.Health))
             .ToList();
-        var agentHealth = overview.SyncAgent?.Health;
+        var agentHealths = overview.RemoteAgents.Select(a => a.Health).Append(overview.SyncAgent?.Health ?? HealthLevel.Unknown).ToList();
         HealthyCount = healths.Count(h => h == HealthLevel.Healthy);
-        WarningCount = healths.Count(h => h == HealthLevel.Warning) + (agentHealth == HealthLevel.Warning ? 1 : 0);
-        ErrorCount = healths.Count(h => h == HealthLevel.Error) + overview.Problems.Count + (agentHealth == HealthLevel.Error ? 1 : 0);
+        WarningCount = healths.Count(h => h == HealthLevel.Warning) + agentHealths.Count(h => h == HealthLevel.Warning);
+        ErrorCount = healths.Count(h => h == HealthLevel.Error) + overview.Problems.Count + agentHealths.Count(h => h == HealthLevel.Error);
 
         OverallHealth = ErrorCount > 0 ? HealthLevel.Error : WarningCount > 0 ? HealthLevel.Warning : healths.Count > 0 ? HealthLevel.Healthy : HealthLevel.Unknown;
         HealthHeadline = OverallHealth switch
@@ -143,9 +143,15 @@ public sealed partial class DashboardViewModel : ObservableObject, IPageViewMode
             Attention.Add(new AttentionItem(agent.Health, "Sync Agent", agent.Message, PageKind.Sync));
         }
 
+        foreach (var remote in overview.RemoteAgents.Where(a => a.Health is HealthLevel.Error or HealthLevel.Warning))
+        {
+            Attention.Add(new AttentionItem(remote.Health, $"Sync Agent '{remote.Name}'", remote.Message, PageKind.Settings));
+        }
+
         foreach (var sync in overview.Syncs.Where(s => s.Health is HealthLevel.Error or HealthLevel.Warning))
         {
-            Attention.Add(new AttentionItem(sync.Health, $"Sync '{sync.GroupName}' to {sync.Destination}", sync.Error ?? sync.StateText, PageKind.Sync));
+            var on = sync.AgentName is null ? string.Empty : $" (on {sync.AgentName})";
+            Attention.Add(new AttentionItem(sync.Health, $"Sync '{sync.GroupName}' to {sync.Destination}{on}", sync.Error ?? sync.StateText, PageKind.Sync));
         }
 
         Subscriptions.Clear();
