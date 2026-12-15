@@ -16,6 +16,7 @@ public static class Program
             .OnRestarted(version => UpdatedTo = version.ToString())
             .Run();
 
+        Services.AccessibleNames.Register();
         var app = new App();
         app.InitializeComponent();
         app.Run();

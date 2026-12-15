@@ -20,6 +20,12 @@ public partial class ServerEditorWindow
             {
                 UpdateTestIcon();
             }
+
+            // The result sits at the bottom of the form, below the fold on smaller screens: show it, with its actions.
+            if (e.PropertyName is nameof(ServerEditorViewModel.TestMessage) or nameof(ServerEditorViewModel.CanTrustCertificate) && editor.TestMessage is not null)
+            {
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => TestResult.BringIntoView());
+            }
         };
         Loaded += (_, _) => AddressBox.Focus();
         Closed += (_, _) => editor.CloseRequested -= OnCloseRequested;

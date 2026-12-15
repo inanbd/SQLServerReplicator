@@ -25,4 +25,16 @@ public class SqlErrorTranslatorTests
     {
         Assert.Equal("The operation was cancelled.", SqlErrorTranslator.ToFriendlyMessage(new OperationCanceledException()));
     }
+
+    [Fact]
+    public void An_untrusted_certificate_is_recognized_and_explained()
+    {
+        // What SqlClient reports for a SQL Server with its own self-signed certificate.
+        var error = new InvalidOperationException("A connection was successfully established with the server, but then an error occurred during the login process.",
+            new System.Security.Authentication.AuthenticationException("The remote certificate was rejected by the provided RemoteCertificateValidationCallback."));
+
+        Assert.True(SqlErrorTranslator.IsUntrustedCertificate(error));
+        Assert.Contains("Trust the server certificate", SqlErrorTranslator.ToFriendlyMessage(error));
+        Assert.False(SqlErrorTranslator.IsUntrustedCertificate(new InvalidOperationException("Login failed for user 'sync'.")));
+    }
 }

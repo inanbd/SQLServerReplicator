@@ -20,7 +20,7 @@ public static class SqlErrorTranslator
             return hint is null ? message : $"{hint}\n\nDetails: {message}";
         }
 
-        if (exception is AuthenticationException || message.Contains("certificate", StringComparison.OrdinalIgnoreCase))
+        if (IsUntrustedCertificate(exception))
         {
             return $"{CertificateHint}\n\nDetails: {message}";
         }
@@ -28,8 +28,17 @@ public static class SqlErrorTranslator
         return message;
     }
 
+    /// <summary>
+    /// The connection is encrypted but this computer doesn't trust the server's certificate: typical of a server with
+    /// its own self-signed certificate, such as a new SQL Server on a developer's computer.
+    /// </summary>
+    public static bool IsUntrustedCertificate(Exception exception) =>
+        exception is AuthenticationException ||
+        exception.Message.Contains("certificate", StringComparison.OrdinalIgnoreCase) ||
+        (exception.InnerException is { } inner && IsUntrustedCertificate(inner));
+
     private const string CertificateHint =
-        "The server's security certificate isn't trusted by this computer. Edit the server and turn on \"Trust server certificate\", or install a certificate from a trusted authority on the server.";
+        "The server's security certificate isn't trusted by this computer. Turn on \"Trust the server certificate\" in the server's connection security settings, or install a certificate from a trusted authority on the server.";
 
     private const string NetworkHint =
         "Couldn't reach the server. Check the server name, that SQL Server is running, that TCP/IP is enabled, and that the firewall allows the connection (port 1433 by default).";

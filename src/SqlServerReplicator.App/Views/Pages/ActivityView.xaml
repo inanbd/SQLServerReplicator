@@ -102,7 +102,7 @@
                             <ui:Button Command="{Binding SaveScriptCommand}" Content="Save as…" Icon="{ui:SymbolIcon Save24}" />
                         </StackPanel>
                     </Grid>
-                    <TextBox Grid.Row="3" Style="{StaticResource Mono}" Text="{Binding Selected.Script, Mode=OneWay}"
+                    <TextBox Grid.Row="3" AutomationProperties.Name="Script" Style="{StaticResource Mono}" Text="{Binding Selected.Script, Mode=OneWay}"
                              Visibility="{Binding Selected.Script, Converter={StaticResource EmptyToCollapsed}}" />
                 </Grid>
             </Border>

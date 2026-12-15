@@ -82,7 +82,7 @@ public sealed partial class ServerEditorViewModel : ObservableObject
     private string? _notes;
 
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(TestConnectionCommand), nameof(SaveCommand))]
+    [NotifyCanExecuteChangedFor(nameof(TestConnectionCommand), nameof(SaveCommand), nameof(TrustCertificateAndTestCommand))]
     private bool _isTesting;
 
     [ObservableProperty]
@@ -93,6 +93,10 @@ public sealed partial class ServerEditorViewModel : ObservableObject
 
     [ObservableProperty]
     private string? _testMessage;
+
+    /// <summary>The last test failed only because the server's certificate isn't trusted, which trusting it would fix.</summary>
+    [ObservableProperty]
+    private bool _canTrustCertificate;
 
     public bool ShowUserName => Authentication is AuthenticationKind.SqlLogin or AuthenticationKind.EntraPassword or AuthenticationKind.EntraInteractive;
     public bool ShowPassword => Authentication is AuthenticationKind.SqlLogin or AuthenticationKind.EntraPassword;
@@ -129,6 +133,7 @@ public sealed partial class ServerEditorViewModel : ObservableObject
         TestSucceeded = null;
         TestTitle = "Connecting…";
         TestMessage = null;
+        CanTrustCertificate = false;
         try
         {
             var probe = BuildRegistration();
@@ -147,6 +152,9 @@ public sealed partial class ServerEditorViewModel : ObservableObject
             TestSucceeded = false;
             TestTitle = "Couldn't connect";
             TestMessage = SqlErrorTranslator.ToFriendlyMessage(ex);
+
+            // Strict encryption checks the certificate whatever this says, so offering it there wouldn't help.
+            CanTrustCertificate = !TrustServerCertificate && Encryption != EncryptionMode.Strict && SqlErrorTranslator.IsUntrustedCertificate(ex);
         }
         finally
         {
@@ -154,12 +162,21 @@ public sealed partial class ServerEditorViewModel : ObservableObject
         }
     }
 
-    internal static string DescribeRoles(ServerInfo info)
+    /// <summary>The usual fix for a server with a self-signed certificate, offered right where the test failed.</summary>
+    [RelayCommand(CanExecute = nameof(CanTest))]
+    private async Task TrustCertificateAndTestAsync()
     {
-        var lines = new List<string>
+        TrustServerCertificate = true;
+        await TestConnectionAsync();
+    }
+
+    internal static string DescribeRoles(ServerInfo info, bool includeVersion = true)
+    {
+        var lines = new List<string>();
+        if (includeVersion)
         {
-            $"{info.Edition}, version {info.ProductVersion}. Replication name: {info.ServerName}.",
-        };
+            lines.Add($"{info.Edition}, version {info.ProductVersion}. Replication name: {info.ServerName}.");
+        }
 
         var publish = ReplicationCapabilities.CanPublish(info, ReplicationType.Transactional);
         lines.Add(publish.IsSupported ? "✓ Can publish data (be a source)." : $"✗ Can't publish: {publish.Reason}");
