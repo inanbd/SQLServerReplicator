@@ -211,7 +211,10 @@ public sealed class ControlAgentIntegrationTests(SqlServerFixture sql)
                     SendEmail = true,
                     Email = new EmailSettings { Host = "smtp.test", UserName = "alerts", Password = "MailPa55", From = "agent@test.example", To = "dba@test.example" },
                 });
+                // A login that doesn't exist, so the sign-in fails with Windows sign-in as well as with a SQL login.
                 var wrong = server.Clone();
+                wrong.Authentication = AuthenticationKind.SqlLogin;
+                wrong.UserName = "replicator_test_no_such_login";
                 wrong.Password = "not-the-password";
                 await console.UpdateServerAsync(wrong);
                 await SqlServerFixture.WaitUntilAsync(() => Task.FromResult(emails.Any(e => e.Email.Subject.Contains("has a problem"))), Timeout, "the problem email");

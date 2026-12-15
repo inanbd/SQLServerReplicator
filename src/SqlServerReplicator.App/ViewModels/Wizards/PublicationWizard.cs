@@ -15,6 +15,9 @@ public sealed class PublicationWizard : WizardViewModel
     private readonly PublicationSettingsStep _settings;
     private readonly ReviewStep _review;
 
+    /// <summary>Checked once the publication exists: its first snapshot is written right away.</summary>
+    private FinalAction? _snapshotCheck;
+
     public PublicationWizard(WizardContext context, ServerRegistration? server, string? database)
         : base("New publication", "Choose the data you want to share with other servers.")
     {
@@ -28,7 +31,8 @@ public sealed class PublicationWizard : WizardViewModel
         _review = new ReviewStep("Create publication", BuildAsync, context.Dialogs);
         var execution = new ExecutionStep(context.Execution, () => _review.Script,
             "Publication created",
-            "The publication is ready. Add subscribers to start copying the data to other servers.");
+            "The publication is ready. Add subscribers to start copying the data to other servers.",
+            () => _snapshotCheck);
         Initialize(_source, _type, _tables, _settings, _review, execution);
     }
 
@@ -44,6 +48,7 @@ public sealed class PublicationWizard : WizardViewModel
         var type = _type.SelectedType;
         var target = ScriptTarget.For(server);
         var info = await _context.Catalog.InspectAsync(server);
+        _snapshotCheck = await WizardHelpers.SnapshotFolderCheckAsync(_context, server, info);
         var db = info.FindDatabase(database) ?? throw new InvalidOperationException($"Database '{database}' no longer exists.");
         var state = db.HasAnyPublication
             ? await WizardHelpers.OffUiThread(() => _context.Inspector.GetPublishingStateAsync(server, database))

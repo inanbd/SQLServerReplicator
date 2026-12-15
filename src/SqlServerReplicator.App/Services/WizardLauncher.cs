@@ -16,7 +16,8 @@ public sealed class WizardLauncher(IServiceProvider services)
         services.GetRequiredService<ServerInspector>(),
         services.GetRequiredService<ScriptExecutionService>(),
         services.GetRequiredService<DialogService>(),
-        this);
+        this,
+        services.GetRequiredService<SnapshotFolderService>());
 
     private DialogService Dialogs => services.GetRequiredService<DialogService>();
 
