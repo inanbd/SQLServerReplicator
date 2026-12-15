@@ -33,6 +33,12 @@ public sealed class DialogService
 
     public void ShowError(string title, string message) => ShowMessage(title, message, MessageKind.Error);
 
+    public string? AskOpenFile(string filter)
+    {
+        var dialog = new OpenFileDialog { Filter = filter, CheckFileExists = true };
+        return dialog.ShowDialog(Owner) == true ? dialog.FileName : null;
+    }
+
     public string? AskSaveFile(string defaultName, string filter)
     {
         var dialog = new SaveFileDialog { FileName = defaultName, Filter = filter, AddExtension = true };

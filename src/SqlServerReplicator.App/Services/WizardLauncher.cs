@@ -1,6 +1,8 @@
+using System.IO;
 using Microsoft.Extensions.DependencyInjection;
 using SqlServerReplicator.App.ViewModels;
 using SqlServerReplicator.App.ViewModels.Wizards;
+using SqlServerReplicator.Core.Setup;
 using SqlServerReplicator.Core.Sync;
 using SqlServerReplicator.SqlServer;
 
@@ -78,6 +80,38 @@ public sealed class WizardLauncher(IServiceProvider services)
             services.GetRequiredService<ISqlConnectionFactory>(), async agent => await packages.SaveAsync(agent)));
     }
 
+    /// <summary>Asks for a setup file and imports what the user chooses from it.</summary>
+    public async Task<bool> ImportSetupAsync()
+    {
+        if (Dialogs.AskOpenFile(SetupService.FileFilter) is not { } path)
+        {
+            return false;
+        }
+
+        string json;
+        SetupFileSummary summary;
+        try
+        {
+            if (new FileInfo(path).Length > MaxSetupFileBytes)
+            {
+                throw new SetupFileException("The file is far too large to be a setup file.");
+            }
+
+            json = await File.ReadAllTextAsync(path);
+            summary = SetupFile.Summarize(json);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SetupFileException)
+        {
+            Dialogs.ShowError("The setup can't be imported", ex.Message);
+            return false;
+        }
+
+        return await ShowAsync(new ImportSetupWizard(Context, path, json, summary, services.GetRequiredService<SetupService>(), Agents,
+            services.GetRequiredService<AppSettings>()), needsServers: false);
+    }
+
+    private const long MaxSetupFileBytes = 64L * 1024 * 1024;
+
     private AgentDirectory Agents => services.GetRequiredService<AgentDirectory>();
 
     private Task ShowSyncPageAsync()
@@ -93,9 +127,9 @@ public sealed class WizardLauncher(IServiceProvider services)
             services.GetRequiredService<QuickActions>(),
             publisher, database, publication));
 
-    private async Task<bool> ShowAsync(WizardViewModel wizard)
+    private async Task<bool> ShowAsync(WizardViewModel wizard, bool needsServers = true)
     {
-        if (services.GetRequiredService<ServerCatalog>().Servers.Count == 0)
+        if (needsServers && services.GetRequiredService<ServerCatalog>().Servers.Count == 0)
         {
             Dialogs.ShowMessage("Add a server first", "Register at least one SQL Server instance on the Servers page before setting up replication.");
             return false;

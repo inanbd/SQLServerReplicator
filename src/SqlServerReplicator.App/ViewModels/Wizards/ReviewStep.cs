@@ -26,7 +26,11 @@ public sealed partial class ReviewStep(string actionText, Func<Task<ReviewConten
     private string _scriptText = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasScript))]
     private int _stepCount;
+
+    /// <summary>False when nothing runs on a server, e.g. an import that only changes this app.</summary>
+    public bool HasScript => StepCount > 0;
 
     [ObservableProperty]
     private int _serverCount;

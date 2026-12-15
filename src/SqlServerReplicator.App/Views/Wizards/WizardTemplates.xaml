@@ -264,7 +264,7 @@
                 <ComboBox MinWidth="360" HorizontalAlignment="Left" ItemTemplate="{StaticResource ServerTemplate}" ItemsSource="{Binding Servers}"
                           SelectedItem="{Binding SelectedServer}" />
 
-                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,8" Text="Database" Visibility="{Binding Databases, Converter={StaticResource EmptyToCollapsed}}" />
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,8" Text="Database" Visibility="{Binding Databases.Count, Converter={StaticResource EmptyToCollapsed}}" />
                 <ListBox ItemsSource="{Binding Databases}" SelectedItem="{Binding SelectedDatabase}" Style="{StaticResource ChoiceList}">
                     <ListBox.ItemsPanel>
                         <ItemsPanelTemplate>
@@ -286,7 +286,7 @@
                     </ListBox.ItemTemplate>
                 </ListBox>
 
-                <TextBlock Margin="0,12,0,8" Style="{StaticResource SectionTitle}" Text="Readiness" Visibility="{Binding Checks, Converter={StaticResource EmptyToCollapsed}}" />
+                <TextBlock Margin="0,12,0,8" Style="{StaticResource SectionTitle}" Text="Readiness" Visibility="{Binding Checks.Count, Converter={StaticResource EmptyToCollapsed}}" />
                 <ItemsControl ItemsSource="{Binding Checks}" />
             </StackPanel>
         </ScrollViewer>
@@ -649,7 +649,7 @@
                 <ComboBox MinWidth="360" HorizontalAlignment="Left" ItemTemplate="{StaticResource ServerTemplate}" ItemsSource="{Binding Servers}"
                           SelectedItem="{Binding SelectedServer}" />
 
-                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,8" Text="Publication" Visibility="{Binding Publications, Converter={StaticResource EmptyToCollapsed}}" />
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,8" Text="Publication" Visibility="{Binding Publications.Count, Converter={StaticResource EmptyToCollapsed}}" />
                 <ListBox ItemsSource="{Binding Publications}" SelectedItem="{Binding SelectedPublication}" Style="{StaticResource ChoiceList}">
                     <ListBox.ItemTemplate>
                         <DataTemplate DataType="{x:Type models:PublicationInfo}">
@@ -835,7 +835,7 @@
                 <ContentControl Margin="0,4,0,0" Content="{Binding}" ContentTemplate="{StaticResource SyncAgentCard}" Focusable="False"
                                 Visibility="{Binding UsesSyncEngine, Converter={StaticResource BoolToVisibility}}" />
 
-                <Grid Margin="0,16,0,8" Visibility="{Binding Databases, Converter={StaticResource EmptyToCollapsed}}">
+                <Grid Margin="0,16,0,8" Visibility="{Binding Databases.Count, Converter={StaticResource EmptyToCollapsed}}">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Style="{StaticResource FieldLabel}" Margin="0" Text="Databases" />
                         <TextBlock Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding SelectionText}" />
@@ -873,7 +873,7 @@
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
 
-                <TextBlock Margin="0,12,0,8" Style="{StaticResource SectionTitle}" Text="Readiness" Visibility="{Binding Checks, Converter={StaticResource EmptyToCollapsed}}" />
+                <TextBlock Margin="0,12,0,8" Style="{StaticResource SectionTitle}" Text="Readiness" Visibility="{Binding Checks.Count, Converter={StaticResource EmptyToCollapsed}}" />
                 <ItemsControl ItemsSource="{Binding Checks}" />
             </StackPanel>
         </ScrollViewer>
@@ -1002,7 +1002,7 @@
                 <ComboBox MinWidth="360" HorizontalAlignment="Left" ItemTemplate="{StaticResource ServerTemplate}" ItemsSource="{Binding Servers}"
                           SelectedItem="{Binding SelectedServer}" />
 
-                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,8" Text="Database" Visibility="{Binding Databases, Converter={StaticResource EmptyToCollapsed}}" />
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,8" Text="Database" Visibility="{Binding Databases.Count, Converter={StaticResource EmptyToCollapsed}}" />
                 <ListBox ItemsSource="{Binding Databases}" SelectedItem="{Binding SelectedDatabase}" Style="{StaticResource ChoiceList}">
                     <ListBox.ItemsPanel>
                         <ItemsPanelTemplate>
@@ -1021,7 +1021,7 @@
                     </ListBox.ItemTemplate>
                 </ListBox>
 
-                <TextBlock Margin="0,12,0,8" Style="{StaticResource SectionTitle}" Text="Readiness" Visibility="{Binding Checks, Converter={StaticResource EmptyToCollapsed}}" />
+                <TextBlock Margin="0,12,0,8" Style="{StaticResource SectionTitle}" Text="Readiness" Visibility="{Binding Checks.Count, Converter={StaticResource EmptyToCollapsed}}" />
                 <ItemsControl ItemsSource="{Binding Checks}" />
             </StackPanel>
         </ScrollViewer>
@@ -1149,7 +1149,7 @@
                 <TextBlock Style="{StaticResource Hint}" Text="{Binding DatabaseNote}" TextWrapping="Wrap"
                            Visibility="{Binding DatabaseNote, Converter={StaticResource EmptyToCollapsed}}" />
 
-                <TextBlock Margin="0,16,0,8" Style="{StaticResource SectionTitle}" Text="Readiness" Visibility="{Binding Checks, Converter={StaticResource EmptyToCollapsed}}" />
+                <TextBlock Margin="0,16,0,8" Style="{StaticResource SectionTitle}" Text="Readiness" Visibility="{Binding Checks.Count, Converter={StaticResource EmptyToCollapsed}}" />
                 <ItemsControl ItemsSource="{Binding Checks}" />
             </StackPanel>
         </ScrollViewer>
@@ -1190,6 +1190,66 @@
                 <TextBlock Margin="28,4,0,0" Style="{StaticResource Hint}" TextWrapping="Wrap"
                            Text="Fill in the email settings under Settings, Alerts first. You can turn this on there later."
                            Visibility="{Binding EmailReady, Converter={StaticResource InverseBoolToVisibility}}" />
+            </StackPanel>
+        </ScrollViewer>
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type w:SetupFileStep}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel MaxWidth="760" Margin="0,0,16,16" HorizontalAlignment="Left">
+                <Border Padding="16" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1" CornerRadius="6">
+                    <StackPanel>
+                        <TextBlock FontWeight="SemiBold" Text="{Binding Path}" TextWrapping="Wrap" />
+                        <TextBlock Margin="0,4,0,0" Style="{StaticResource Hint}" Text="{Binding SavedText}" TextWrapping="Wrap" />
+                        <TextBlock Margin="0,8,0,0" Text="{Binding ContentsText}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+
+                <StackPanel Margin="0,20,0,0" Visibility="{Binding HasSecrets, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Passphrase" />
+                    <ui:PasswordBox MaxWidth="420" HorizontalAlignment="Stretch" IsEnabled="{Binding AsksPassphrase}"
+                                    Password="{Binding Passphrase, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                               Text="The file's passwords and agent keys are encrypted with the passphrase chosen when it was saved." />
+                    <CheckBox Margin="0,12,0,0" IsChecked="{Binding SkipSecrets}">
+                        <StackPanel>
+                            <TextBlock Text="Import without passwords and keys" />
+                            <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                                       Text="Servers then need their passwords again, and Sync Agents on other servers can't come in." />
+                        </StackPanel>
+                    </CheckBox>
+                </StackPanel>
+                <TextBlock Margin="0,20,0,0" Style="{StaticResource Hint}" TextWrapping="Wrap"
+                           Text="This file has no passwords or agent keys. Servers that sign in with a password need it again after the import."
+                           Visibility="{Binding HasSecrets, Converter={StaticResource InverseBoolToVisibility}}" />
+            </StackPanel>
+        </ScrollViewer>
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type w:SetupItemChoice}">
+        <Border Margin="0,0,0,6" Padding="12,10" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6">
+            <CheckBox IsChecked="{Binding IsSelected}" IsEnabled="{Binding CanImport}">
+                <StackPanel>
+                    <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
+                    <TextBlock Style="{StaticResource Hint}" Text="{Binding Note}" TextWrapping="Wrap" />
+                </StackPanel>
+            </CheckBox>
+        </Border>
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type w:SetupItemsStep}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel MaxWidth="760" Margin="0,0,16,16" HorizontalAlignment="Left">
+                <TextBlock Margin="0,0,0,8" Style="{StaticResource SectionTitle}" Text="Servers" Visibility="{Binding Servers.Count, Converter={StaticResource EmptyToCollapsed}}" />
+                <ItemsControl ItemsSource="{Binding Servers}" />
+                <TextBlock Margin="0,12,0,8" Style="{StaticResource SectionTitle}" Text="Sync Agents on other servers" Visibility="{Binding Agents.Count, Converter={StaticResource EmptyToCollapsed}}" />
+                <ItemsControl ItemsSource="{Binding Agents}" />
+                <TextBlock Margin="0,12,0,8" Style="{StaticResource SectionTitle}" Text="Sync groups" Visibility="{Binding Groups.Count, Converter={StaticResource EmptyToCollapsed}}" />
+                <ItemsControl ItemsSource="{Binding Groups}" />
+                <TextBlock Margin="0,12,0,8" Style="{StaticResource SectionTitle}" Text="Settings" Visibility="{Binding Settings.Count, Converter={StaticResource EmptyToCollapsed}}" />
+                <ItemsControl ItemsSource="{Binding Settings}" />
             </StackPanel>
         </ScrollViewer>
     </DataTemplate>
@@ -1296,7 +1356,7 @@
             <StackPanel>
                 <Border Margin="0,0,0,12" Padding="16" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6"
-                        Visibility="{Binding Checks, Converter={StaticResource EmptyToCollapsed}}">
+                        Visibility="{Binding Checks.Count, Converter={StaticResource EmptyToCollapsed}}">
                     <StackPanel>
                         <TextBlock Margin="0,0,0,6" FontWeight="SemiBold" Text="Before you continue" />
                         <ItemsControl ItemsSource="{Binding Checks}" />
@@ -1319,7 +1379,7 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                 </Border>
-                <Grid Margin="0,16,0,8">
+                <Grid Margin="0,16,0,8" Visibility="{Binding HasScript, Converter={StaticResource BoolToVisibility}}">
                     <TextBlock VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}">
                         <Run FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" Text="Script" /><Run Text="  ·  " /><Run Text="{Binding StepCount, Mode=OneWay}" /><Run Text=" steps on " /><Run Text="{Binding ServerCount, Mode=OneWay}" /><Run Text=" server(s). Passwords are hidden." />
                     </TextBlock>
@@ -1330,7 +1390,8 @@
                     </StackPanel>
                 </Grid>
             </StackPanel>
-            <TextBox Grid.Row="1" MinHeight="160" Style="{StaticResource Mono}" Text="{Binding ScriptText, Mode=OneWay}" />
+            <TextBox Grid.Row="1" MinHeight="160" Style="{StaticResource Mono}" Text="{Binding ScriptText, Mode=OneWay}"
+                     Visibility="{Binding HasScript, Converter={StaticResource BoolToVisibility}}" />
         </Grid>
     </DataTemplate>
 

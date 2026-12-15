@@ -179,6 +179,47 @@ public sealed class SyncIntegrationTests(SqlServerFixture sql)
         }
     }
 
+    [Fact]
+    public async Task A_group_moved_to_another_agent_carries_on_where_it_was()
+    {
+        sql.RequireServer();
+        var source = UniqueName("SyncSrc");
+        var destination = source + "_Dst";
+        var fresh = source + "_New";
+        try
+        {
+            var (group, member) = await SetUpOneWayAsync(source, destination);
+            var engine = new SyncEngine(sql.Connections);
+            Assert.True((await engine.InitializeAsync(group, member, sql.Servers)).Succeeded);
+
+            // Changes made while the group moves (after the old agent's last run) must not be lost.
+            await sql.ExecAsync("INSERT dbo.Orders (Id, CustomerId, Amount) VALUES (60, 1, 3.00);", source);
+            var moved = member with { Initialization = SyncInitialization.Resume };
+            var resumed = await new SyncEngine(sql.Connections).InitializeAsync(group with { Members = [moved] }, moved, sql.Servers);
+            Assert.True(resumed.Succeeded, resumed.Error);
+            Assert.Equal(0, resumed.RowsToMember);
+
+            var run = await engine.SyncAsync(group with { Members = [moved] }, moved, sql.Servers);
+            Assert.True(run.Succeeded, run.Error);
+            Assert.Equal(1, run.RowsToMember);
+            Assert.Equal(1, await sql.ScalarAsync<int>("SELECT COUNT(*) FROM dbo.Orders WHERE Id = 60", destination));
+
+            // A destination with nothing to carry on from must be copied instead.
+            await sql.ExecAsync($"CREATE DATABASE {TSql.QuoteName(fresh)};");
+            var unknown = new SyncMember { ServerId = sql.Server!.Id, Database = fresh, Initialization = SyncInitialization.Resume, Index = 2 };
+            var refused = await engine.InitializeAsync(group with { Members = [member, unknown] }, unknown, sql.Servers);
+            Assert.False(refused.Succeeded);
+            Assert.True(refused.NeedsReinitialization);
+            Assert.Contains("Reinitialize", refused.Error);
+        }
+        finally
+        {
+            await sql.DropDatabaseAsync(fresh);
+            await sql.DropDatabaseAsync(destination);
+            await sql.DropDatabaseAsync(source);
+        }
+    }
+
     private async Task<(SyncGroup Group, SyncMember Member)> SetUpOneWayAsync(string source, string destination)
     {
         await sql.DropDatabaseAsync(source);

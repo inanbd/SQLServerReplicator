@@ -67,7 +67,7 @@
             </StackPanel>
 
             <Border Padding="4" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="1" CornerRadius="6" Visibility="{Binding Items, Converter={StaticResource EmptyToCollapsed}}">
+                    BorderThickness="1" CornerRadius="6" Visibility="{Binding Items.Count, Converter={StaticResource EmptyToCollapsed}}">
                 <ListBox Background="Transparent" BorderThickness="0" ItemsSource="{Binding Items}" SelectedItem="{Binding Selected}"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                     <ListBox.ItemTemplate>

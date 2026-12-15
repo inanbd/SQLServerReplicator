@@ -148,7 +148,7 @@
                 </Border>
 
                 <!--  Needs attention  -->
-                <Border Margin="0,16,0,0" Style="{StaticResource Panel}" Visibility="{Binding Attention, Converter={StaticResource EmptyToCollapsed}}">
+                <Border Margin="0,16,0,0" Style="{StaticResource Panel}" Visibility="{Binding Attention.Count, Converter={StaticResource EmptyToCollapsed}}">
                     <StackPanel>
                         <TextBlock Style="{StaticResource SectionTitle}" Text="Needs attention" />
                         <ItemsControl ItemsSource="{Binding Attention}">
@@ -178,7 +178,7 @@
                 </Border>
 
                 <!--  Subscriptions at a glance  -->
-                <Border Margin="0,16,0,0" Style="{StaticResource Panel}" Visibility="{Binding Subscriptions, Converter={StaticResource EmptyToCollapsed}}">
+                <Border Margin="0,16,0,0" Style="{StaticResource Panel}" Visibility="{Binding Subscriptions.Count, Converter={StaticResource EmptyToCollapsed}}">
                     <StackPanel>
                         <Grid>
                             <TextBlock Style="{StaticResource SectionTitle}" Text="Subscriptions" />
@@ -223,7 +223,7 @@
                 </Border>
 
                 <!--  Recent activity  -->
-                <Border Margin="0,16,0,0" Style="{StaticResource Panel}" Visibility="{Binding RecentActivity, Converter={StaticResource EmptyToCollapsed}}">
+                <Border Margin="0,16,0,0" Style="{StaticResource Panel}" Visibility="{Binding RecentActivity.Count, Converter={StaticResource EmptyToCollapsed}}">
                     <StackPanel>
                         <Grid>
                             <TextBlock Style="{StaticResource SectionTitle}" Text="Recent changes made by this app" />

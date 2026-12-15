@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.Reflection;
 using System.Windows;
 using SqlServerReplicator.App.ViewModels.Wizards;
 using SqlServerReplicator.App.Services;
@@ -34,6 +33,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
         AgentDirectory agents,
         AgentPackageService packages,
         QuickActions actions,
+        SetupExportViewModel transfer,
         DialogService dialogs)
     {
         _settings = settings;
@@ -46,6 +46,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
         Alerts = alerts;
         Agent = agent;
         Agents = agents;
+        Transfer = transfer;
         DataFolder = Path.GetDirectoryName(database.DatabasePath) ?? string.Empty;
     }
 
@@ -57,6 +58,9 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
 
     /// <summary>The Sync Agents on other servers, managed through control databases.</summary>
     public AgentDirectory Agents { get; }
+
+    /// <summary>Saving this app's setup to a file, and importing one.</summary>
+    public SetupExportViewModel Transfer { get; }
 
     public IReadOnlyList<Choice<EmailSecurity>> SecurityOptions { get; } =
     [
@@ -159,12 +163,13 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
 
     public string DataFolder { get; }
 
-    public string Version => Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.2.0";
+    public string Version => SetupService.AppVersion;
 
     public async Task OnNavigatedToAsync()
     {
         LoadSettings();
         await Agents.RefreshAsync();
+        Transfer.Refresh();
     }
 
     private void LoadSettings()
