@@ -27,8 +27,14 @@ public sealed class AppDatabase
 
     public string DatabasePath { get; }
 
+    /// <summary>
+    /// The app's folder in %LOCALAPPDATA%. The installer must not use it for the app's files: Setup.exe
+    /// installs into %LOCALAPPDATA%\&lt;package id&gt; and uninstalling deletes that folder.
+    /// </summary>
+    public const string FolderName = "SQLServerReplicator";
+
     public static string DefaultPath =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SQLServerReplicator", "replicator.db");
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), FolderName, "replicator.db");
 
     public async Task<SqliteConnection> OpenAsync(CancellationToken cancellationToken = default)
     {

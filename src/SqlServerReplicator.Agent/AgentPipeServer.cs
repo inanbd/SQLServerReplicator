@@ -21,23 +21,24 @@ public sealed class AgentPipeServer(SyncAgent agent, AgentOptions options, ILogg
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var first = true;
-        while (!stoppingToken.IsCancellationRequested)
+        NamedPipeServerStream pipe;
+        try
         {
-            NamedPipeServerStream pipe;
-            try
-            {
-                pipe = CreatePipe(first);
-            }
-            catch (Exception ex) when (first && ex is UnauthorizedAccessException or IOException)
-            {
-                logger.LogCritical(ex,
-                    "Another program already holds the Sync Agent's pipe {Pipe}, so the agent can't take requests. Stop that program and start the agent again.",
-                    options.PipeName);
-                throw;
-            }
+            pipe = CreatePipe(first: true);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            logger.LogCritical(ex,
+                "Another program already holds the Sync Agent's pipe {Pipe}, so the agent can't take requests. Stop that program and start the agent again.",
+                options.PipeName);
+            throw;
+        }
 
-            first = false;
+        // There is always an instance waiting: the next one is made before a connection is handed off. Otherwise a
+        // request answered at once closes the last instance, which drops clients connecting at that moment (on Linux,
+        // the listening socket goes with it) and leaves the name free for another program to take.
+        while (true)
+        {
             try
             {
                 await pipe.WaitForConnectionAsync(stoppingToken);
@@ -45,15 +46,20 @@ public sealed class AgentPipeServer(SyncAgent agent, AgentOptions options, ILogg
             catch (OperationCanceledException)
             {
                 await pipe.DisposeAsync();
-                break;
+                return;
             }
             catch (IOException)
             {
-                await pipe.DisposeAsync();
+                // The client went away before it was accepted; the instance can't be used again.
+                var broken = pipe;
+                pipe = CreatePipe(first: false);
+                await broken.DisposeAsync();
                 continue;
             }
 
-            _ = HandleAsync(pipe, stoppingToken);
+            var connected = pipe;
+            pipe = CreatePipe(first: false);
+            _ = Task.Run(() => HandleAsync(connected, stoppingToken), CancellationToken.None);
         }
     }
 

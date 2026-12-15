@@ -9,10 +9,12 @@ cryptic agent error. SQL Server Replicator turns that into short guided wizards.
 servers before anything runs, shows you the exact T-SQL it will execute, and then gives you one
 dashboard for everything you have replicated.
 
-> **Status: milestone 3 (version 0.3).** Transactional, snapshot, merge and peer-to-peer
+> **Status: milestone 4 (version 0.4).** Transactional, snapshot, merge and peer-to-peer
 > replication on native SQL Server replication, with remote distributors, detailed monitoring
 > and alerts, plus the **Sync Engine**: one-way and two-way sync built on Change Tracking, which
-> also works for Express and Azure SQL Database sources. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> also works for Express and Azure SQL Database sources. Sync Agents can now run on other
+> servers and be managed from here, setups can be exported and imported, and the app installs
+> with Setup.exe and keeps itself up to date. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## What you can do
 
@@ -27,7 +29,10 @@ dashboard for everything you have replicated.
 | **New subscription** | Send one publication to one or many subscribers, as push or pull, creating the destination databases if needed. |
 | **Replicate databases** | The bulk wizard: replicate several databases to one or more servers in a single run, with destination names from a pattern such as `{Database}_Copy`. Choose continuous copies, scheduled full copies or the Sync Engine; a source that can't publish gets the Sync Engine automatically. |
 | **Sync Engine** | Keeps tables in sync without a distributor or SQL Server Agent, so it works with every edition, Express and Azure SQL Database included. **One-way** groups keep read-only copies up to date, with optional row and column filters. **Two-way** groups let the source and every destination change the data; you choose who wins when the same row changes in two places, and each destination gets its own range of identity values. Changes are found with SQL Server Change Tracking and copied every few seconds to once a day. |
-| **Sync Agent** | A Windows service on this computer that runs the sync groups, also while the app is closed. The app installs, updates, starts and removes it, with one Windows administrator prompt (Settings → Sync Engine). |
+| **Sync Agent** | A Windows service on this computer that runs the sync groups, also while the app is closed. The app installs, updates, starts and removes it, with one Windows administrator prompt (Settings → Sync Agent on this computer). |
+| **Sync Agents on other servers** | Run sync groups on a Windows server that stays on, and manage it from the app like the local one. A wizard sets up a **control database** on any SQL Server you choose and saves a package for the server; run its `Install.cmd` there as an administrator. The agent reads its settings from, and reports to, that database, so no new ports are opened. It can email its own alerts, even when nobody has the app open. |
+| **Move your setup** | Export your servers, the Sync Agents on other servers, this computer's sync groups and the alert settings to one file, with the passwords encrypted under a passphrase. Import it on another computer and choose what to take. Sync groups moved this way carry on where they stopped. |
+| **Updates** | Install with `Setup.exe`, for your Windows account and without an administrator. New versions come from a web address or file share you choose: the app checks by itself, downloads only what changed and updates when it restarts (Settings → Updates). |
 | **Sync page** | Every sync group and destination with its state, the next run, rows copied and the last error. Sync now, pause, copy a destination again, add or remove destinations, and review the rows that lost a two-way conflict. |
 | **Monitoring** | For each publication and subscription: the agent's recent history, changes waiting at the distributor, a chart of the delivery delay, merge sessions, and **Measure delay now**, which times each leg of a change's trip with a tracer token. |
 | **Conflicts** | For merge: each conflict's winning and losing versions side by side. Keep the winner, or swap in the losing version everywhere. For two-way sync groups: every losing change, with its values, until you dismiss it. |
@@ -46,7 +51,17 @@ with live progress, and you can stop between steps.
 **To run the app**
 
 - Windows 10 or 11 (x64).
-- The [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
+- Nothing else when installed with `Setup.exe`, which brings its own .NET runtime. A build
+  from source needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
+
+**To run a Sync Agent on another server**
+
+- Windows Server 2016 or later (x64), or Windows 10 or 11, and an administrator to run
+  `Install.cmd` once. Packages saved from an installed app bring their own .NET runtime; a
+  package from a build without it says in its README that the .NET 10 Runtime is needed.
+- A **control database** on a SQL Server (any edition, Express included) or on Azure SQL
+  Database, which the agent's server and the app's computer can both reach. Setting it up needs
+  `sysadmin` (on Azure SQL Database, `db_owner` in a database that already exists).
 
 **Servers**
 
@@ -63,8 +78,9 @@ handling needs SQL Server 2019 CU13 or later.
 
 The **Sync Engine** works with all of them, as source and as destination: SQL Server 2016 to
 2025 in every edition, Express, Azure SQL Database and Azure SQL Managed Instance. It needs
-neither a distributor nor SQL Server Agent. Synced tables need a primary key. The Sync Agent runs
-on the computer with the app, which must be on to sync.
+neither a distributor nor SQL Server Agent. Synced tables need a primary key. A sync group is
+run by the Sync Agent on the app's computer, which must be on to sync, or by a Sync Agent on
+another server.
 
 - SQL Server Agent must be running on the distributor, and on the subscriber for pull
   subscriptions. The app checks this and tells you if it isn't.
@@ -104,7 +120,29 @@ dotnet publish src/SqlServerReplicator.App -c Release -r win-x64 --self-containe
 ```
 
 The Sync Agent (`src/SqlServerReplicator.Agent`) is built and published with the app into its
-`Agent` folder. The app installs the service from there.
+`Agent` folder. The app installs the service from there, and puts it in the packages for other
+servers.
+
+### Make the installer and updates
+
+`build/pack.ps1` builds `Setup.exe` and the update packages with
+[Velopack](https://velopack.io). Pass the version and where installed copies should look for
+updates, an https address or a file share:
+
+```powershell
+./build/pack.ps1 -Version 0.4.0 -UpdateSource \\fileserver\share\Replicator -Upload
+```
+
+It fetches the latest release from that location, so the new one gets a small delta package,
+publishes the app and the Sync Agent self-contained, packs them, and with `-Upload` copies the
+release to the file share. For a web address, copy the files in `releases` to the web server
+(the packages first, `releases.win.json` last). Each release needs a higher version than the
+last. Pass `-SignTemplate` with your code-signing command to sign the files; without it, Windows
+SmartScreen warns about `Setup.exe` the first time it runs.
+
+The script needs PowerShell and the .NET 10 SDK. It runs on Windows, and on Linux or macOS with
+PowerShell 7 and the `zstd` tool installed. `vpk`, Velopack's packer, is pinned in
+`.config/dotnet-tools.json` to the Velopack library's version.
 
 ## Tests
 
@@ -116,9 +154,10 @@ The unit tests need nothing else. The **integration tests** set up real replicat
 distribution, transactional, snapshot, merge, peer-to-peer, pull and bulk replication, changing
 live publications, merge conflicts, a remote distributor, the monitor and its details (agent
 history, waiting changes, tracer tokens), agent control, reinitialization, removal, and email
-alerts from SQL Server. They also run the Sync Engine: one-way and two-way sync, conflicts, and
-the Sync Agent running groups in the test process. They run only when you point them at a SQL
-Server you don't mind changing. Otherwise they are skipped.
+alerts from SQL Server. They also run the Sync Engine: one-way and two-way sync, conflicts,
+groups moved to another agent, the Sync Agent running groups in the test process, and an agent
+managed through a control database (settings, commands, status, email alerts and removal). They
+run only when you point them at a SQL Server you don't mind changing. Otherwise they are skipped.
 
 | Variable | Meaning |
 | --- | --- |
@@ -155,6 +194,20 @@ administrators can open the folder. In the databases, the Sync Engine adds a `re
 `replicator.sync_state` at each destination records how far it has synced, and
 `replicator.sync_conflicts` at the source of a two-way group keeps the losing changes.
 
+A Sync Agent on another server keeps the same store on that server. How it reaches its control
+database (with its password and its key, encrypted for its own account) is in its settings file
+there. The control database holds, in the `replicator` schema, each agent's settings (signed with
+the agent's key, passwords sealed with it), the commands sent to it, its status and its recent
+runs. The app keeps the agents' keys with your other passwords.
+
+The app itself is installed in `%LOCALAPPDATA%\SqlServerReplicatorApp`, separate from your data,
+so uninstalling it keeps your servers and settings. Uninstalling leaves the Sync Agent on this
+computer in place: remove it first in Settings if you don't need it any more.
+
+An exported setup (`.replicator.json`) is plain JSON. With passwords included, they are encrypted
+with AES-256-GCM under a key made from your passphrase (PBKDF2-SHA256, 600,000 rounds); the rest,
+such as server names, can be read by anyone with the file.
+
 ## Project layout
 
 ```
@@ -162,11 +215,14 @@ src/
   SqlServerReplicator.Core       Rules and T-SQL script builders. No UI and no database access.
   SqlServerReplicator.SqlServer  Talks to SQL Server: inspect servers, run scripts, monitor.
   SqlServerReplicator.Storage    Local SQLite store, with DPAPI-encrypted passwords.
-  SqlServerReplicator.Sync       The Sync Engine, and the client the app talks to the agent with.
+  SqlServerReplicator.Sync       The Sync Engine, the agent client, and control databases for agents
+                                 on other servers.
   SqlServerReplicator.Agent      The Sync Agent Windows service: scheduler, store, named pipe.
   SqlServerReplicator.App        WPF app (WPF-UI Fluent design, MVVM).
 tests/
   SqlServerReplicator.Tests      Unit tests, plus integration tests against a real server.
+build/
+  pack.ps1                       Setup.exe and update packages, with Velopack.
 docs/
   ARCHITECTURE.md                How it fits together and why.
   ROADMAP.md                     What comes next.
