@@ -128,6 +128,23 @@ distributor and SQL Server Agent. The Sync Engine needs neither:
   first if it isn't needed any more.
 - Alerts to Microsoft Teams are not built yet (see *Later*).
 
+### 0.4.1: the first run on Windows
+
+Everything up to 0.4.0 was built and tested on Linux, where the WPF app can be compiled but not
+run. Running it on Windows 11 with SQL Server 2025 Standard found, and 0.4.1 fixes:
+
+- **Every wizard's Review step closed the app** (a style its template couldn't find). A unit test
+  now checks the resource lookups that only fail on Windows.
+- **Snapshots failed on a default SQL Server 2025 installation**: SQL Server Agent can't write to
+  the instance's own ReplData folder. The app now checks the snapshot folder as the Snapshot Agent
+  would, and fixes it on this computer with one administrator prompt.
+- **Sync groups on a server reached with Windows sign-in couldn't start**: the Sync Agent's account
+  isn't let into databases by default. The wizards now give it access.
+- A self-signed certificate on a new local SQL Server can be trusted with one click when adding it.
+- Screen readers now hear names for lists, fields and buttons, not class names.
+- The installer, an update from 0.4.0 to 0.4.1 (a 567 KB delta), the agent's update and the
+  uninstall were all tried for real; the uninstall keeps your data.
+
 ## Later
 
 - **Change Data Capture** as a second change source for the Sync Engine, where column history is
