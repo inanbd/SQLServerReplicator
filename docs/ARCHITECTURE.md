@@ -1,27 +1,36 @@
 # Architecture
 
 SQL Server Replicator is a WPF desktop app on .NET 10. It drives SQL Server's own replication
-through the documented replication system stored procedures. This page explains how the pieces
-fit together and why they were built that way.
+through the documented replication system stored procedures, and adds its own **Sync Engine**
+for what native replication can't do, run by the **Sync Agent** Windows service. This page
+explains how the pieces fit together and why they were built that way.
 
 ## Projects
 
 ```
-                 ┌──────────────────────────────┐
-                 │  SqlServerReplicator.App     │  WPF, WPF-UI (Fluent), CommunityToolkit.Mvvm,
-                 │  views, view models, wizards │  Microsoft.Extensions.DependencyInjection
-                 └──────┬──────────────┬────────┘
-                        │              │
-      ┌─────────────────▼───┐    ┌─────▼──────────────────┐
-      │ ….SqlServer         │    │ ….Storage              │
-      │ inspect, run, watch │    │ SQLite + Windows DPAPI │
-      │ Microsoft.Data.     │    │ Microsoft.Data.Sqlite  │
-      │ SqlClient           │    │ ProtectedData          │
-      └─────────┬───────────┘    └─────┬──────────────────┘
-                │                      │
-              ┌─▼──────────────────────▼─┐
-              │ SqlServerReplicator.Core │  no dependencies: models, rules, script builders
-              └──────────────────────────┘
+ ┌────────────────────────────┐  named pipe (this PC)  ┌────────────────────────────┐
+ │ SqlServerReplicator.App    │◄──────────────────────►│ SqlServerReplicator.Agent  │
+ │ WPF views, view models,    │                        │ Windows service: schedule, │
+ │ wizards                    │                        │ store, pipe server         │
+ └───┬───────────┬────────┬───┘                        └───┬───────────────────┬────┘
+     │           │        │       ┌──────────────────┐     │                   │
+     │           │        └──────►│ ….Sync           │◄────┘                   │
+     │           │                │ Sync Engine,     │                         │
+     │           │                │ agent client     │                         │
+     │           │                └────────┬─────────┘                         │
+     │           ▼                         ▼                                   │
+     │    ┌─────────────────────────────────────────┐                          │
+     │    │ ….SqlServer: inspect, run, watch        │                          │
+     │    │ Microsoft.Data.SqlClient                │                          │
+     │    └───────────────────┬─────────────────────┘                          │
+     │                        │         ┌──────────────────────────────┐       │
+     └────────────────────────┼────────►│ ….Storage: SQLite + DPAPI    │◄──────┘
+                              │         └──────────────┬───────────────┘
+                              ▼                        ▼
+               ┌──────────────────────────────────────────────────────┐
+               │ SqlServerReplicator.Core: models, rules and script   │
+               │ builders, no dependencies                            │
+               └──────────────────────────────────────────────────────┘
 ```
 
 | Project | Responsibility |
@@ -29,6 +38,8 @@ fit together and why they were built that way.
 | **Core** | Models (servers, publications, tables, monitoring); capability rules (what each edition and version can do); table eligibility; prerequisite checks; and the **script builders**, which turn a request ("publish these tables to those servers") into an ordered list of T-SQL steps. Pure .NET with no I/O, so all of it is unit-tested. |
 | **SqlServer** | Everything that talks to SQL Server. `ServerInspector` reads a server's version, edition, Agent state, distribution role, databases and tables. `ScriptRunner` executes scripts. `ReplicationMonitor` and `ReplicationOverviewService` read replication health, `ReplicationDetailsReader` reads the details of one publication or subscription, and `MergeConflictReader` reads merge conflicts. `SqlErrorTranslator` turns errors into plain language. |
 | **Storage** | The local store in `%LOCALAPPDATA%\SQLServerReplicator\replicator.db`: registered servers, the activity log and settings. Passwords are encrypted with DPAPI before they are written. |
+| **Sync** | `SyncEngine`, which copies data and changes for one destination of a sync group, and `AgentClient` with the protocol the app and the agent share. `AgentStatusText` turns the agent's reports into health and plain words. |
+| **Agent** | The Sync Agent: a .NET generic host run as a Windows service. `SyncAgent` schedules the runs, `AgentStore` keeps the groups in SQLite, `AgentPipeServer` answers the app, and `ServiceInstaller` installs, starts and removes the service. |
 | **App** | The WPF shell, pages, wizards and services that glue it together. |
 
 ## Why T-SQL procedures instead of RMO
@@ -308,6 +319,7 @@ and easy to reason about. Services are registered with `Microsoft.Extensions.Dep
 | `WizardLauncher`, `DialogService` | Open wizards and dialogs. |
 | `ThemeService`, `ToastService`, `AppSettings` | Light/dark/system theme, notifications, preferences. |
 | `AlertService`, `TrayService`, `EmailSender` | Alerts from status changes, the tray icon, and alert emails. |
+| `SyncAgentService` | The Sync Agent's state (not installed, stopped, running, unreachable), its status, and installing, updating, starting and removing it. |
 
 ### Wizards
 
@@ -328,13 +340,90 @@ two steps are always the same:
 | Change publication | Tables → Review → Apply |
 | New peer-to-peer topology | Source → Tables → Nodes → Settings → Review → Apply (adding nodes: Nodes → Settings → Review → Apply) |
 | New subscription | Publication → Subscribers → Options → Review → Apply |
-| Replicate databases (bulk) | Source → Destinations → Options → Review → Apply |
+| Replicate databases (bulk) | Source (with the mode) → Destinations → Options → Review → Apply |
+| New sync group | Source → How to sync → Tables → Destinations → Review → Apply (adding destinations: Destinations → Review → Apply) |
 | Email alerts from SQL Server | Servers → Mail server → Recipients → Review → Apply |
 
 The bulk wizard uses `BulkReplicationPlanner`. It checks the whole plan up front: every
 database has tables to replicate, names are valid, each database gets its own destination, and
 nothing replicates into itself. It then builds a single script that
-publishes each selected database and subscribes every destination.
+publishes each selected database and subscribes every destination. In Sync Engine mode it
+builds one one-way sync group per database instead.
+
+Wizards that end with the Sync Agent add one more step after the script: `ExecutionStep` runs a
+`FinalAction` that hands the planned groups to the agent. The script is idempotent, so if the
+agent refuses, running the wizard again is safe.
+
+The capability rules decide where the Sync Engine is offered. When a source can't publish
+(Express, Azure SQL Database), the New publication wizard points to it, and the bulk wizard
+switches to it by itself.
+
+## The Sync Engine
+
+Native replication needs a publisher, a distributor and SQL Server Agent, and Express and Azure
+SQL Database can't publish at all. The Sync Engine needs only **Change Tracking**, which every
+edition has, and a connection to each database.
+
+**Setup is T-SQL like everything else.** `SyncScriptBuilder` makes the script the wizards show:
+Change Tracking (with the chosen retention) and snapshot isolation at the source, Change Tracking
+on the synced tables, and at each destination the tables, created from the source's definitions
+(`SyncTableSchema`), plus the `replicator.sync_state` table. Two-way destinations also get Change
+Tracking, and the source gets `replicator.sync_conflicts`. The engine runs the same idempotent
+destination script again before each first copy, so a destination that changed since is still
+ready.
+
+**A run** (`SyncEngine`) brings one destination up to date:
+
+1. Read the changes since the stored version, with `CHANGETABLE(CHANGES …)`, inside a snapshot
+   transaction, so the rows and the version they belong to agree.
+2. Stage them in temporary tables on the other side with `SqlBulkCopy`.
+3. Apply them in one transaction: deletes children first, then updates and inserts parents
+   first (`SyncTableOrder`), and write the new version into `replicator.sync_state` in the same
+   transaction.
+
+A failed run changes nothing, so it is simply repeated at the next interval. If a destination
+falls further behind than the source keeps changes (`CHANGE_TRACKING_MIN_VALID_VERSION`), if
+tracking was switched off and on again (the engine compares the ids of the tracking tables), or
+if its tables no longer have the source's columns, the destination is marked to be copied again
+instead of being synced with gaps.
+
+**Two-way groups** are a hub: the source and each destination sync with each other, and the
+source passes changes on to the other destinations. Every write carries a
+Change Tracking context (`SyncContext`), so the engine can tell its own writes from everyone
+else's: changes are never sent back where they came from. Rows changed on both sides since the
+last run are settled by the group's policy (source wins, destination wins, or latest change wins
+by commit time, which Change Tracking records in UTC); the losing change is dropped from its
+staging table and written to `replicator.sync_conflicts` with its values. Writes happen inside
+the snapshot transactions, so a row changed while a run is in progress stops the run (error 3960)
+instead of being overwritten; the next run picks it up. Identity columns get their own range per
+destination (`IdentityRanges`: a block of 100,000,000 values for `int` and 10¹⁵ for `bigint`,
+counted down from the type's maximum), so rows inserted in different places never collide.
+
+## The Sync Agent
+
+The Sync Agent is a Windows service (`SQLServerReplicatorAgent`, *SQL Server Replicator Agent*)
+that runs as LocalSystem with delayed automatic start. The app ships it in its `Agent` folder.
+`SyncAgentService` installs it into `%ProgramFiles%\SQL Server Replicator\Agent` by running
+`SqlServerReplicator.Agent.exe install --allow-user <SID>` elevated, which is the only UAC
+prompt. The elevated process writes its outcome to a file the app reads, because the app can't
+read an elevated process's output. Update, start and remove work the same way.
+
+- **Store**: `%ProgramData%\SQL Server Replicator\Agent\agent.db` (SQLite) holds the groups,
+  the servers they use, each destination's state and recent runs. The folder is limited to the
+  system and the administrators. The agent keeps its own copy of each server's password,
+  encrypted with DPAPI for its own account, because it can't read the app's. The app sends a
+  server again when you edit it.
+- **Scheduling**: each destination runs on its group's interval, counted from the end of one run
+  to the start of the next. Destinations of one group run one after another, so two runs never
+  write to the same source at once; different groups run side by side. *Sync now* skips the wait.
+- **Protocol**: a local named pipe (`SQLServerReplicator.Agent.v1`), one request per connection,
+  one line of JSON each way. The pipe admits the system, the administrators and the user who
+  installed the agent, and rejects remote clients. Requests are validated (names, tables,
+  intervals, retention, members) before anything is stored, and error replies never repeat the
+  request, which can carry passwords.
+- **Monitoring**: `OverviewState` asks the agent for its status with every refresh. The
+  dashboard, the Sync page, the tray icon and the alerts show the sync destinations next to
+  publications and subscriptions, and an alert fires when the agent stops or can't be reached.
 
 ## Security
 
@@ -348,6 +437,13 @@ publishes each selected database and subscribes every destination.
   Windows account can be entered per agent; its password is handled like any other secret.
 - The app connects with `Application Name=SQL Server Replicator`, so its sessions are easy to
   spot in server monitoring.
+- **The Sync Agent** keeps its passwords encrypted for the system account, in a folder only the
+  system and administrators can open. Its pipe accepts local clients only: the system, the
+  administrators and the user who installed it. It refuses interactive Microsoft Entra sign-in,
+  which a service can't show. Windows sign-ins from the agent use the computer's account, which
+  the app says on the Review page.
+- **Sync Engine SQL** is generated from table metadata with quoted names, and every value is a
+  parameter.
 
 ## Testing
 
@@ -373,7 +469,12 @@ publishes each selected database and subscribes every destination.
   - friendly errors for unreachable servers;
   - email alerts from SQL Server: Database Mail, the operator, replication alerts and thresholds
     set up, set up again with changes, and removed. The test puts back the server's own alert
-    settings afterwards.
+    settings afterwards;
+  - the Sync Engine: one-way sync (first copy, then only changes; a destination that already has
+    the data), two-way sync (changes both ways that never come back, changes from one member
+    reaching the others, on the second server when there is one), conflicts under each policy
+    with the conflict log read and dismissed, and the Sync Agent running groups in the test
+    process.
 
   The fixture removes every database, agent job and distributor entry it creates, even after
   a failure. The tests are serialized because they share the server's distributor.
