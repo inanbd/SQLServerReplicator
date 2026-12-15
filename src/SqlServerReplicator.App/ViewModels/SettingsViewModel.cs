@@ -34,6 +34,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
         AgentPackageService packages,
         QuickActions actions,
         SetupExportViewModel transfer,
+        UpdateService updates,
         DialogService dialogs)
     {
         _settings = settings;
@@ -47,6 +48,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
         Agent = agent;
         Agents = agents;
         Transfer = transfer;
+        Updates = updates;
         DataFolder = Path.GetDirectoryName(database.DatabasePath) ?? string.Empty;
     }
 
@@ -61,6 +63,25 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
 
     /// <summary>Saving this app's setup to a file, and importing one.</summary>
     public SetupExportViewModel Transfer { get; }
+
+    /// <summary>New versions of this app: checking, downloading and restarting to apply them.</summary>
+    public UpdateService Updates { get; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(UpdateSourceProblem))]
+    private string _updateSourceText = string.Empty;
+
+    [ObservableProperty]
+    private bool _checkForUpdatesAutomatically;
+
+    [ObservableProperty]
+    private string? _updateSourceMessage;
+
+    public string? UpdateSourceProblem => Core.Updates.UpdateSource.Problem(UpdateSourceText);
+
+    public string UpdateSourceHint => UpdateService.BuiltInSource is { } builtIn
+        ? $"Leave it empty to use the location this copy was installed with: {builtIn}"
+        : $"The web address or folder new releases are published to, for example {Core.Updates.UpdateSource.Example}.";
 
     public IReadOnlyList<Choice<EmailSecurity>> SecurityOptions { get; } =
     [
@@ -191,7 +212,48 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
         EmailFrom = alerts.Email.From;
         EmailTo = alerts.Email.To;
         EmailMessage = null;
+        UpdateSourceText = _settings.UpdateSource ?? UpdateService.BuiltInSource ?? string.Empty;
+        UpdateSourceMessage = null;
+        CheckForUpdatesAutomatically = _settings.CheckForUpdatesAutomatically;
         _loading = false;
+    }
+
+    async partial void OnCheckForUpdatesAutomaticallyChanged(bool value)
+    {
+        if (!_loading)
+        {
+            await Updates.SetAutomaticAsync(value);
+        }
+    }
+
+    [RelayCommand]
+    private async Task SaveUpdateSourceAsync()
+    {
+        if (UpdateSourceProblem is { } problem)
+        {
+            UpdateSourceMessage = problem;
+            return;
+        }
+
+        var text = UpdateSourceText.Trim();
+        var source = text.Length == 0 || text == UpdateService.BuiltInSource ? null : text;
+        await Updates.SetSourceAsync(source);
+        UpdateSourceText = Updates.Source ?? string.Empty;
+        UpdateSourceMessage = Updates.Source is null ? "Saved. With no location, the app doesn't look for updates." : "Saved.";
+    }
+
+    [RelayCommand]
+    private Task CheckForUpdatesAsync() => Updates.CheckAsync(quiet: false);
+
+    [RelayCommand]
+    private void RestartToUpdate()
+    {
+        if (_dialogs.Confirm("Restart to update",
+                $"SQL Server Replicator closes, updates to version {Updates.AvailableVersion} and opens again. Replication and the Sync Agents keep running while it does.",
+                "Restart now"))
+        {
+            Updates.RestartToUpdate();
+        }
     }
 
     partial void OnDesktopNotificationsChanged(bool value) => SaveToggles();

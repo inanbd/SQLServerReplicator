@@ -19,6 +19,8 @@ public sealed class AppSettings(ISettingsStore store, ICredentialProtector prote
     private const string RefreshKey = "monitor.refreshSeconds";
     private const string AlertsKey = "alerts";
     private const string EmailPasswordKey = "alerts.email.password";
+    private const string UpdateSourceKey = "updates.source";
+    private const string UpdateCheckKey = "updates.checkAutomatically";
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
 
     /// <summary>Raised after the alert preferences are saved.</summary>
@@ -28,6 +30,12 @@ public sealed class AppSettings(ISettingsStore store, ICredentialProtector prote
 
     public AppTheme Theme { get; private set; } = AppTheme.System;
     public int RefreshSeconds { get; private set; } = 30;
+
+    /// <summary>The web address or folder updates come from; null to use the one the installer was built with.</summary>
+    public string? UpdateSource { get; private set; }
+
+    /// <summary>Whether the app looks for updates by itself: soon after it starts, then twice a day.</summary>
+    public bool CheckForUpdatesAutomatically { get; private set; } = true;
 
     public async Task LoadAsync()
     {
@@ -42,6 +50,8 @@ public sealed class AppSettings(ISettingsStore store, ICredentialProtector prote
         }
 
         Alerts = await LoadAlertsAsync();
+        UpdateSource = await store.GetAsync(UpdateSourceKey) is { Length: > 0 } source ? source : null;
+        CheckForUpdatesAutomatically = await store.GetAsync(UpdateCheckKey) is not "false";
     }
 
     private async Task<AlertPreferences> LoadAlertsAsync()
@@ -85,6 +95,18 @@ public sealed class AppSettings(ISettingsStore store, ICredentialProtector prote
     {
         Theme = theme;
         await store.SetAsync(ThemeKey, theme.ToString());
+    }
+
+    public async Task SetUpdateSourceAsync(string? source)
+    {
+        UpdateSource = string.IsNullOrWhiteSpace(source) ? null : source.Trim();
+        await store.SetAsync(UpdateSourceKey, UpdateSource);
+    }
+
+    public async Task SetCheckForUpdatesAutomaticallyAsync(bool check)
+    {
+        CheckForUpdatesAutomatically = check;
+        await store.SetAsync(UpdateCheckKey, check ? "true" : "false");
     }
 
     public async Task SetRefreshSecondsAsync(int seconds)

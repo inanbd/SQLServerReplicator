@@ -11,13 +11,21 @@
     <AssemblyName>SqlServerReplicator</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <!-- Program.Main lets Velopack handle install and update steps before the app starts. -->
+    <StartupObject>SqlServerReplicator.App.Program</StartupObject>
   </PropertyGroup>
+  <!-- Where updates come from, built into the installer: dotnet publish -p:UpdateSource=https://... (Settings can change it). -->
+  <ItemGroup Condition="'$(UpdateSource)' != ''">
+    <AssemblyMetadata Include="UpdateSource" Value="$(UpdateSource)" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="WPF-UI" />
     <PackageReference Include="CommunityToolkit.Mvvm" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <!-- Reads the Sync Agent service's state. -->
     <PackageReference Include="System.ServiceProcess.ServiceController" />
+    <!-- Setup.exe, delta updates and the update check in Settings. -->
+    <PackageReference Include="Velopack" />
   </ItemGroup>
   <ItemGroup>
     <Using Remove="System.Windows.Forms" />
@@ -47,6 +55,6 @@
   </Target>
   <Target Name="PublishSyncAgent" AfterTargets="Publish">
     <MSBuild Projects="..\SqlServerReplicator.Agent\SqlServerReplicator.Agent.csproj" Targets="Publish"
-             Properties="Configuration=$(Configuration);PublishDir=$([System.IO.Path]::GetFullPath('$(PublishDir)'))Agent\;RuntimeIdentifier=$(RuntimeIdentifier)" />
+             Properties="Configuration=$(Configuration);PublishDir=$([System.IO.Path]::GetFullPath('$(PublishDir)'))Agent\;RuntimeIdentifier=$(RuntimeIdentifier);SelfContained=$(SelfContained);Version=$(Version)" />
   </Target>
 </Project>

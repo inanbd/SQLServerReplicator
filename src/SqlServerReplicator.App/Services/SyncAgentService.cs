@@ -371,6 +371,6 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
         }
     }
 
-    private static bool IsNewer(string candidate, string installed) =>
+    public static bool IsNewer(string candidate, string installed) =>
         Version.TryParse(candidate, out var a) && Version.TryParse(installed, out var b) && a > b;
 }
