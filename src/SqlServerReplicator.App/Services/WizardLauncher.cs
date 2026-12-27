@@ -72,6 +72,19 @@ public sealed class WizardLauncher(IServiceProvider services)
         return ShowAsync(new SyncWizard(Context, agent, group, source) { ShowSyncPage = ShowSyncPageAsync });
     }
 
+    /// <summary>Changes which procedures, views, triggers and other objects a sync group copies.</summary>
+    public Task<bool> ChangeSyncObjectsAsync(SyncGroup group, ISyncAgentHandle agent)
+    {
+        if (services.GetRequiredService<ServerCatalog>().Find(group.SourceServerId) is not { } source)
+        {
+            Dialogs.ShowMessage("The source server isn't in your server list",
+                "The objects are read from the group's source database. Add its server on the Servers page again to choose them.", MessageKind.Warning);
+            return Task.FromResult(false);
+        }
+
+        return ShowAsync(new SyncObjectsWizard(Context, agent, group, source) { ShowSyncPage = ShowSyncPageAsync });
+    }
+
     /// <summary>A Sync Agent on another server, managed through a control database.</summary>
     public Task<bool> AddRemoteAgentAsync()
     {

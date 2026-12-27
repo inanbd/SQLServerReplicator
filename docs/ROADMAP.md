@@ -83,7 +83,7 @@ distributor and SQL Server Agent. The Sync Engine needs neither:
 - Alerts about sync groups come from the app's status refresh, like every other alert from the
   app: they need the app running, at least in the notification area.
 
-## Milestone 4: agents on other servers, moving setups, installer (version 0.4, this release)
+## Milestone 4: agents on other servers, moving setups, installer (version 0.4, done)
 
 - **Sync Agents on other servers**, managed from the app through a **control database** on a
   SQL Server or Azure SQL Database that both sides reach, so no new ports are opened. A wizard
@@ -127,6 +127,52 @@ distributor and SQL Server Agent. The Sync Engine needs neither:
 - Uninstalling the app leaves the Sync Agent on this computer installed; remove it in Settings
   first if it isn't needed any more.
 - Alerts to Microsoft Teams are not built yet (see *Later*).
+
+## Version 0.5: procedures, views and other objects (this release)
+
+- **Sync groups copy objects as well as rows**: procedures, functions, views, triggers,
+  user-defined types (alias and table types), sequences and synonyms, and the tables' indexes,
+  unique constraints, check constraints, foreign keys and sequence defaults.
+- **Chosen in the wizard**: a new *Objects* step lists the source's objects with the ones that
+  belong with the chosen tables ticked (what uses them, directly or through other objects, and
+  what those need), with a reason for each. *Also take objects created at the source later*
+  keeps new ones coming. Existing groups get the same step from the Sync page
+  (*Procedures, views and other objects…*), and the bulk wizard has one tick box for everything.
+- **Kept up to date**: each run compares a cheap fingerprint of both databases' objects and only
+  reads them when something changed (and every six hours regardless). Changed modules are
+  altered in place, keeping the permissions granted at the destination; types and other objects
+  that can't be altered are dropped and made again, with schema-bound views and functions in the
+  way moved aside and made again. Objects dropped at the source are dropped at the destinations
+  only if the agent made them: it notes each one in `replicator.sync_objects`, and never touches
+  the destination's own objects.
+- **Triggers by direction**: one-way copies get them switched off, because what they do at the
+  source arrives with the synced rows. Two-way copies keep them on, with a first line that skips
+  the changes the Sync Engine applies (it marks its own sessions with `SESSION_CONTEXT`), so a
+  change is handled by triggers once, where it was made.
+- **Two-way sequences** start in each destination's own range at the top of the type, as identity
+  columns do, so numbers taken in different databases don't collide.
+- **Foreign keys at destinations**: deletes and updates are applied in an order that keeps them
+  valid, and a row that's still referenced waits until the updates of the same run have moved
+  what points at it.
+- **The Sync page** shows where each destination's objects stand, which ones couldn't be copied
+  and why (SQL Server's own message), and which aren't copied (encrypted, CLR, using a column
+  that isn't synced, or a name the destination already uses for its own object).
+
+### Known limits of 0.5
+
+- Encrypted modules, CLR objects and natively compiled modules aren't copied; the wizard and the
+  Sync page say which.
+- Tables at the destinations keep base types for columns declared with an alias type.
+- Code is copied as written, so a procedure or view that names a table renamed at the
+  destinations still uses its source name. Triggers are moved to the renamed tables.
+- At the source of a two-way group, triggers still run for changes that come from destinations
+  (only the copies at destinations skip the Sync Engine's changes).
+- Permissions, users, roles, statistics, full-text indexes and partitioning aren't copied.
+- A one-way copy's sequence follows the source's position at most every six hours (or on the
+  next object change), not with every number taken.
+- Foreign keys are copied only between the group's tables, and not to a table whose rows are
+  filtered. Indexes, check constraints and keys that use a column that isn't synced are skipped.
+- Agents older than 0.5 sync the rows of a group but don't copy its objects; Review warns about it.
 
 ## Later
 

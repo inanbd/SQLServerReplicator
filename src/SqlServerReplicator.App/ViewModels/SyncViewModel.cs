@@ -65,6 +65,35 @@ public sealed partial class SyncDestinationRow : ObservableObject
 
     public string ConflictsText => Report.Conflicts == 1 ? "1 conflict" : $"{Report.Conflicts.ToString("N0", CultureInfo.CurrentCulture)} conflicts";
 
+    /// <summary>What the group copies besides the rows, and where this destination's copies stand.</summary>
+    public string ObjectsText =>
+        !Group.CopiesObjects ? "Tables and rows only"
+        : Report.Objects is { } objects ? objects.Headline
+        : Report.State == SyncMemberState.Ready ? "Checked on the next run"
+        : "Copied after the first copy of the data";
+
+    public string? ObjectsDetail => Group.Objects is { IsEmpty: false } options
+        ? $"Copies {options.Describe()}." + (Report.Objects is { } objects ? $" Last checked {objects.CheckedUtc.ToLocalTime():g}." : string.Empty)
+        : null;
+
+    public string? ObjectProblemsTitle => Report.Objects is { Failed.Count: > 0 } objects
+        ? objects.Failed.Count == 1 ? "An object couldn't be copied" : $"{objects.Failed.Count} objects couldn't be copied"
+        : null;
+
+    public string? ObjectProblemsText => Report.Objects is { Failed.Count: > 0 } objects
+        ? string.Join("\n", objects.Failed.Take(5).Select(f => f.ToString())) +
+          (objects.Failed.Count > 5 ? $"\n…and {objects.Failed.Count - 5} more." : string.Empty) +
+          "\nThe rows still sync. The Sync Agent tries again when something changes, and every 15 minutes."
+        : null;
+
+    public string? SkippedHeader => Report.Objects is { Skipped.Count: > 0 } objects
+        ? objects.Skipped.Count == 1 ? "1 object isn't copied" : $"{objects.Skipped.Count} objects aren't copied"
+        : null;
+
+    public string? SkippedText => Report.Objects is { Skipped.Count: > 0 } objects
+        ? string.Join("\n", objects.Skipped.Take(50).Select(f => f.ToString())) + (objects.Skipped.Count > 50 ? $"\n…and {objects.Skipped.Count - 50} more." : string.Empty)
+        : null;
+
     public static SyncDestinationRow Create(ISyncAgentHandle agent, AgentStatus status, AgentGroupStatus group, SyncMember member, DateTimeOffset now, bool showAgent)
     {
         var row = new SyncDestinationRow(agent, group.Group, member);
@@ -107,7 +136,8 @@ public sealed class SyncRunRow(SyncRunResult run)
             ? $"Copied {run.RowsToMember.ToString("N0", CultureInfo.CurrentCulture)} rows"
             : $"{run.RowsToMember.ToString("N0", CultureInfo.CurrentCulture)} to the destination" +
               (run.RowsToSource > 0 ? $", {run.RowsToSource.ToString("N0", CultureInfo.CurrentCulture)} to the source" : string.Empty) +
-              (run.Conflicts > 0 ? $", {run.Conflicts} conflict(s)" : string.Empty);
+              (run.Conflicts > 0 ? $", {run.Conflicts} conflict(s)" : string.Empty)
+          + (run.ObjectsChanged > 0 ? $", {run.ObjectsChanged} object(s) updated" : string.Empty);
 
     public string Duration { get; } = $"{run.Duration.TotalSeconds:0.0} s";
 }
@@ -360,6 +390,10 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
     [RelayCommand]
     private Task AddDestinationsAsync(SyncDestinationRow? row) =>
         row is null ? Task.CompletedTask : _launcher.AddSyncDestinationsAsync(row.Group, row.Agent);
+
+    [RelayCommand]
+    private Task ChangeObjectsAsync(SyncDestinationRow? row) =>
+        row is null ? Task.CompletedTask : _launcher.ChangeSyncObjectsAsync(row.Group, row.Agent);
 
     [RelayCommand]
     private void ShowConflicts(SyncDestinationRow? row)

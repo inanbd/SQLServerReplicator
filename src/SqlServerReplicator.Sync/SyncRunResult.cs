@@ -1,3 +1,5 @@
+using SqlServerReplicator.Core.Sync;
+
 namespace SqlServerReplicator.Sync;
 
 public enum SyncRunKind
@@ -37,6 +39,16 @@ public sealed record SyncRunResult
 
     /// <summary>The destination must be copied again before it can sync.</summary>
     public bool NeedsReinitialization { get; init; }
+
+    /// <summary>Procedures, views, indexes and other objects created, changed or dropped at the destination by this run.</summary>
+    public int ObjectsChanged { get; init; }
+
+    /// <summary>
+    /// Where the destination's copied objects stand after the run; null when the group copies none.
+    /// Kept on the destination's status, not in the run history.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public SyncObjectStatus? Objects { get; init; }
 
     public TimeSpan Duration => FinishedUtc - StartedUtc;
 }

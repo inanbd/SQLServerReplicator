@@ -196,6 +196,7 @@ public sealed class BulkReplicationWizard : WizardViewModel
         var agent = _agents.Selected;
         await agent.RefreshAsync();
         checks.AddRange(SyncWizardHelpers.AgentChecks(agent));
+        checks.AddRange(SyncWizardHelpers.ObjectChecks(agent, _options.CopyObjects ? SyncObjectOptions.Everything : null, SyncDirection.OneWay));
 
         // Destination servers are inspected once, not once per database.
         var destinations = new List<(DestinationItem Item, ServerInfo Info)>();
@@ -293,6 +294,7 @@ public sealed class BulkReplicationWizard : WizardViewModel
                 Members = members,
                 IntervalSeconds = _options.IntervalSeconds,
                 RetentionDays = retention,
+                Objects = _options.CopyObjects ? SyncObjectOptions.Everything : null,
             });
         }
 
@@ -344,6 +346,7 @@ public sealed class BulkReplicationWizard : WizardViewModel
 
         summary.Add(new("Sync groups", string.Join(", ", groups.Select(g => g.Name))));
         summary.Add(new("Runs", SyncOptionsStep.DescribeInterval(_options.IntervalSeconds)));
+        summary.Add(new("Objects", SyncWizardHelpers.DescribeObjects(_options.CopyObjects ? SyncObjectOptions.Everything : null)));
         summary.Add(new("Offline limit", $"Changes are kept {retention} day(s); a destination that misses more must be copied again"));
 
         _plannedGroups = groups;
@@ -931,6 +934,10 @@ public sealed partial class BulkOptionsStep : WizardStep
 
     [ObservableProperty]
     private string _groupNamePattern = "{Database} sync";
+
+    /// <summary>Sync Engine mode: copy every procedure, view, trigger and other object too.</summary>
+    [ObservableProperty]
+    private bool _copyObjects = true;
 
     public int RetentionDaysValue => ParseRetentionDays() ?? SyncGroup.DefaultRetentionDays;
 

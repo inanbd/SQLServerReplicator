@@ -68,6 +68,9 @@ public sealed class SyncAgent : BackgroundService
     private readonly Dictionary<(Guid Group, Guid Member), DateTimeOffset> _requested = [];
     private readonly Dictionary<(Guid Group, Guid Member), int> _generation = [];
     private readonly Dictionary<(Guid Group, Guid Member), string> _activity = [];
+
+    // Where each destination's copied objects stand; the next run after a restart checks them again.
+    private readonly Dictionary<(Guid Group, Guid Member), SyncObjectStatus> _objects = [];
     private readonly Dictionary<Guid, CancellationTokenSource> _running = [];
     private readonly List<Task> _runners = [];
 
@@ -197,6 +200,7 @@ public sealed class SyncAgent : BackgroundService
             await _store.SaveGroupAsync(stored, cancellationToken);
 
             var tablesChanged = previous is not null && !SyncGroupRules.SameTables(previous, group);
+            var objectsChanged = previous is not null && previous.Objects?.Key() != group.Objects?.Key();
             var changed = new List<MemberRecord>();
             var removed = new List<Guid>();
             lock (_lock)
@@ -218,6 +222,11 @@ public sealed class SyncAgent : BackgroundService
                     }
                     else
                     {
+                        if (objectsChanged)
+                        {
+                            _due[key] = now; // Bring the objects in line straight away.
+                        }
+
                         continue;
                     }
 
@@ -622,6 +631,21 @@ public sealed class SyncAgent : BackgroundService
             }
 
             _members[key] = updated;
+            var previousObjects = _objects.GetValueOrDefault(key);
+            if (result.Objects is { } objects)
+            {
+                _objects[key] = objects;
+                if (objects.Failed.Count > 0 && (previousObjects is null || previousObjects.Failed.Count == 0 || previousObjects.Failed[0] != objects.Failed[0]))
+                {
+                    _logger.LogWarning("Sync group {Group}: {Count} object(s) couldn't be copied to {Database}, e.g. {Problem}",
+                        group.Name, objects.Failed.Count, member.Database, objects.Failed[0].ToString());
+                }
+            }
+            else if (result.Succeeded)
+            {
+                _objects.Remove(key);
+            }
+
             var now = _time.GetUtcNow();
             if (_requested.TryGetValue(key, out var requested) && requested > started)
             {
@@ -635,7 +659,8 @@ public sealed class SyncAgent : BackgroundService
         }
 
         await _store.SaveMemberAsync(updated, CancellationToken.None);
-        if (result.Kind == SyncRunKind.Initialize || !result.Succeeded || result.RowsToMember > 0 || result.RowsToSource > 0 || result.Conflicts > 0)
+        if (result.Kind == SyncRunKind.Initialize || !result.Succeeded || result.RowsToMember > 0 || result.RowsToSource > 0 || result.Conflicts > 0 ||
+            result.ObjectsChanged > 0)
         {
             await _store.AddRunAsync(result, CancellationToken.None);
         }
@@ -687,8 +712,10 @@ public sealed class SyncAgent : BackgroundService
         await _store.DeleteServersExceptAsync(used, cancellationToken);
     }
 
-    private void Forget((Guid, Guid) key)
+    private void Forget((Guid Group, Guid Member) key)
     {
+        _objects.Remove(key);
+        _engine.Objects.Forget(key.Group, key.Member);
         _members.Remove(key);
         _due.Remove(key);
         _requested.Remove(key);
@@ -725,6 +752,7 @@ public sealed class SyncAgent : BackgroundService
             RowsToMember = record.RowsToMember,
             RowsToSource = record.RowsToSource,
             Conflicts = record.Conflicts,
+            Objects = _objects.GetValueOrDefault(key),
         };
     }
 

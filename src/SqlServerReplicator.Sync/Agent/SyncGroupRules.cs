@@ -13,6 +13,11 @@ public static class SyncGroupRules
     public const int MinIntervalSeconds = 5;
     public const int MaxIntervalSeconds = 86_400;
 
+    /// <summary>The most objects a group can name (to take or to leave out).</summary>
+    public const int MaxObjectNames = 10_000;
+
+    private static bool IsName(string? name) => !string.IsNullOrWhiteSpace(name) && name.Length <= 128;
+
     public static void Validate(SyncGroup group, int minIntervalSeconds = MinIntervalSeconds)
     {
         if (string.IsNullOrWhiteSpace(group.Name))
@@ -45,6 +50,20 @@ public static class SyncGroupRules
             group.Members.Select(m => m.Index).Distinct().Count() != group.Members.Count)
         {
             throw new AgentRequestException("Each destination needs its own ID and number.");
+        }
+
+        if (group.Objects is { } objects)
+        {
+            var names = objects.Included.Concat(objects.Excluded).ToList();
+            if (names.Count > MaxObjectNames)
+            {
+                throw new AgentRequestException($"Choose at most {MaxObjectNames:N0} objects by name; take every object instead.");
+            }
+
+            if (names.FirstOrDefault(n => !n.Kind.IsChosenByName() || !IsName(n.Schema) || !IsName(n.Name)) is { } bad)
+            {
+                throw new AgentRequestException($"\"{bad.Schema}.{bad.Name}\" isn't a procedure, function, view, type, sequence or synonym name.");
+            }
         }
 
         var databases = new HashSet<(Guid, string)>([(group.SourceServerId, group.SourceDatabase.ToUpperInvariant())]);

@@ -193,13 +193,42 @@ public static class SyncSql
         $"CREATE TABLE {name} ({string.Join(", ", table.Keys.Select(k => $"{TSql.QuoteName(k.Name)} {TransferType(k)}{k.CollateClause} NOT NULL"))}, " +
         $"PRIMARY KEY ({string.Join(", ", table.Keys.Select(k => TSql.QuoteName(k.Name)))}));";
 
-    /// <summary>Deletes the staged deletes from <paramref name="target"/>. Parameter: @context.</summary>
-    public static string ApplyDeletes(SyncTablePlan table, string staging, string target) =>
+    /// <summary>
+    /// Deletes the staged deletes from <paramref name="target"/>. Parameter: @context.
+    /// <para>
+    /// With <paramref name="laterIfReferenced"/>, a delete that a foreign key blocks (error 547)
+    /// is left for later and the batch returns 1: the rows still pointing at the deleted ones may be
+    /// pointed elsewhere by the updates that follow (orders moved to another customer, then the
+    /// customer deleted). The engine then deletes again after the updates.
+    /// </para>
+    /// </summary>
+    public static string ApplyDeletes(SyncTablePlan table, string staging, string target, bool laterIfReferenced = false)
+    {
+        var delete = $"""
+            WITH CHANGE_TRACKING_CONTEXT (@context)
+            DELETE d FROM {target} AS d
+            JOIN {staging} AS s ON {KeyJoin(table, "d", "s", fromStaging: true)}
+            WHERE s.{Deleted} = 1;
+            """;
+        return laterIfReferenced ? WhenNotReferenced(delete, "@later = 1") + "\nSELECT @later;" : delete;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="statement"/>, and if a foreign key or check constraint stops it (error 547),
+    /// runs <paramref name="onConflict"/> instead of failing. Any other error fails the batch as before.
+    /// A transaction stays usable after error 547. The block ends with a semicolon, so a statement
+    /// starting with WITH can follow it.
+    /// </summary>
+    private static string WhenNotReferenced(string statement, string onConflict) =>
         $"""
-        WITH CHANGE_TRACKING_CONTEXT (@context)
-        DELETE d FROM {target} AS d
-        JOIN {staging} AS s ON {KeyJoin(table, "d", "s", fromStaging: true)}
-        WHERE s.{Deleted} = 1;
+        DECLARE {onConflict.Split(' ')[0]} bit = 0;
+        BEGIN TRY
+        {statement}
+        END TRY
+        BEGIN CATCH
+            IF ERROR_NUMBER() <> 547 THROW;
+            SET {onConflict};
+        END CATCH;
         """;
 
     /// <summary>
@@ -212,13 +241,19 @@ public static class SyncSql
     {
         var sb = new StringBuilder();
         var updatable = table.DataColumns.Where(c => !c.IsIdentity).ToList();
-        if (updatable.Count > 0)
+        var update = updatable.Count == 0 ? null :
+            $"""
+            WITH CHANGE_TRACKING_CONTEXT (@context)
+            UPDATE d SET {string.Join(", ", updatable.Select(c => $"d.{TSql.QuoteName(c.Name)} = {In(c, "s")}"))}
+            FROM {target} AS d
+            JOIN {staging} AS s ON {KeyJoin(table, "d", "s", fromStaging: true)}
+            WHERE s.{Deleted} = 0;
+            """;
+        if (update is not null)
         {
-            sb.AppendLine("WITH CHANGE_TRACKING_CONTEXT (@context)");
-            sb.AppendLine($"UPDATE d SET {string.Join(", ", updatable.Select(c => $"d.{TSql.QuoteName(c.Name)} = {In(c, "s")}"))}");
-            sb.AppendLine($"FROM {target} AS d");
-            sb.AppendLine($"JOIN {staging} AS s ON {KeyJoin(table, "d", "s", fromStaging: true)}");
-            sb.AppendLine($"WHERE s.{Deleted} = 0;");
+            // A row may point at a row of the same table that the insert below adds (a new manager,
+            // say): if a foreign key stops the update, it's repeated after the insert.
+            sb.AppendLine(WhenNotReferenced(update, "@again = 1"));
         }
 
         var identity = destinationHasIdentity && keepIdentityCounter;
@@ -249,6 +284,14 @@ public static class SyncSql
         {
             sb.AppendLine($"IF IDENT_CURRENT({TSql.Literal(target)}) <> @identity");
             sb.AppendLine($"    DBCC CHECKIDENT ({TSql.Literal(target)}, RESEED, @identity) WITH NO_INFOMSGS;");
+        }
+
+        if (update is not null)
+        {
+            sb.AppendLine("IF @again = 1");
+            sb.AppendLine("BEGIN");
+            sb.AppendLine(update);
+            sb.AppendLine("END;");
         }
 
         return sb.ToString().TrimEnd();

@@ -986,6 +986,10 @@
                     <TextBlock Style="{StaticResource FieldLabel}" Margin="0,16,0,4" Text="Sync group names" />
                     <ui:TextBox MaxWidth="420" HorizontalAlignment="Stretch" Text="{Binding GroupNamePattern, UpdateSourceTrigger=PropertyChanged}" />
                     <TextBlock Style="{StaticResource Hint}" Text="{}{Database} is replaced with each source database's name. Each database gets its own group on the Sync page." />
+
+                    <CheckBox Margin="0,16,0,0" Content="Copy procedures, functions, views, triggers and other objects too" IsChecked="{Binding CopyObjects}" />
+                    <TextBlock Margin="28,2,0,0" Style="{StaticResource Hint}" TextWrapping="Wrap"
+                               Text="Every object in each database, with the tables' indexes and constraints. Triggers are copied switched off. The Sync Agent creates them after the first copy and keeps them up to date. To choose objects one by one, use &#x201C;Procedures, views and other objects&#x201D; on the Sync page afterwards." />
                 </StackPanel>
             </StackPanel>
         </ScrollViewer>
@@ -1053,6 +1057,127 @@
                            Text="How long the source keeps its record of changes. A destination that can't sync for longer must be copied again." />
             </StackPanel>
         </ScrollViewer>
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type w:SyncObjectsStep}">
+        <Grid Margin="0,0,16,16">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <StackPanel>
+                <CheckBox FontWeight="SemiBold" Content="Copy procedures, functions, views, triggers and other objects too" IsChecked="{Binding CopyObjects}" />
+                <TextBlock Margin="28,2,0,0" Style="{StaticResource Hint}" TextWrapping="Wrap"
+                           Text="Without them, the destinations get the tables with their columns, primary keys and rows. Objects the Sync Agent made earlier are dropped." />
+                <TextBlock Margin="28,8,0,0" FontSize="12" Foreground="{DynamicResource SystemFillColorCautionBrush}" Text="{Binding RenamedNote}" TextWrapping="Wrap"
+                           Visibility="{Binding RenamedNote, Converter={StaticResource EmptyToCollapsed}}" />
+            </StackPanel>
+            <Grid Grid.Row="1" Margin="0,14,0,0" IsEnabled="{Binding CopyObjects}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="330" />
+                </Grid.ColumnDefinitions>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="220" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <ui:TextBox Icon="{ui:SymbolIcon Search24}" PlaceholderText="Filter objects" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" />
+                        <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal">
+                            <ui:Button Margin="0,0,8,0" Command="{Binding SelectRelatedCommand}" Content="Select related"
+                                       ToolTip="Tick the objects that use the chosen tables, and what those objects and the tables need." />
+                            <ui:Button Margin="0,0,8,0" Command="{Binding SelectAllCommand}" Content="Select all" />
+                            <ui:Button Command="{Binding SelectNoneCommand}" Content="Select none" />
+                        </StackPanel>
+                    </Grid>
+                    <DockPanel Grid.Row="1" Margin="0,0,0,8">
+                        <CheckBox DockPanel.Dock="Right" Content="Only related" IsChecked="{Binding ShowRelatedOnly}" />
+                        <TextBlock VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding CountText}" TextTrimming="CharacterEllipsis" />
+                    </DockPanel>
+                    <Border Grid.Row="2" Padding="4" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1" CornerRadius="6">
+                        <Grid>
+                            <TextBlock Margin="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
+                                       Text="This database has no procedures, functions, views, types, sequences or synonyms. The tables' indexes, constraints and triggers can still be copied."
+                                       Visibility="{Binding HasItems, Converter={StaticResource InverseBoolToVisibility}}" />
+                            <ListBox Background="Transparent" BorderThickness="0" ItemsSource="{Binding View}" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     VirtualizingPanel.IsVirtualizing="True">
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="Focusable" Value="False" />
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <Border Padding="10,6" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+                                                        <ContentPresenter />
+                                                    </Border>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type w:SyncObjectItem}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="90" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel>
+                                                <CheckBox Content="{Binding Title}" IsChecked="{Binding IsSelected}" IsEnabled="{Binding CanCopy}" />
+                                                <TextBlock Margin="28,0,0,0" FontSize="12" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" Text="{Binding Related}"
+                                                           TextTrimming="CharacterEllipsis" Visibility="{Binding Related, Converter={StaticResource EmptyToCollapsed}}" />
+                                                <TextBlock Margin="28,0,0,0" FontSize="12" Foreground="{DynamicResource SystemFillColorCautionBrush}" Text="{Binding Problem}"
+                                                           TextWrapping="Wrap" Visibility="{Binding Problem, Converter={StaticResource EmptyToCollapsed}}" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding KindText}"
+                                                       TextAlignment="Right" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Grid>
+                    </Border>
+                    <StackPanel Grid.Row="3" Margin="0,10,0,0">
+                        <CheckBox Content="Also take objects created at the source later" IsChecked="{Binding IncludeNew}" />
+                        <TextBlock Margin="28,2,0,0" Style="{StaticResource Hint}" TextWrapping="Wrap"
+                                   Text="Everything not unticked here is copied, including procedures, views and other objects added at the source after today." />
+                    </StackPanel>
+                </Grid>
+
+                <Border Grid.Column="1" Margin="16,0,0,0" Padding="16" VerticalAlignment="Top" Style="{StaticResource Panel}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="With the tables" />
+                        <ItemsControl ItemsSource="{Binding Parts}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate DataType="{x:Type w:SyncTablePartChoice}">
+                                    <StackPanel Margin="0,0,0,12">
+                                        <CheckBox IsChecked="{Binding IsSelected}">
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Title}" />
+                                                <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding CountText}" />
+                                            </StackPanel>
+                                        </CheckBox>
+                                        <TextBlock Margin="28,2,0,0" Style="{StaticResource Hint}" Text="{Binding Description}" TextWrapping="Wrap"
+                                                   Visibility="{Binding Description, Converter={StaticResource EmptyToCollapsed}}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock Margin="28,-8,0,0" Style="{StaticResource Hint}" Text="{Binding TriggerNote}" TextWrapping="Wrap" />
+                        <TextBlock Margin="0,16,0,0" Style="{StaticResource Hint}" TextWrapping="Wrap"
+                                   Text="Objects are kept up to date: changes at the source reach the destinations on the next sync, and objects dropped at the source are dropped there too, if the Sync Agent made them." />
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Grid>
     </DataTemplate>
 
     <DataTemplate DataType="{x:Type w:SyncDestinationsStep}">

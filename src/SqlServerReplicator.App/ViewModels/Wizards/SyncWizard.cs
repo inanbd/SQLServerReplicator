@@ -21,6 +21,7 @@ public sealed class SyncWizard : WizardViewModel
     private readonly SyncSourceStep? _source;
     private readonly SyncOptionsStep? _options;
     private readonly TablesStep? _tables;
+    private readonly SyncObjectsStep? _objects;
     private readonly SyncDestinationsStep _destinations;
     private readonly ReviewStep _review;
     private SyncGroup? _planned;
@@ -36,13 +37,14 @@ public sealed class SyncWizard : WizardViewModel
         _options = new SyncOptionsStep(picker, _source);
         _tables = new TablesStep(context, () => _source.SelectedServer!, () => _source.SelectedDatabase!.Name, () => TableRules.ForSync(_options.Direction),
             description: "Choose the tables to sync. Each needs a primary key. One-way groups can also filter rows and columns.");
+        _objects = new SyncObjectsStep(context, () => _source.SelectedServer!, () => _source.SelectedDatabase!.Name, () => _tables.SelectedArticles, () => _options.Direction);
         _destinations = new SyncDestinationsStep(context, () => SourceServer, () => SourceDatabase, () => Direction, null);
         _review = new ReviewStep("Create sync group", BuildAsync, context.Dialogs);
         var execution = new ExecutionStep(context.Execution, () => _review.Script,
             "Sync group created",
             "The Sync Agent now copies the data to each destination and then keeps it up to date. Follow its progress on the Sync page.",
             Handover);
-        Initialize(_source, _options, _tables, _destinations, _review, execution);
+        Initialize(_source, _options, _tables, _objects, _destinations, _review, execution);
     }
 
     /// <summary>More destinations for an existing group.</summary>
@@ -106,6 +108,8 @@ public sealed class SyncWizard : WizardViewModel
         var agent = _agent();
         await agent.RefreshAsync();
         checks.AddRange(SyncWizardHelpers.AgentChecks(agent));
+        var objects = _existing?.Objects ?? _objects?.Options;
+        checks.AddRange(SyncWizardHelpers.ObjectChecks(agent, objects, direction));
 
         // The source's table definitions decide what the destinations get.
         var (schemas, dependencies) = await WizardHelpers.OffUiThread(() =>
@@ -163,6 +167,8 @@ public sealed class SyncWizard : WizardViewModel
         {
             summary.Add(new("Filters", string.Join("\n", articles.Where(a => a.IsFiltered).Select(a => $"{a.QualifiedName}: {a.DescribeFilters()}"))));
         }
+
+        summary.Add(new("Objects", SyncWizardHelpers.DescribeObjects(objects)));
 
         var members = new List<SyncMember>();
         var nextIndex = _existing?.NextMemberIndex ?? 1;
@@ -287,6 +293,7 @@ public sealed class SyncWizard : WizardViewModel
                 Members = members,
                 IntervalSeconds = IntervalSeconds,
                 RetentionDays = RetentionDays,
+                Objects = objects,
             }
             : _existing with { Members = [.. _existing.Members, .. members] };
         return new ReviewContent(summary, script, checks);
@@ -308,6 +315,36 @@ internal static class SyncWizardHelpers
 
     public static bool UsesWindowsSignIn(ServerRegistration server) =>
         server.Authentication is AuthenticationKind.Windows or AuthenticationKind.EntraIntegrated;
+
+    /// <summary>What a group copies besides the rows, for the Review summary.</summary>
+    public static string DescribeObjects(SyncObjectOptions? objects) =>
+        objects is not { IsEmpty: false }
+            ? "Tables and rows only"
+            : $"{char.ToUpperInvariant(objects.Describe()[0])}{objects.Describe()[1..]}. The Sync Agent creates them after the first copy and keeps them up to date.";
+
+    /// <summary>What Review says about copying objects: an agent too old to do it, and what the destinations' sign-ins need.</summary>
+    public static IEnumerable<PrerequisiteCheck> ObjectChecks(ISyncAgentHandle agent, SyncObjectOptions? objects, SyncDirection direction)
+    {
+        if (objects is not { IsEmpty: false })
+        {
+            yield break;
+        }
+
+        if (agent.Status?.Agent.Version is { } version && SyncAgentService.IsNewer(SyncObjectOptions.MinimumAgentVersion, version))
+        {
+            yield return new PrerequisiteCheck(CheckSeverity.Warning, $"The Sync Agent{(agent.RemoteId is null ? string.Empty : $" '{agent.Name}'")} is version {version}",
+                $"It syncs the rows, but copies procedures, views and other objects only from version {SyncObjectOptions.MinimumAgentVersion}. Update it in Settings.");
+        }
+
+        yield return new PrerequisiteCheck(CheckSeverity.Info, "The Sync Agent creates the objects at each destination",
+            "Its sign-in needs to be allowed to create and change them there (db_owner, or the CREATE and ALTER permissions for each kind), and to see their T-SQL at the source (VIEW DEFINITION). " +
+            "Objects that fail are listed on the Sync page; the rows sync regardless." +
+            (objects.Triggers
+                ? direction == SyncDirection.TwoWay
+                    ? " Triggers stay switched on at the destinations and skip the changes the Sync Engine applies."
+                    : " Triggers are copied switched off."
+                : string.Empty));
+    }
 
     /// <summary>Whether the agent that will run a group can take it, as Review checks.</summary>
     public static IEnumerable<PrerequisiteCheck> AgentChecks(ISyncAgentHandle agent)
@@ -801,5 +838,72 @@ public sealed partial class SyncDestinationsStep(
         }
 
         return null;
+    }
+}
+
+/// <summary>
+/// Changes which procedures, functions, views, triggers and other objects an existing group copies.
+/// Nothing runs here: the Sync Agent brings each destination in line on its next run.
+/// </summary>
+public sealed class SyncObjectsWizard : WizardViewModel
+{
+    private readonly WizardContext _context;
+    private readonly ISyncAgentHandle _agent;
+    private readonly SyncGroup _group;
+    private readonly SyncObjectsStep _objects;
+    private readonly ReviewStep _review;
+    private SyncGroup? _planned;
+
+    public SyncObjectsWizard(WizardContext context, ISyncAgentHandle agent, SyncGroup group, ServerRegistration source)
+        : base($"Objects of '{group.Name}'", "Choose the procedures, functions, views, triggers and other objects the destinations get besides the rows.")
+    {
+        _context = context;
+        _agent = agent;
+        _group = group;
+        _objects = new SyncObjectsStep(context, () => source, () => group.SourceDatabase, () => group.Tables, () => group.Direction, group.Objects, isExistingGroup: true);
+        _review = new ReviewStep("Save", BuildAsync, context.Dialogs);
+        var execution = new ExecutionStep(context.Execution, () => _review.Script,
+            "Objects saved",
+            "Each destination's objects are brought in line on its next sync.",
+            Handover);
+        Initialize(_objects, _review, execution);
+    }
+
+    public override string? FollowUpText => "Show the Sync page";
+
+    public Func<Task>? ShowSyncPage { get; init; }
+
+    protected override Task OnFollowUpAsync() => ShowSyncPage?.Invoke() ?? Task.CompletedTask;
+
+    private FinalAction Handover() => new(
+        _agent.RemoteId is null ? "Hand the change to the Sync Agent" : $"Hand the change to the Sync Agent '{_agent.Name}'",
+        _agent.Location,
+        async cancellationToken =>
+        {
+            var group = _planned ?? throw new InvalidOperationException("The plan is missing. Go back to Review and try again.");
+            await _agent.Client.SaveGroupAsync(group, [], cancellationToken);
+        },
+        "The Sync Agent didn't take the change. Check the Sync Agent in Settings.");
+
+    private async Task<ReviewContent> BuildAsync()
+    {
+        await _agent.RefreshAsync();
+        var objects = _objects.Options;
+        var checks = SyncWizardHelpers.AgentChecks(_agent).Concat(SyncWizardHelpers.ObjectChecks(_agent, objects, _group.Direction)).ToList();
+        var summary = new List<SummaryItem>
+        {
+            new("Group", _group.Name),
+            new("Before", SyncWizardHelpers.DescribeObjects(_group.Objects)),
+            new("After", SyncWizardHelpers.DescribeObjects(objects)),
+            new("Destinations", _group.Members.Count == 1 ? "1 destination" : $"{_group.Members.Count} destinations"),
+        };
+        if (_group.CopiesObjects)
+        {
+            checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "Objects that are no longer chosen are dropped at the destinations",
+                "Only those the Sync Agent made. Objects it didn't make are left alone."));
+        }
+
+        _planned = _group with { Objects = objects };
+        return new ReviewContent(summary, new ReplicationScript($"Change the objects of '{_group.Name}'"), checks);
     }
 }

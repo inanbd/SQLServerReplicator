@@ -36,10 +36,10 @@ built that way.
 
 | Project | Responsibility |
 | --- | --- |
-| **Core** | Models (servers, publications, tables, monitoring); capability rules (what each edition and version can do); table eligibility; prerequisite checks; the setup file format (`SetupFile`, `SetupImportPlan`); update location rules; and the **script builders**, which turn a request ("publish these tables to those servers") into an ordered list of T-SQL steps. Pure .NET with no I/O, so all of it is unit-tested. |
+| **Core** | Models (servers, publications, tables, monitoring); capability rules (what each edition and version can do); table eligibility; prerequisite checks; the setup file format (`SetupFile`, `SetupImportPlan`); update location rules; and the **script builders**, which turn a request ("publish these tables to those servers") into an ordered list of T-SQL steps; and the Sync Engine's planning, including `SyncObjectPlanner`, which reads T-SQL with Microsoft's parser (ScriptDom). Pure .NET with no I/O, so all of it is unit-tested. |
 | **SqlServer** | Everything that talks to SQL Server. `ServerInspector` reads a server's version, edition, Agent state, distribution role, databases and tables. `ScriptRunner` executes scripts. `ReplicationMonitor` and `ReplicationOverviewService` read replication health, `ReplicationDetailsReader` reads the details of one publication or subscription, and `MergeConflictReader` reads merge conflicts. `SqlErrorTranslator` turns errors into plain language. |
 | **Storage** | The local store in `%LOCALAPPDATA%\SQLServerReplicator\replicator.db`: registered servers, the activity log and settings. Passwords are encrypted with DPAPI before they are written. |
-| **Sync** | `SyncEngine`, which copies data and changes for one destination of a sync group, and `AgentClient` with the protocol the app and the agent share. `AgentStatusText` turns the agent's reports into health and plain words. Under `Control`: `ControlDatabase`, `ControlAgentClient`, `AgentKey` and `AgentPackage`, for agents on other servers. |
+| **Sync** | `SyncEngine`, which copies data and changes for one destination of a sync group (and `SyncObjectPass` for its procedures, views and other objects), and `AgentClient` with the protocol the app and the agent share. `AgentStatusText` turns the agent's reports into health and plain words. Under `Control`: `ControlDatabase`, `ControlAgentClient`, `AgentKey` and `AgentPackage`, for agents on other servers. |
 | **Agent** | The Sync Agent: a .NET generic host run as a Windows service. `SyncAgent` schedules the runs, `AgentStore` keeps the groups in SQLite, `AgentPipeServer` answers the app, `ControlLink` connects an agent on another server to its control database, and `ServiceInstaller` installs, starts and removes the service. |
 | **App** | The WPF shell, pages, wizards and services that glue it together. |
 
@@ -406,6 +406,62 @@ the snapshot transactions, so a row changed while a run is in progress stops the
 instead of being overwritten; the next run picks it up. Identity columns get their own range per
 destination (`IdentityRanges`: a block of 100,000,000 values for `int` and 10¹⁵ for `bigint`,
 counted down from the type's maximum), so rows inserted in different places never collide.
+
+**Foreign keys at destinations.** Once a group copies foreign keys, the order within a run matters:
+orders moved to another customer and that customer deleted arrive in the same run. Deletes are
+wrapped so that error 547 (a constraint) leaves the row for later instead of failing the run; the
+engine deletes those rows again after the updates and inserts. An update stopped by a key (a row
+pointing at a row of the same table that the insert adds) is repeated after the insert. A
+transaction stays usable after error 547, so the run stays one transaction. Turning the keys off
+during a run isn't possible: DDL isn't allowed in a snapshot transaction.
+
+### Procedures, views and other objects
+
+A group's `Objects` (`SyncObjectOptions`) chooses what destinations get besides the rows: modules
+by name (or every one but those unticked, including new ones), and indexes, check constraints,
+foreign keys and triggers of the synced tables. After the first copy and then on every run,
+`SyncObjectPass` brings each destination in line:
+
+1. **Is there anything to do?** A one-row fingerprint of each database (counts and
+   `CHECKSUM_AGG` over `modify_date` in `sys.objects`, types, triggers, keys, indexes and schemas)
+   is compared with the last run's. Only when it changed, the group's choice changed, the last
+   check failed (after 15 minutes) or six hours passed are the catalogs read.
+2. **Read** (`SyncObjectReader`): one batch with many result sets reads modules with their T-SQL
+   and settings, types, sequences, synonyms, indexes, constraints, sequence defaults and the
+   dependencies between them (`sys.sql_expression_dependencies`, with constraints mapped to their
+   table and column types added).
+3. **Plan** (`SyncObjectPlanner`, pure and unit tested): compare source and destination and make
+   ordered steps. Modules are made in dependency order and dropped in reverse. Changed modules
+   are altered, which keeps the permissions granted at the destination; a module whose kind
+   changed, a type, a synonym or an index is dropped and made again. Schema-bound views and
+   functions that would stop a change are dropped first and made again if wanted; if the
+   destination's own object is in the way, the change is skipped and reported. A view made again
+   gets its indexes and triggers back.
+4. **Apply**: each object's statements in turn, with the `ANSI_NULLS` and `QUOTED_IDENTIFIER`
+   settings it was made with, repeating failed steps while others succeed (an object may need
+   one made later). Each success is noted in `replicator.sync_objects` (group, destination,
+   kind, name, table). Only noted objects are ever dropped, so the destination's own objects are
+   safe, and objects dropped at the source go only if the agent made them.
+
+**The T-SQL is the source's own** (`SyncModuleScript`): ScriptDom parses it only to find the
+`CREATE` (or `CREATE OR ALTER`) header, a trigger's name and table, and its first statement; the
+text is spliced at those offsets, so comments and formatting stay as written. Comparisons use the
+same splice, so a copy and its source compare equal whatever form made them.
+
+**Triggers** at one-way destinations are made and then switched off: what they did at the source
+arrives with the synced rows. At two-way destinations they stay on, with a first statement
+`IF CONVERT(int, SESSION_CONTEXT(N'SqlServerReplicator.Sync')) = 1 RETURN;`. Every connection the
+engine opens sets that key, so a trigger runs once, where the change was made. `INSTEAD OF`
+triggers on two-way tables are skipped, as the engine's own writes would go through them.
+
+**Before a new copy** (`PrepareForCopyAsync`), the keys, check constraints and schema-bound modules
+the agent made on the group's tables are dropped, so tables can be emptied or recreated; types
+and the functions computed columns may need (but not ones that use the group's tables) are made
+first. Everything else comes back in the pass after the copy.
+
+Each destination's result (`SyncObjectStatus`: how many objects, what changed, what isn't copied
+and what failed, with SQL Server's message) goes into the agent's status, so the Sync page shows
+it, and a run that changed objects is kept in the history.
 
 ## The Sync Agent
 

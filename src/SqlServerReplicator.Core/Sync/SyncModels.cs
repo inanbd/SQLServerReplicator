@@ -104,8 +104,16 @@ public sealed record SyncGroup
     /// <summary>How long the source keeps changes; a destination offline for longer must be copied again.</summary>
     public int RetentionDays { get; init; } = DefaultRetentionDays;
 
+    /// <summary>
+    /// Procedures, functions, views, triggers, indexes and the like that the destinations get too, and
+    /// keep up to date with the source. Null for a group that copies only the rows.
+    /// </summary>
+    public SyncObjectOptions? Objects { get; init; }
+
     public bool IsPaused { get; init; }
     public DateTimeOffset CreatedUtc { get; init; } = DateTimeOffset.UtcNow;
+
+    public bool CopiesObjects => Objects is { IsEmpty: false };
 
     public bool IsTwoWay => Direction == SyncDirection.TwoWay;
 

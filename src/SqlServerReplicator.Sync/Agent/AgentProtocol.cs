@@ -89,6 +89,9 @@ public sealed record AgentMemberStatus
     public long RowsToMember { get; init; }
     public long RowsToSource { get; init; }
     public long Conflicts { get; init; }
+
+    /// <summary>Where the destination's copied procedures, views and other objects stand; null when the group copies none.</summary>
+    public SyncObjectStatus? Objects { get; init; }
 }
 
 public sealed record AgentGroupStatus(SyncGroup Group, IReadOnlyList<AgentMemberStatus> Members);

@@ -13,6 +13,8 @@
     <PackageVersion Include="Velopack" Version="1.2.161" />
     <!-- Data access -->
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="6.1.8" />
+    <!-- Parses procedure, function, view and trigger T-SQL so copies can be pointed at renamed tables. -->
+    <PackageVersion Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.154.0" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.16" />
     <PackageVersion Include="System.ServiceProcess.ServiceController" Version="10.0.16" />

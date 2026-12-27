@@ -21,7 +21,13 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
     /// <summary>How long a statement waits for another session's locks before the run gives up and retries later.</summary>
     private const int LockTimeoutMilliseconds = 120_000;
 
-    private sealed record Outcome(long RowsToMember, long RowsToSource, int Conflicts, long? SourceVersion, long? MemberVersion);
+    /// <param name="Plans">The group's tables as the run read them, for the objects pass that follows.</param>
+    private sealed record Outcome(long RowsToMember, long RowsToSource, int Conflicts, long? SourceVersion, long? MemberVersion, IReadOnlyList<SyncTablePlan>? Plans);
+
+    private readonly SyncObjectPass _objects = new();
+
+    /// <summary>Keeps the destinations' procedures, views, triggers, indexes and other objects in step with the source.</summary>
+    public SyncObjectPass Objects => _objects;
 
     /// <summary>
     /// How far one side's changes were read: the Change Tracking version, and the marks of the tables'
@@ -53,7 +59,9 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
                 (SyncInitialization.Resume, false) => await ResumeAsync(group, member, servers, cancellationToken),
                 _ => await CopyAsync(group, member, servers, recreateTables, progress, cancellationToken),
             };
-            return Success(group, member, SyncRunKind.Initialize, started, outcome);
+            progress?.Report("Copying procedures, views and other objects");
+            var objects = await ObjectsAsync(group, member, servers, outcome.Plans, force: true, cancellationToken);
+            return Success(group, member, SyncRunKind.Initialize, started, outcome, objects);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
@@ -74,7 +82,8 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
             var outcome = group.IsTwoWay
                 ? await SyncTwoWayAsync(group, member, servers, cancellationToken)
                 : await SyncOneWayAsync(group, member, servers, cancellationToken);
-            return Success(group, member, SyncRunKind.Sync, started, outcome);
+            var objects = await ObjectsAsync(group, member, servers, outcome.Plans, force: false, cancellationToken);
+            return Success(group, member, SyncRunKind.Sync, started, outcome, objects);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
@@ -102,6 +111,9 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         await using var source = await OpenAsync(servers, group.SourceServerId, group.SourceDatabase, "source", cancellationToken);
         var plans = await LoadPlansAsync(source, group, cancellationToken);
         await using var target = await OpenAsync(servers, member.ServerId, member.Database, "destination", cancellationToken);
+
+        // Foreign keys and schema-bound views the agent made would stop the tables being emptied or dropped.
+        await _objects.PrepareForCopyAsync(source, target, group, member, plans, cancellationToken);
         await PrepareMemberAsync(target, group, member, plans, recreateTables, cancellationToken);
         if (group.IsTwoWay)
         {
@@ -139,7 +151,7 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         var memberVersion = group.IsTwoWay
             ? await FinishTwoWaySetupAsync(source, target, group, member, plans, cancellationToken)
             : (long?)null;
-        return new Outcome(rows, 0, 0, version.Version, memberVersion);
+        return new Outcome(rows, 0, 0, version.Version, memberVersion, plans);
     }
 
     private async Task<Outcome> MarkInSyncAsync(
@@ -160,7 +172,7 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         var memberVersion = group.IsTwoWay
             ? await FinishTwoWaySetupAsync(source, target, group, member, plans, cancellationToken)
             : (long?)null;
-        return new Outcome(0, 0, 0, version.Version, memberVersion);
+        return new Outcome(0, 0, 0, version.Version, memberVersion, plans);
     }
 
     /// <summary>
@@ -182,7 +194,7 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         }
 
         await CheckMemberTablesAsync(target, member, plans, cancellationToken);
-        return new Outcome(0, 0, 0, down.Version, group.IsTwoWay ? up.Version : null);
+        return new Outcome(0, 0, 0, down.Version, group.IsTwoWay ? up.Version : null, plans);
     }
 
     private async Task<Outcome> SyncOneWayAsync(
@@ -200,7 +212,7 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         if (version.Version == last.Version)
         {
             await sourceTx.CommitAsync(cancellationToken);
-            return new Outcome(0, 0, 0, version.Version, null);
+            return new Outcome(0, 0, 0, version.Version, null, plans);
         }
 
         await using var targetTx = (SqlTransaction)await target.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
@@ -217,7 +229,7 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         await WriteStateAsync(target, targetTx, group.Id, member.Id, SyncSql.FromSource, version, rows, cancellationToken);
         await targetTx.CommitAsync(cancellationToken);
         await sourceTx.CommitAsync(cancellationToken);
-        return new Outcome(rows, 0, 0, version.Version, null);
+        return new Outcome(rows, 0, 0, version.Version, null, plans);
     }
 
     /// <summary>
@@ -250,7 +262,7 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         {
             await targetTx.CommitAsync(cancellationToken);
             await sourceTx.CommitAsync(cancellationToken);
-            return new Outcome(0, 0, 0, sourceVersion.Version, memberVersion.Version);
+            return new Outcome(0, 0, 0, sourceVersion.Version, memberVersion.Version, plans);
         }
 
         var down = new Dictionary<int, long>();
@@ -294,7 +306,7 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         }
 
         await sourceTx.CommitAsync(cancellationToken);
-        return new Outcome(rowsDown, rowsUp, conflicts.Count, sourceVersion.Version, memberVersion.Version);
+        return new Outcome(rowsDown, rowsUp, conflicts.Count, sourceVersion.Version, memberVersion.Version, plans);
     }
 
     /// <summary>
@@ -677,22 +689,37 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         return bulk.RowsCopied64;
     }
 
-    /// <summary>Applies staged changes: deletes children first, then inserts and updates parents first.</summary>
+    /// <summary>
+    /// Applies staged changes: deletes children first, then inserts and updates parents first. Deletes
+    /// a foreign key blocks are tried again after the updates, which may have pointed the referencing
+    /// rows elsewhere; if they're still blocked then, the run fails as it should.
+    /// </summary>
     private static async Task ApplyAsync(
         SqlConnection connection, SqlTransaction transaction, IReadOnlyList<SyncTablePlan> plans, IReadOnlyDictionary<int, long> staged,
         Func<SyncTablePlan, string> staging, Func<SyncTablePlan, string> target, Func<SyncTablePlan, bool> hasIdentity,
         bool keepIdentityCounter, byte[] context, CancellationToken cancellationToken)
     {
         var withChanges = plans.Where(p => staged.GetValueOrDefault(p.Index) > 0).ToList();
+        var later = new List<SyncTablePlan>();
         foreach (var plan in Enumerable.Reverse(withChanges))
         {
-            await ExecAsync(connection, transaction, SyncSql.ApplyDeletes(plan, staging(plan), target(plan)), cancellationToken, context);
+            await using var command = Command(connection, transaction, SyncSql.ApplyDeletes(plan, staging(plan), target(plan), laterIfReferenced: true));
+            command.Parameters.Add(Binary("@context", context));
+            if (Convert.ToBoolean(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture))
+            {
+                later.Add(plan);
+            }
         }
 
         foreach (var plan in withChanges)
         {
             await ExecAsync(connection, transaction,
                 SyncSql.ApplyUpserts(plan, staging(plan), target(plan), hasIdentity(plan), keepIdentityCounter), cancellationToken, context);
+        }
+
+        foreach (var plan in later)
+        {
+            await ExecAsync(connection, transaction, SyncSql.ApplyDeletes(plan, staging(plan), target(plan)), cancellationToken, context);
         }
     }
 
@@ -708,7 +735,8 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         try
         {
             await connection.OpenAsync(cancellationToken);
-            await ExecAsync(connection, null, $"SET LOCK_TIMEOUT {LockTimeoutMilliseconds};", cancellationToken);
+            // The mark lets copies of triggers at two-way destinations skip the changes the engine applies.
+            await ExecAsync(connection, null, $"SET LOCK_TIMEOUT {LockTimeoutMilliseconds}; {SyncObjectSql.SetSessionContext}", cancellationToken);
             return connection;
         }
         catch
@@ -738,7 +766,36 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
     private static SyncReinitializationRequiredException NotCopiedYet(SyncMember member) =>
         new($"{member.Database} hasn't received its first copy of the data yet.");
 
-    private static SyncRunResult Success(SyncGroup group, SyncMember member, SyncRunKind kind, DateTimeOffset started, Outcome outcome) => new()
+    /// <summary>
+    /// Brings the destination's copied objects up to date after a successful run. A problem here is
+    /// reported on the destination's status and never fails the run.
+    /// </summary>
+    private async Task<SyncObjectStatus?> ObjectsAsync(
+        SyncGroup group, SyncMember member, IReadOnlyDictionary<Guid, ServerRegistration> servers, IReadOnlyList<SyncTablePlan>? plans,
+        bool force, CancellationToken cancellationToken)
+    {
+        if (plans is null || !_objects.MayHaveWork(group, member, force))
+        {
+            return null;
+        }
+
+        try
+        {
+            await using var source = await OpenAsync(servers, group.SourceServerId, group.SourceDatabase, "source", cancellationToken);
+            await using var target = await OpenAsync(servers, member.ServerId, member.Database, "destination", cancellationToken);
+            return await _objects.RunAsync(source, target, group, member, plans, force, cancellationToken);
+        }
+        catch (Exception ex) when (ex is SqlException or SyncSetupException)
+        {
+            return new SyncObjectStatus
+            {
+                CheckedUtc = DateTimeOffset.UtcNow,
+                Failed = [new SyncObjectIssue("Objects", $"The Sync Agent couldn't compare the objects: {Describe(ex)}")],
+            };
+        }
+    }
+
+    private static SyncRunResult Success(SyncGroup group, SyncMember member, SyncRunKind kind, DateTimeOffset started, Outcome outcome, SyncObjectStatus? objects) => new()
     {
         GroupId = group.Id,
         MemberId = member.Id,
@@ -751,6 +808,8 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         Conflicts = outcome.Conflicts,
         SourceVersion = outcome.SourceVersion,
         MemberVersion = outcome.MemberVersion,
+        Objects = objects,
+        ObjectsChanged = objects is null || objects.CheckedUtc < started ? 0 : objects.Applied + objects.Dropped,
     };
 
     private static SyncRunResult Failure(SyncGroup group, SyncMember member, SyncRunKind kind, DateTimeOffset started, Exception exception) => new()

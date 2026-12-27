@@ -420,6 +420,18 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
         return (schemas, dependencies);
     }
 
+    /// <summary>
+    /// The procedures, functions, views, types, sequences and synonyms of a database, and the
+    /// indexes, constraints and triggers of the given tables, for the Sync Engine's objects choice.
+    /// </summary>
+    public async Task<SyncObjectCatalog> GetSyncObjectsAsync(
+        ServerRegistration server, string database, IReadOnlyList<(string Schema, string Table)> tables, CancellationToken cancellationToken = default)
+    {
+        await using var connection = connections.Create(server, database);
+        await connection.OpenAsync(cancellationToken);
+        return await SyncObjectReader.ReadAsync(connection, tables, cancellationToken);
+    }
+
     /// <summary>Whether a system procedure has a parameter, to use options that only newer versions offer.</summary>
     public async Task<bool> HasProcedureParameterAsync(ServerRegistration server, string procedure, string parameter, CancellationToken cancellationToken = default)
     {

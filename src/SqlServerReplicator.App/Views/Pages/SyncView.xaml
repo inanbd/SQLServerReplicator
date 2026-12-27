@@ -148,6 +148,7 @@
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
                                 <TextBlock Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Status" />
                                 <TextBlock Grid.Column="1" Margin="0,3" Text="{Binding StateText}" TextWrapping="Wrap" />
@@ -171,7 +172,12 @@
                                            Visibility="{Binding IsTwoWay, Converter={StaticResource BoolToVisibility}}" />
                                 <TextBlock Grid.Row="8" Grid.Column="1" Margin="0,3" Text="{Binding ConflictsText}"
                                            Visibility="{Binding IsTwoWay, Converter={StaticResource BoolToVisibility}}" />
+                                <TextBlock Grid.Row="9" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Objects" />
+                                <TextBlock Grid.Row="9" Grid.Column="1" Margin="0,3" Text="{Binding ObjectsText}" TextWrapping="Wrap" ToolTip="{Binding ObjectsDetail}" />
                             </Grid>
+                            <Expander Margin="0,8,0,0" Header="{Binding SkippedHeader}" Visibility="{Binding SkippedHeader, Converter={StaticResource EmptyToCollapsed}}">
+                                <TextBlock Margin="0,4,0,0" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding SkippedText}" TextWrapping="Wrap" />
+                            </Expander>
                         </StackPanel>
                     </Border>
 
@@ -180,6 +186,8 @@
                                 Visibility="{Binding Selected.NeedsCopy, Converter={StaticResource BoolToVisibility}}" />
                     <ui:InfoBar Margin="0,12,0,0" Title="{Binding Selected.FailureText}" IsClosable="False" IsOpen="True" Message="{Binding Selected.ErrorText}" Severity="Error"
                                 Visibility="{Binding Selected.ErrorText, Converter={StaticResource EmptyToCollapsed}}" />
+                    <ui:InfoBar Margin="0,12,0,0" Title="{Binding Selected.ObjectProblemsTitle}" IsClosable="False" IsOpen="True" Message="{Binding Selected.ObjectProblemsText}"
+                                Severity="Warning" Visibility="{Binding Selected.ObjectProblemsTitle, Converter={StaticResource EmptyToCollapsed}}" />
 
                     <Border Margin="0,12,0,0" Style="{StaticResource Panel}">
                         <StackPanel>
@@ -218,6 +226,9 @@
                             </UniformGrid>
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                                        Command="{Binding AddDestinationsCommand}" CommandParameter="{Binding Selected}" Content="Add destinations…" Icon="{ui:SymbolIcon Add24}" />
+                            <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                       Command="{Binding ChangeObjectsCommand}" CommandParameter="{Binding Selected}" Content="Procedures, views and other objects…"
+                                       Icon="{ui:SymbolIcon CodeBlock24}" ToolTip="Choose which procedures, functions, views, triggers, indexes and constraints the destinations get." />
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                                        Command="{Binding ShowConflictsCommand}" CommandParameter="{Binding Selected}" Content="Review conflicts…" Icon="{ui:SymbolIcon BranchCompare24}"
                                        Visibility="{Binding Selected.IsTwoWay, Converter={StaticResource BoolToVisibility}}" />
