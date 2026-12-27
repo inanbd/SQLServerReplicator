@@ -51,6 +51,10 @@ internal sealed class AgentTestHost : IAsyncDisposable
     {
         await _host.StopAsync();
         _host.Dispose();
+
+        // SQLite keeps pooled connections open after the agent stops. Windows can't delete an open file, so
+        // without this the test can't remove the agent's data folder. (The service itself exits before its folder is removed.)
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
     }
 
     /// <summary>Stands in for DPAPI off Windows: enough to show the password isn't stored as written.</summary>

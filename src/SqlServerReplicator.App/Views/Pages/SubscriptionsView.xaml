@@ -207,7 +207,7 @@
                         <StackPanel>
                             <DockPanel>
                                 <ui:Button DockPanel.Dock="Right" Padding="6" Appearance="Transparent" Command="{Binding RefreshDetailsCommand}"
-                                           Icon="{ui:SymbolIcon ArrowSync24}" ToolTip="Read the history again" />
+                                           Icon="{ui:SymbolIcon ArrowSync24}" ToolTip="Read the history again" AutomationProperties.Name="Read the history again" />
                                 <TextBlock Style="{StaticResource SectionTitle}" Text="Agent history" />
                             </DockPanel>
                             <TextBlock Style="{StaticResource Hint}" Text="Reading the history…"

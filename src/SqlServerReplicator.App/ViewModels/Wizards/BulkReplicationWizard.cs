@@ -22,6 +22,9 @@ public sealed class BulkReplicationWizard : WizardViewModel
     private readonly ReviewStep _review;
     private IReadOnlyList<SyncGroup> _plannedGroups = [];
 
+    /// <summary>With native replication, checked once the publications exist: their first snapshots are written right away.</summary>
+    private FinalAction? _snapshotCheck;
+
     public BulkReplicationWizard(WizardContext context, AgentDirectory agents, ServerRegistration? source)
         : base("Replicate databases", "Copy one or many databases to other servers and keep them in sync.")
     {
@@ -34,7 +37,7 @@ public sealed class BulkReplicationWizard : WizardViewModel
         var execution = new ExecutionStep(context.Execution, () => _review.Script,
             "Replication is set up",
             "Snapshots are being created and delivered. The copies will be ready in a few minutes, depending on data size. Follow the progress on the dashboard.",
-            () => _source.UsesSyncEngine ? Handover() : null);
+            () => _source.UsesSyncEngine ? Handover() : _snapshotCheck);
         Initialize(_source, _destinations, _options, _review, execution);
     }
 
@@ -76,6 +79,7 @@ public sealed class BulkReplicationWizard : WizardViewModel
         var type = _source.Type;
         var checks = PrerequisiteChecker.CheckPublisher(info, target, null, type, server.Address).ToList();
         var preparation = new ReplicationScript("Preparation");
+        _snapshotCheck = await WizardHelpers.SnapshotFolderCheckAsync(_context, server, info);
 
         if (!info.Distributor.IsInstalled)
         {
@@ -205,6 +209,24 @@ public sealed class BulkReplicationWizard : WizardViewModel
             destinations.Add((destination, await _context.Catalog.InspectAsync(destination.Server)));
         }
 
+        // With Windows sign-in, the agent on this computer needs to be let into each database it uses.
+        var sourceInfo = await _context.Catalog.InspectAsync(server);
+        var access = new List<ScriptStep>();
+        void AddAccess(ServerRegistration target, ServerInfo targetInfo, string targetDatabase)
+        {
+            var (step, problem) = SyncWizardHelpers.AgentAccess(agent, target, targetInfo, targetDatabase);
+            if (problem is not null && !checks.Any(c => c.Title == problem.Title))
+            {
+                checks.Add(problem);
+            }
+
+            if (step is not null)
+            {
+                script.Add(step);
+                access.Add(step);
+            }
+        }
+
         var takenNames = new HashSet<string>(agent.Status?.Groups.Select(g => g.Group.Name) ?? [], StringComparer.OrdinalIgnoreCase);
         var tableCount = 0;
         foreach (var database in _source.SelectedDatabases)
@@ -241,6 +263,7 @@ public sealed class BulkReplicationWizard : WizardViewModel
                     Direction = SyncDirection.OneWay,
                     RetentionDays = retention,
                 }));
+                AddAccess(server, sourceInfo, database.Name);
             }
 
             var members = new List<SyncMember>();
@@ -270,6 +293,7 @@ public sealed class BulkReplicationWizard : WizardViewModel
                         Direction = SyncDirection.OneWay,
                         RetentionDays = retention,
                     }));
+                    AddAccess(item.Server, info, name);
                 }
 
                 members.Add(new SyncMember { ServerId = item.Server.Id, Database = name, Initialization = SyncInitialization.CopyData, Index = members.Count + 1 });
@@ -322,7 +346,11 @@ public sealed class BulkReplicationWizard : WizardViewModel
             }
         }
 
-        if (used.Any(SyncWizardHelpers.UsesWindowsSignIn))
+        if (SyncWizardHelpers.DescribeAgentAccess(access) is { } granted)
+        {
+            checks.Add(granted);
+        }
+        else if (used.Any(SyncWizardHelpers.UsesWindowsSignIn))
         {
             checks.Add(new PrerequisiteCheck(CheckSeverity.Info,
                 agent.RemoteId is null

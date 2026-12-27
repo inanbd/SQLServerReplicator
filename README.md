@@ -85,12 +85,21 @@ another server.
 
 - SQL Server Agent must be running on the distributor, and on the subscriber for pull
   subscriptions. The app checks this and tells you if it isn't.
+- The account SQL Server Agent runs as must be able to change files in the snapshot folder. A
+  default SQL Server 2025 installation doesn't allow it for its own `ReplData` folder, so every
+  snapshot fails with *Access to the path ... is denied*. The app checks the folder when it sets
+  up distribution or creates a publication, and offers to fix it with one administrator prompt
+  when the distributor is this computer (also under Servers → **Check snapshot folder**).
 - Email alerts from SQL Server need SQL Server Agent on Windows. Alerts from the app work with
   every server.
 - Installing the Sync Agent needs a Windows administrator once (one UAC prompt). The agent runs
-  as the computer's system account: SQL logins and Microsoft Entra passwords work everywhere,
-  and Windows sign-in to another server uses the computer's domain account (`DOMAIN\COMPUTER$`).
-  Interactive Microsoft Entra sign-in can't be used by a service.
+  as the computer's system account. With Windows sign-in, SQL Server on the same computer sees it
+  as `NT AUTHORITY\SYSTEM` and servers elsewhere in the domain as the computer's account
+  (`DOMAIN\COMPUTER$`); neither may use a database by default, so the sync wizards add a step
+  that gives that account `db_owner` in the databases it syncs. On a computer that isn't in a
+  domain, other servers can't accept that sign-in: use SQL logins for them. SQL logins and
+  Microsoft Entra passwords work everywhere; interactive Microsoft Entra sign-in can't be used by
+  a service.
 - For the Sync Engine, the account you connect with needs permission to turn on Change Tracking
   and snapshot isolation at the source (`db_owner` is enough), and to create tables at the
   destinations.
