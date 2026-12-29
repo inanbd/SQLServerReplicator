@@ -73,7 +73,28 @@ public sealed record SyncMember
     public int Index { get; init; } = 1;
 
     public DateTimeOffset CreatedUtc { get; init; } = DateTimeOffset.UtcNow;
+
+    /// <summary>This destination doesn't sync until it's resumed; the group's other destinations go on.</summary>
+    public bool IsPaused { get; init; }
+
+    /// <summary>Seconds between this destination's runs, when it doesn't follow the group's schedule.</summary>
+    public int? IntervalSeconds { get; init; }
+
+    /// <summary>
+    /// One-way groups: this destination's own row filters. It gets only the rows that match both the
+    /// group's filter for the table (if any) and its own.
+    /// </summary>
+    public IReadOnlyList<SyncRowFilter> RowFilters { get; init; } = [];
+
+    public string? FindRowFilter(string schema, string table) =>
+        RowFilters.FirstOrDefault(f => string.Equals(f.Schema, schema, StringComparison.OrdinalIgnoreCase) &&
+                                       string.Equals(f.Table, table, StringComparison.OrdinalIgnoreCase))?.Filter;
+
+    public bool HasOwnSettings => IsPaused || IntervalSeconds is not null || RowFilters.Count > 0;
 }
+
+/// <summary>A destination's own row filter for one source table: a WHERE condition without the WHERE.</summary>
+public sealed record SyncRowFilter(string Schema, string Table, string Filter);
 
 /// <summary>
 /// A source database, the tables it shares and the destinations that receive them. The Sync Engine
@@ -118,6 +139,25 @@ public sealed record SyncGroup
     public bool IsTwoWay => Direction == SyncDirection.TwoWay;
 
     public SyncMember? FindMember(Guid memberId) => Members.FirstOrDefault(m => m.Id == memberId);
+
+    /// <summary>How often a destination runs: its own schedule, or the group's.</summary>
+    public int IntervalFor(SyncMember member) => member.IntervalSeconds ?? IntervalSeconds;
+
+    /// <summary>
+    /// The tables as one destination gets them: its own row filters are added to the group's, so it
+    /// gets the rows that match both.
+    /// </summary>
+    public IReadOnlyList<ArticleSelection> TablesFor(SyncMember member) =>
+        member.RowFilters.Count == 0
+            ? Tables
+            : Tables.Select(t => member.FindRowFilter(t.Schema, t.Table) is { } own && !string.IsNullOrWhiteSpace(own)
+                    ? t with { RowFilter = CombineFilters(t.RowFilter, own) }
+                    : t)
+                .ToList();
+
+    /// <summary>Both conditions, each in brackets so OR inside either one keeps its meaning.</summary>
+    public static string CombineFilters(string? group, string member) =>
+        string.IsNullOrWhiteSpace(group) ? member.Trim() : $"({group.Trim()}) AND ({member.Trim()})";
 
     /// <summary>The next free member number.</summary>
     public int NextMemberIndex => Members.Count == 0 ? 1 : Members.Max(m => m.Index) + 1;

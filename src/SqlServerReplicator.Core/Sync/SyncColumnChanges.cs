@@ -30,6 +30,7 @@ public sealed class SyncKnownColumns
             {
                 ObjectId = t.Value.ObjectId,
                 Key = [.. t.Value.Key],
+                RowFilter = t.Value.RowFilter,
                 Columns = t.Value.Columns.OrderBy(c => c.Value.Id).ToDictionary(c => c.Key, c => new ColumnDto { Id = c.Value.Id, Shape = c.Value.Shape }),
             }),
         Json);
@@ -56,7 +57,8 @@ public sealed class SyncKnownColumns
                 known.Tables[name] = new SyncKnownTable(
                     table.ObjectId,
                     table.Key ?? [],
-                    (table.Columns ?? []).ToDictionary(c => c.Key, c => new SyncKnownColumn(c.Value.Id, c.Value.Shape ?? ""), StringComparer.OrdinalIgnoreCase));
+                    (table.Columns ?? []).ToDictionary(c => c.Key, c => new SyncKnownColumn(c.Value.Id, c.Value.Shape ?? ""), StringComparer.OrdinalIgnoreCase),
+                    table.RowFilter);
             }
 
             return known;
@@ -84,6 +86,7 @@ public sealed class SyncKnownColumns
         [JsonPropertyName("o")] public int ObjectId { get; set; }
         [JsonPropertyName("k")] public List<string>? Key { get; set; }
         [JsonPropertyName("c")] public Dictionary<string, ColumnDto>? Columns { get; set; }
+        [JsonPropertyName("r")] public string? RowFilter { get; set; }
     }
 
     private sealed class ColumnDto
@@ -93,7 +96,8 @@ public sealed class SyncKnownColumns
     }
 }
 
-public sealed record SyncKnownTable(int ObjectId, IReadOnlyList<string> Key, IReadOnlyDictionary<string, SyncKnownColumn> Columns);
+/// <param name="RowFilter">The row filter the destination's rows were copied with ("" for none); null when it wasn't recorded.</param>
+public sealed record SyncKnownTable(int ObjectId, IReadOnlyList<string> Key, IReadOnlyDictionary<string, SyncKnownColumn> Columns, string? RowFilter = null);
 
 public sealed record SyncKnownColumn(int Id, string Shape);
 
@@ -378,7 +382,7 @@ public static class SyncColumnPlanner
                 }
             }
 
-            record.Set(source.Schema, source.Name, new SyncKnownTable(source.ObjectId, key, columns));
+            record.Set(source.Schema, source.Name, new SyncKnownTable(source.ObjectId, key, columns, SyncTableRefresh.Normalize(plan.Selection.RowFilter)));
             if (changes.Count > 0)
             {
                 tables.Add(new SyncTableColumnChanges(plan, destination, changes));

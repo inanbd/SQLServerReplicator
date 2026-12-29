@@ -149,6 +149,7 @@
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
                                 <TextBlock Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Status" />
                                 <TextBlock Grid.Column="1" Margin="0,3" Text="{Binding StateText}" TextWrapping="Wrap" />
@@ -167,13 +168,17 @@
                                 <TextBlock Grid.Row="6" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Tables" />
                                 <TextBlock Grid.Row="6" Grid.Column="1" Margin="0,3" Text="{Binding TablesText}" TextWrapping="Wrap" />
                                 <TextBlock Grid.Row="7" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Runs" />
-                                <TextBlock Grid.Row="7" Grid.Column="1" Margin="0,3" Text="{Binding IntervalText}" />
+                                <TextBlock Grid.Row="7" Grid.Column="1" Margin="0,3" Text="{Binding RunsText}" TextWrapping="Wrap" />
                                 <TextBlock Grid.Row="8" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Conflicts"
                                            Visibility="{Binding IsTwoWay, Converter={StaticResource BoolToVisibility}}" />
                                 <TextBlock Grid.Row="8" Grid.Column="1" Margin="0,3" Text="{Binding ConflictsText}"
                                            Visibility="{Binding IsTwoWay, Converter={StaticResource BoolToVisibility}}" />
                                 <TextBlock Grid.Row="9" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Objects" />
                                 <TextBlock Grid.Row="9" Grid.Column="1" Margin="0,3" Text="{Binding ObjectsText}" TextWrapping="Wrap" ToolTip="{Binding ObjectsDetail}" />
+                                <TextBlock Grid.Row="10" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Its own filters"
+                                           Visibility="{Binding OwnFiltersText, Converter={StaticResource EmptyToCollapsed}}" />
+                                <TextBlock Grid.Row="10" Grid.Column="1" Margin="0,3" Text="{Binding OwnFiltersText}" TextWrapping="Wrap"
+                                           Visibility="{Binding OwnFiltersText, Converter={StaticResource EmptyToCollapsed}}" />
                             </Grid>
                             <Expander Margin="0,8,0,0" Header="{Binding SkippedHeader}" Visibility="{Binding SkippedHeader, Converter={StaticResource EmptyToCollapsed}}">
                                 <TextBlock Margin="0,4,0,0" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding SkippedText}" TextWrapping="Wrap" />
@@ -192,13 +197,34 @@
                     <Border Margin="0,12,0,0" Style="{StaticResource Panel}">
                         <StackPanel>
                             <TextBlock Style="{StaticResource SectionTitle}" Text="This destination" />
-                            <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Appearance="Primary"
-                                       Command="{Binding SyncNowCommand}" CommandParameter="{Binding Selected}" Content="Sync now" Icon="{ui:SymbolIcon ArrowSync24}" />
+                            <UniformGrid Margin="0,0,0,8" Columns="2">
+                                <ui:Button Margin="0,0,4,0" HorizontalAlignment="Stretch" Appearance="Primary"
+                                           Command="{Binding SyncNowCommand}" CommandParameter="{Binding Selected}" Content="Sync now" Icon="{ui:SymbolIcon ArrowSync24}" />
+                                <ui:Button Margin="4,0,0,0" HorizontalAlignment="Stretch" Command="{Binding PauseDestinationCommand}" CommandParameter="{Binding Selected}"
+                                           Icon="{ui:SymbolIcon Pause24}" ToolTip="Pause or resume this destination only. The group's other destinations go on.">
+                                    <ui:Button.Style>
+                                        <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
+                                            <Setter Property="Content" Value="Pause" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Selected.IsMemberPaused}" Value="True">
+                                                    <Setter Property="Content" Value="Resume" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </ui:Button.Style>
+                                </ui:Button>
+                            </UniformGrid>
+                            <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                       Command="{Binding EditDestinationCommand}" CommandParameter="{Binding Selected}" Content="Edit this destination…" Icon="{ui:SymbolIcon Edit24}"
+                                       ToolTip="Its own schedule, its own row filters, or pause it." />
+                            <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                       Command="{Binding MoveDestinationCommand}" CommandParameter="{Binding Selected}" Content="Move to another database…" Icon="{ui:SymbolIcon ArrowRight24}"
+                                       ToolTip="Another database, on this server or another one, takes this destination's place and gets the data." />
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                                        Command="{Binding CopyAgainCommand}" CommandParameter="{Binding Selected}" Content="Copy the data again…" Icon="{ui:SymbolIcon ArrowReset24}" />
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                                        Command="{Binding RecreateCommand}" CommandParameter="{Binding Selected}" Content="Recreate the tables and copy again…"
-                                       Icon="{ui:SymbolIcon TableSimple24}" ToolTip="After columns were added, removed or changed at the source." />
+                                       Icon="{ui:SymbolIcon TableSimple24}" ToolTip="When a run says the tables must be recreated, for example after the primary key changed at the source." />
                             <ui:Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Appearance="Danger"
                                        Command="{Binding RemoveDestinationCommand}" CommandParameter="{Binding Selected}" Content="Remove this destination…" Icon="{ui:SymbolIcon Delete24}" />
                         </StackPanel>
@@ -224,6 +250,9 @@
                                     </ui:Button.Style>
                                 </ui:Button>
                             </UniformGrid>
+                            <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                       Command="{Binding EditGroupCommand}" CommandParameter="{Binding Selected}" Content="Edit group…" Icon="{ui:SymbolIcon Edit24}"
+                                       ToolTip="Rename it, change its schedule or conflict rule, add or remove tables, or change filters." />
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                                        Command="{Binding AddDestinationsCommand}" CommandParameter="{Binding Selected}" Content="Add destinations…" Icon="{ui:SymbolIcon Add24}" />
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"

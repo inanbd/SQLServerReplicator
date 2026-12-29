@@ -41,10 +41,23 @@ public sealed partial class SyncDestinationRow : ObservableObject
     public string StateText => AgentStatusText.State(Group, Report);
     public bool IsTwoWay => Group.IsTwoWay;
     public bool IsPaused => Group.IsPaused;
+
+    /// <summary>This destination is paused on its own (the group may still run).</summary>
+    public bool IsMemberPaused => Member.IsPaused;
     public bool IsRunning => Report.IsRunning;
     public string DirectionText => Group.Direction.DisplayName();
     public string PolicyText => Group.ConflictPolicy.DisplayName();
     public string IntervalText => Wizards.SyncOptionsStep.DescribeInterval(Group.IntervalSeconds);
+
+    /// <summary>How often this destination runs: the group's schedule, or its own.</summary>
+    public string RunsText => Member.IntervalSeconds is { } own
+        ? $"{Wizards.SyncOptionsStep.DescribeInterval(own)} (its own schedule)"
+        : IntervalText;
+
+    /// <summary>This destination's own row filters, one per line; null when it has none.</summary>
+    public string? OwnFiltersText => Member.RowFilters.Count == 0
+        ? null
+        : string.Join("\n", Member.RowFilters.Select(f => $"{f.Schema}.{f.Table}: {f.Filter}"));
     public string TablesText => Wizards.WizardHelpers.DescribeTables(Group.Tables);
     public DateTimeOffset? LastSuccess => Report.LastSuccessUtc;
     public DateTimeOffset? LastRun => Report.LastRunUtc;
@@ -116,7 +129,7 @@ public sealed partial class SyncDestinationRow : ObservableObject
             GroupDetail = $"On {(agent.RemoteId is null ? "this computer" : agent.Name)} · {GroupDetail}";
         }
 
-        NextRunText = Group.IsPaused ? "Paused" : Report.IsRunning ? "Running now" : AgentStatusText.Until(Report.NextRunUtc, now);
+        NextRunText = Group.IsPaused || Member.IsPaused ? "Paused" : Report.IsRunning ? "Running now" : AgentStatusText.Until(Report.NextRunUtc, now);
 
         // Every displayed value derives from the fields above.
         OnPropertyChanged(string.Empty);
@@ -358,6 +371,35 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
             row.IsPaused
                 ? $"'{row.Group.Name}' syncs again."
                 : $"'{row.Group.Name}' stops syncing until you resume it. Changes are kept {row.Group.RetentionDays} day(s) at the source.");
+
+    [RelayCommand]
+    private Task PauseDestinationAsync(SyncDestinationRow? row)
+    {
+        if (row is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        var paused = !row.IsMemberPaused;
+        var group = row.Group with { Members = row.Group.Members.Select(m => m.Id == row.Member.Id ? m with { IsPaused = paused } : m).ToList() };
+        return CallAgentAsync(row, c => c.SaveGroupAsync(group, []),
+            paused ? "Destination paused" : "Destination resumed",
+            paused
+                ? $"{row.Name} stops syncing until you resume it; the group's other destinations go on. Changes are kept {row.Group.RetentionDays} day(s) at the source."
+                : $"{row.Name} syncs again.");
+    }
+
+    [RelayCommand]
+    private Task EditDestinationAsync(SyncDestinationRow? row) =>
+        row is null ? Task.CompletedTask : _launcher.EditSyncDestinationAsync(row.Group, row.Member, row.Agent, row.Name);
+
+    [RelayCommand]
+    private Task MoveDestinationAsync(SyncDestinationRow? row) =>
+        row is null ? Task.CompletedTask : _launcher.MoveSyncDestinationAsync(row.Group, row.Member, row.Agent, row.Name);
+
+    [RelayCommand]
+    private Task EditGroupAsync(SyncDestinationRow? row) =>
+        row is null ? Task.CompletedTask : _launcher.EditSyncGroupAsync(row.Group, row.Agent);
 
     [RelayCommand]
     private Task CopyAgainAsync(SyncDestinationRow? row) => ReinitializeAsync(row, recreateTables: false);

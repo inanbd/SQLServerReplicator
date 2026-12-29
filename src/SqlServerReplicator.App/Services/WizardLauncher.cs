@@ -90,6 +90,32 @@ public sealed class WizardLauncher(IServiceProvider services)
         return ShowAsync(new SyncObjectsWizard(Context, agent, group, source) { ShowSyncPage = ShowSyncPageAsync });
     }
 
+    /// <summary>Changes a sync group's settings, tables and filters.</summary>
+    public Task<bool> EditSyncGroupAsync(SyncGroup group, ISyncAgentHandle agent) =>
+        WithSourceAsync(group, "The tables are read from the group's source database. Add its server on the Servers page again to change them.",
+            source => ShowAsync(new EditSyncGroupWizard(Context, agent, group, source) { ShowSyncPage = ShowSyncPageAsync }));
+
+    /// <summary>Changes one destination's own settings: paused, schedule, row filters.</summary>
+    public Task<bool> EditSyncDestinationAsync(SyncGroup group, SyncMember member, ISyncAgentHandle agent, string memberName) =>
+        WithSourceAsync(group, "Row filters are checked against the group's source database. Add its server on the Servers page again to change them.",
+            source => ShowAsync(new EditSyncDestinationWizard(Context, agent, group, member, source, memberName) { ShowSyncPage = ShowSyncPageAsync }));
+
+    /// <summary>Moves one destination to another database, which gets the data from then on.</summary>
+    public Task<bool> MoveSyncDestinationAsync(SyncGroup group, SyncMember member, ISyncAgentHandle agent, string memberName) =>
+        WithSourceAsync(group, "The new database's tables are made from the source's. Add the source server on the Servers page again to move a destination.",
+            source => ShowAsync(new SyncWizard(Context, agent, group, source, member, memberName) { ShowSyncPage = ShowSyncPageAsync }));
+
+    private Task<bool> WithSourceAsync(SyncGroup group, string why, Func<ServerRegistration, Task<bool>> show)
+    {
+        if (services.GetRequiredService<ServerCatalog>().Find(group.SourceServerId) is not { } source)
+        {
+            Dialogs.ShowMessage("The source server isn't in your server list", why, MessageKind.Warning);
+            return Task.FromResult(false);
+        }
+
+        return show(source);
+    }
+
     /// <summary>A Sync Agent on another server, managed through a control database.</summary>
     public Task<bool> AddRemoteAgentAsync()
     {

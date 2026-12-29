@@ -16,6 +16,9 @@ public static class SyncGroupRules
     /// <summary>The most objects a group can name (to take or to leave out).</summary>
     public const int MaxObjectNames = 10_000;
 
+    /// <summary>The longest row filter a destination can have.</summary>
+    public const int MaxRowFilterLength = 4_000;
+
     private static bool IsName(string? name) => !string.IsNullOrWhiteSpace(name) && name.Length <= 128;
 
     public static void Validate(SyncGroup group, int minIntervalSeconds = MinIntervalSeconds)
@@ -73,6 +76,47 @@ public static class SyncGroupRules
             {
                 throw new AgentRequestException($"{member.Database} appears twice in the group, or is the source itself.");
             }
+
+            ValidateMember(group, member, minIntervalSeconds);
+        }
+    }
+
+    /// <summary>A destination's own settings: its schedule and, in one-way groups, its row filters.</summary>
+    public static void ValidateMember(SyncGroup group, SyncMember member, int minIntervalSeconds = MinIntervalSeconds)
+    {
+        if (member.IntervalSeconds is { } interval && (interval < minIntervalSeconds || interval > MaxIntervalSeconds))
+        {
+            throw new AgentRequestException($"{member.Database}: sync every {minIntervalSeconds} seconds to once a day.");
+        }
+
+        if (member.RowFilters.Count == 0)
+        {
+            return;
+        }
+
+        if (group.IsTwoWay)
+        {
+            throw new AgentRequestException($"{member.Database}: two-way sync can't filter rows.");
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var filter in member.RowFilters)
+        {
+            var name = $"{filter.Schema}.{filter.Table}";
+            if (!group.Tables.Any(t => t.IsSameTable(filter.Schema, filter.Table)))
+            {
+                throw new AgentRequestException($"{member.Database} has a row filter for {name}, which the group doesn't sync.");
+            }
+
+            if (!seen.Add(name))
+            {
+                throw new AgentRequestException($"{member.Database} has two row filters for {name}.");
+            }
+
+            if (string.IsNullOrWhiteSpace(filter.Filter) || filter.Filter.Length > MaxRowFilterLength)
+            {
+                throw new AgentRequestException($"{member.Database}: the row filter for {name} must have 1 to {MaxRowFilterLength:N0} characters.");
+            }
         }
     }
 
@@ -105,14 +149,4 @@ public static class SyncGroupRules
                 "Use a SQL login, a Microsoft Entra password, or Windows authentication (the agent signs in as its own Windows account).");
         }
     }
-
-    /// <summary>
-    /// Whether every table of <paramref name="b"/> was already copied the same way by <paramref name="a"/>
-    /// (same filters, same destination). A removed table needs no new copy; an added or changed one does.
-    /// </summary>
-    public static bool SameTables(SyncGroup a, SyncGroup b) =>
-        b.Tables.All(t => a.Tables.Any(o =>
-            o.IsSameTable(t.Schema, t.Table) && o.HasSameFilters(t) &&
-            string.Equals(o.EffectiveDestinationSchema, t.EffectiveDestinationSchema, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(o.EffectiveDestinationTable, t.EffectiveDestinationTable, StringComparison.OrdinalIgnoreCase)));
 }

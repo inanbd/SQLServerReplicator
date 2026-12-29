@@ -200,6 +200,42 @@ public static class SyncSql
         return sb.Append(';').ToString();
     }
 
+    /// <summary>
+    /// Every row of a table (that matches its row filter), shaped like <see cref="ChangesQuery"/>'s result,
+    /// for a table a run copies whole: one added to the group, or one whose row filter changed.
+    /// </summary>
+    public static string CopyQuery(SyncTablePlan table)
+    {
+        var sb = new StringBuilder("SELECT ");
+        sb.Append(string.Join(", ", table.Keys.Select(k => Out(k))));
+        sb.Append($",\n    CAST(0 AS bit) AS {Deleted},\n    CAST(NULL AS datetime) AS {Time}");
+        foreach (var column in table.DataColumns)
+        {
+            sb.Append($",\n    {Out(column)}");
+        }
+
+        sb.Append($"\nFROM {table.SourceName}");
+        if (table.Selection.HasRowFilter)
+        {
+            sb.Append($"\nWHERE ({table.Selection.RowFilter!.Trim()})");
+        }
+
+        return sb.Append(';').ToString();
+    }
+
+    /// <summary>
+    /// After <see cref="CopyQuery"/> filled <paramref name="staging"/>: stages the destination's rows the
+    /// source doesn't have (or that no longer match the row filter) as deletes, so applying the staging
+    /// table leaves the destination table exactly like the source's.
+    /// </summary>
+    public static string StageMissingRows(SyncTablePlan table, string staging) =>
+        $"""
+        INSERT {staging} ({string.Join(", ", table.Keys.Select(k => TSql.QuoteName(k.Name)))}, {Deleted})
+        SELECT {string.Join(", ", table.Keys.Select(k => Out(k, "d")))}, 1
+        FROM {table.DestinationName} AS d
+        WHERE NOT EXISTS (SELECT 1 FROM {staging} AS s WHERE {KeyJoin(table, "d", "s", fromStaging: true)});
+        """;
+
     /// <summary>The keys and the given columns of every row (that matches the row filter), to fill in columns a destination just got.</summary>
     public static string FillQuery(SyncTablePlan table, IReadOnlyList<SyncColumn> columns)
     {

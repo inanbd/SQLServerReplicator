@@ -8,11 +8,11 @@ public static class AgentStatusText
 {
     /// <summary>
     /// How a destination is doing. One failed run is a warning (the next run often succeeds);
-    /// two in a row, or a destination that must be copied again, is an error. Paused groups are unknown.
+    /// two in a row, or a destination that must be copied again, is an error. Paused groups and destinations are unknown.
     /// </summary>
     public static HealthLevel Health(SyncGroup group, AgentMemberStatus member)
     {
-        if (group.IsPaused)
+        if (IsPaused(group, member))
         {
             return HealthLevel.Unknown;
         }
@@ -48,6 +48,11 @@ public static class AgentStatusText
             return "Paused";
         }
 
+        if (IsPaused(group, member))
+        {
+            return "Paused (this destination only)";
+        }
+
         return member.State switch
         {
             SyncMemberState.Initializing when member.ConsecutiveFailures > 0 => "The first copy failed",
@@ -58,6 +63,10 @@ public static class AgentStatusText
     }
 
     /// <summary>A server's name as the agent knows it, or a placeholder for a server it no longer lists.</summary>
+    /// <summary>The group, or just this destination, is paused.</summary>
+    public static bool IsPaused(SyncGroup group, AgentMemberStatus member) =>
+        group.IsPaused || group.FindMember(member.MemberId)?.IsPaused == true;
+
     public static string ServerName(AgentStatus status, Guid serverId) =>
         status.Servers.FirstOrDefault(s => s.Id == serverId)?.DisplayName ?? "an unknown server";
 

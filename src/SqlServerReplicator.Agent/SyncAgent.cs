@@ -214,8 +214,6 @@ public sealed class SyncAgent : BackgroundService
             var stored = group with { Members = group.Members.Select(m => m with { State = SyncMemberState.Initializing }).ToList() };
             await _store.SaveGroupAsync(stored, cancellationToken);
 
-            var tablesChanged = previous is not null && !SyncGroupRules.SameTables(previous, group);
-            var objectsChanged = previous is not null && previous.Objects?.Key() != group.Objects?.Key();
             var changed = new List<MemberRecord>();
             var removed = new List<Guid>();
             lock (_lock)
@@ -225,26 +223,27 @@ public sealed class SyncAgent : BackgroundService
                 foreach (var member in group.Members)
                 {
                     var key = (group.Id, member.Id);
-                    if (!_members.TryGetValue(key, out var record))
+                    var before = previous?.FindMember(member.Id);
+                    var moved = before is not null && (before.ServerId != member.ServerId ||
+                                                       !string.Equals(before.Database, member.Database, StringComparison.OrdinalIgnoreCase));
+                    if (_members.ContainsKey(key) && !moved)
                     {
-                        record = new MemberRecord { GroupId = group.Id, MemberId = member.Id };
-                    }
-                    else if (tablesChanged)
-                    {
-                        // The destinations need the new tables (or the new filters' rows): copy everything again.
-                        record = record with { State = SyncMemberState.Initializing, CopyRequested = true, RecreateTables = true };
-                        _generation[key] = _generation.GetValueOrDefault(key) + 1;
-                    }
-                    else
-                    {
-                        if (objectsChanged)
-                        {
-                            _due[key] = now; // Bring the objects in line straight away.
-                        }
-
+                        // Whatever changed (tables, filters, schedule, objects…), the next run picks it up:
+                        // added tables and new row filters are copied on their own, not the whole group.
+                        _due[key] = now;
                         continue;
                     }
 
+                    if (moved)
+                    {
+                        // A destination moved to another database starts again there, like a new one. A run
+                        // still busy with the old database doesn't get to decide the new one's state.
+                        var generation = _generation.GetValueOrDefault(key) + 1;
+                        Forget(key);
+                        _generation[key] = generation;
+                    }
+
+                    var record = new MemberRecord { GroupId = group.Id, MemberId = member.Id };
                     _members[key] = record;
                     _due[key] = now;
                     changed.Add(record);
@@ -334,6 +333,16 @@ public sealed class SyncAgent : BackgroundService
             foreach (var member in members)
             {
                 var key = (group.Id, member.Id);
+                if (member.IsPaused)
+                {
+                    if (request.MemberId is not null)
+                    {
+                        throw new AgentRequestException($"{member.Database} is paused. Resume it to sync.");
+                    }
+
+                    continue;
+                }
+
                 if (_members[key].State == SyncMemberState.NeedsReinitialization)
                 {
                     if (request.MemberId is not null)
@@ -504,7 +513,7 @@ public sealed class SyncAgent : BackgroundService
                     continue;
                 }
 
-                var due = group.Members.Where(m => IsDue((group.Id, m.Id), now)).Select(m => m.Id).ToList();
+                var due = group.Members.Where(m => !m.IsPaused && IsDue((group.Id, m.Id), now)).Select(m => m.Id).ToList();
                 if (due.Count == 0)
                 {
                     continue;
@@ -555,7 +564,7 @@ public sealed class SyncAgent : BackgroundService
                 record = _members.GetValueOrDefault(key);
                 generation = _generation.GetValueOrDefault(key);
                 if (cancellationToken.IsCancellationRequested || group is null || member is null || record is null ||
-                    group.IsPaused || record.State == SyncMemberState.NeedsReinitialization)
+                    group.IsPaused || member.IsPaused || record.State == SyncMemberState.NeedsReinitialization)
                 {
                     continue;
                 }
@@ -669,7 +678,7 @@ public sealed class SyncAgent : BackgroundService
             else
             {
                 _requested.Remove(key);
-                _due[key] = now + Delay(group, updated);
+                _due[key] = now + Delay(_groups.GetValueOrDefault(group.Id) ?? group, member, updated);
             }
         }
 
@@ -691,10 +700,10 @@ public sealed class SyncAgent : BackgroundService
         }
     }
 
-    /// <summary>The group's interval after a success; after failures, longer and longer up to the maximum.</summary>
-    private TimeSpan Delay(SyncGroup group, MemberRecord record)
+    /// <summary>The destination's interval after a success; after failures, longer and longer up to the maximum.</summary>
+    private TimeSpan Delay(SyncGroup group, SyncMember member, MemberRecord record)
     {
-        var interval = TimeSpan.FromSeconds(group.IntervalSeconds);
+        var interval = TimeSpan.FromSeconds(group.IntervalFor(group.FindMember(member.Id) ?? member));
         if (record.ConsecutiveFailures == 0)
         {
             return interval;
@@ -763,7 +772,7 @@ public sealed class SyncAgent : BackgroundService
             LastSuccessUtc = record.LastSuccessUtc,
             LastError = record.LastError,
             ConsecutiveFailures = record.ConsecutiveFailures,
-            NextRunUtc = group.IsPaused || running || record.State == SyncMemberState.NeedsReinitialization ? null : _due.GetValueOrDefault(key),
+            NextRunUtc = group.IsPaused || member.IsPaused || running || record.State == SyncMemberState.NeedsReinitialization ? null : _due.GetValueOrDefault(key),
             RowsToMember = record.RowsToMember,
             RowsToSource = record.RowsToSource,
             Conflicts = record.Conflicts,

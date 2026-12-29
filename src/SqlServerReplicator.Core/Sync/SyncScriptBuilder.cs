@@ -94,6 +94,20 @@ public static class SyncScriptBuilder
         }
     }
 
+    /// <summary>
+    /// Makes a database keep its changes at least <paramref name="retentionDays"/> days (Change Tracking
+    /// is turned on if it's off). A longer retention that's already set is kept.
+    /// </summary>
+    public static ScriptStep KeepChanges(ScriptTarget server, string database, int retentionDays, bool continueOnError = false)
+    {
+        if (retentionDays is < 1 or > MaxRetentionDays)
+        {
+            throw new ArgumentException($"Keep changes for 1 to {MaxRetentionDays} days.", nameof(retentionDays));
+        }
+
+        return TurnOnChangeTracking(server, database, retentionDays) with { ContinueOnError = continueOnError };
+    }
+
     /// <summary>Forgets a member's progress. Its tables and data stay where they are.</summary>
     public static IEnumerable<ScriptStep> RemoveMember(
         Guid groupId, SyncMember member, ScriptTarget memberServer, ScriptTarget sourceServer, string sourceDatabase, SyncDirection direction)

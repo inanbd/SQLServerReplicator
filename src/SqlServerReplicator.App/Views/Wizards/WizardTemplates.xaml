@@ -1059,6 +1059,78 @@
         </ScrollViewer>
     </DataTemplate>
 
+    <DataTemplate DataType="{x:Type w:SyncGroupSettingsStep}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel MaxWidth="760" Margin="0,0,16,16" HorizontalAlignment="Left">
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Group name" />
+                <ui:TextBox Width="420" HorizontalAlignment="Left" Text="{Binding GroupName, UpdateSourceTrigger=PropertyChanged}" />
+
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,16,0,4" Text="Sync" />
+                <ComboBox MinWidth="260" HorizontalAlignment="Left" DisplayMemberPath="Title" ItemsSource="{Binding Intervals}"
+                          SelectedValue="{Binding IntervalSeconds}" SelectedValuePath="Value" />
+                <TextBlock Style="{StaticResource Hint}" Text="Counted from the end of one run to the start of the next. A destination can also have a schedule of its own." />
+
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,16,0,4" Text="Keep changes for (days)" />
+                <ui:TextBox Width="120" HorizontalAlignment="Left" Text="{Binding RetentionDays, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                           Text="How long the source keeps its record of changes. A destination that can't sync for longer must be copied again." />
+
+                <StackPanel Margin="0,16,0,0" Visibility="{Binding IsTwoWay, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,8" Text="When the same row is changed in two places between syncs" />
+                    <ListBox ItemTemplate="{StaticResource ChoiceTemplate}" ItemsSource="{Binding ConflictPolicies}" SelectedValue="{Binding ConflictPolicy}"
+                             SelectedValuePath="Value" Style="{StaticResource ChoiceList}" />
+                </StackPanel>
+
+                <TextBlock Margin="0,16,0,0" Style="{StaticResource Hint}" Text="{Binding DirectionText}" TextWrapping="Wrap" />
+            </StackPanel>
+        </ScrollViewer>
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type w:SyncDestinationSettingsStep}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel MaxWidth="760" Margin="0,0,16,16" HorizontalAlignment="Left">
+                <CheckBox Content="Pause this destination" IsChecked="{Binding IsPaused}" />
+                <TextBlock Margin="28,2,0,0" Style="{StaticResource Hint}" Text="{Binding PauseHint}" TextWrapping="Wrap" />
+
+                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,20,0,8" Text="Schedule" />
+                <RadioButton Content="{Binding GroupScheduleText}" GroupName="DestinationSchedule"
+                             IsChecked="{Binding OwnSchedule, Converter={StaticResource InverseBool}}" />
+                <RadioButton Margin="0,6,0,0" Content="A schedule of its own" GroupName="DestinationSchedule" IsChecked="{Binding OwnSchedule}" />
+                <ComboBox MinWidth="260" Margin="28,6,0,0" HorizontalAlignment="Left" DisplayMemberPath="Title" ItemsSource="{Binding Intervals}"
+                          IsEnabled="{Binding OwnSchedule}" SelectedValue="{Binding IntervalSeconds}" SelectedValuePath="Value" />
+                <TextBlock Margin="28,2,0,0" Style="{StaticResource Hint}" TextWrapping="Wrap"
+                           Text="For example once an hour for a reporting copy, while the group's other destinations sync every few seconds." />
+            </StackPanel>
+        </ScrollViewer>
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type w:SyncDestinationFiltersStep}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel MaxWidth="860" Margin="0,0,16,16" HorizontalAlignment="Left">
+                <ItemsControl ItemsSource="{Binding Items}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type w:SyncMemberFilterItem}">
+                            <Border Margin="0,0,0,8" Padding="14,12" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6">
+                                <StackPanel>
+                                    <Grid>
+                                        <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
+                                        <TextBlock HorizontalAlignment="Right" FontSize="12" Foreground="{DynamicResource SystemFillColorCautionBrush}" Text="{Binding ChangeText}"
+                                                   Visibility="{Binding ChangeText, Converter={StaticResource EmptyToCollapsed}}" />
+                                    </Grid>
+                                    <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding GroupFilterText}" TextWrapping="Wrap" />
+                                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,8,0,4" Text="This destination only gets rows where" />
+                                    <ui:TextBox AcceptsReturn="True" FontFamily="Consolas" PlaceholderText="Every row: leave empty. For example: Region = N'North'"
+                                                Text="{Binding Filter, UpdateSourceTrigger=PropertyChanged}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </ScrollViewer>
+    </DataTemplate>
+
     <DataTemplate DataType="{x:Type w:SyncObjectsStep}">
         <Grid Margin="0,0,16,16">
             <Grid.RowDefinitions>

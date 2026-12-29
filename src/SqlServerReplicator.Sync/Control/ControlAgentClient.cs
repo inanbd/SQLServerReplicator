@@ -205,6 +205,11 @@ public sealed class ControlAgentClient(ControlDatabase control, Guid agentId, Ag
                 throw new AgentRequestException("That destination isn't in the group any more.");
             }
 
+            if (kind == AgentCommandKind.SyncNow && memberId is { } paused && group.FindMember(paused) is { IsPaused: true } pausedMember)
+            {
+                throw new AgentRequestException($"{pausedMember.Database} is paused. Resume it to sync.");
+            }
+
             var command = new AgentCommand
             {
                 AgentId = AgentId,

@@ -18,6 +18,8 @@ public sealed class SyncWizard : WizardViewModel
     private readonly Func<ISyncAgentHandle> _agent;
     private readonly SyncGroup? _existing;
     private readonly ServerRegistration? _existingSource;
+    private readonly SyncMember? _moving;
+    private readonly string? _movingName;
     private readonly SyncSourceStep? _source;
     private readonly SyncOptionsStep? _options;
     private readonly TablesStep? _tables;
@@ -64,6 +66,27 @@ public sealed class SyncWizard : WizardViewModel
         Initialize(_destinations, _review, execution);
     }
 
+    /// <summary>Moves one destination of an existing group to another database, which gets the data from then on.</summary>
+    public SyncWizard(WizardContext context, ISyncAgentHandle agent, SyncGroup group, ServerRegistration source, SyncMember moving, string movingName)
+        : base($"Move {movingName}",
+            "Choose the database that takes this destination's place. The Sync Agent gives it the data and keeps it up to date from then on; " +
+            "the old database keeps its tables and data, but no longer syncs.")
+    {
+        _context = context;
+        _agent = () => agent;
+        _existing = group;
+        _existingSource = source;
+        _moving = moving;
+        _movingName = movingName;
+        _destinations = new SyncDestinationsStep(context, () => source, () => group.SourceDatabase, () => group.Direction, group, moving);
+        _review = new ReviewStep("Move destination", BuildAsync, context.Dialogs);
+        var execution = new ExecutionStep(context.Execution, () => _review.Script,
+            "Destination moved",
+            "The Sync Agent now gives the new database its data and then keeps it up to date.",
+            Handover);
+        Initialize(_destinations, _review, execution);
+    }
+
     public override string? FollowUpText => "Show the Sync page";
 
     /// <summary>Set by the launcher: opens the Sync page after the wizard closes.</summary>
@@ -74,7 +97,7 @@ public sealed class SyncWizard : WizardViewModel
     private ServerRegistration SourceServer => _existingSource ?? _source!.SelectedServer!;
     private string SourceDatabase => _existing?.SourceDatabase ?? _source!.SelectedDatabase!.Name;
     private SyncDirection Direction => _existing?.Direction ?? _options!.Direction;
-    private IReadOnlyList<ArticleSelection> Tables => _existing?.Tables ?? _tables!.SelectedArticles;
+    private IReadOnlyList<ArticleSelection> Tables => _moving is not null ? _existing!.TablesFor(_moving) : _existing?.Tables ?? _tables!.SelectedArticles;
 
     private FinalAction Handover()
     {
@@ -139,7 +162,9 @@ public sealed class SyncWizard : WizardViewModel
 
         var script = new ReplicationScript(_existing is null
             ? $"Set up sync group '{GroupName}' from {server.EffectiveName}, database {database}"
-            : $"Add destinations to sync group '{_existing.Name}'");
+            : _moving is not null
+                ? $"Move a destination of sync group '{_existing.Name}'"
+                : $"Add destinations to sync group '{_existing.Name}'");
         var buildable = tables.Count == articles.Count;
         if (_existing is null && buildable)
         {
@@ -190,7 +215,7 @@ public sealed class SyncWizard : WizardViewModel
         summary.Add(new("Objects", SyncWizardHelpers.DescribeObjects(objects)));
 
         var members = new List<SyncMember>();
-        var nextIndex = _existing?.NextMemberIndex ?? 1;
+        var nextIndex = _moving?.Index ?? _existing?.NextMemberIndex ?? 1;
         var usesWindowsSignIn = SyncWizardHelpers.UsesWindowsSignIn(server);
         foreach (var item in _destinations.Selected)
         {
@@ -258,7 +283,9 @@ public sealed class SyncWizard : WizardViewModel
             }
 
             AddAccess(item.Server, info, name);
-            members.Add(new SyncMember { ServerId = item.Server.Id, Database = name, Initialization = item.Initialization, Index = nextIndex++ });
+            members.Add(_moving is not null
+                ? _moving with { ServerId = item.Server.Id, Database = name, Initialization = item.Initialization, State = SyncMemberState.Initializing }
+                : new SyncMember { ServerId = item.Server.Id, Database = name, Initialization = item.Initialization, Index = nextIndex++ });
             summary.Add(new("Destination", $"{serverName}, database {name}{(!exists ? " (created)" : string.Empty)} · " +
                 (item.Initialization == SyncInitialization.CopyData ? "all rows copied first" : "already has the data")));
         }
@@ -296,6 +323,16 @@ public sealed class SyncWizard : WizardViewModel
             }
         }
 
+        if (_moving is not null)
+        {
+            summary.Add(new("Instead of", $"{_movingName} (it keeps its tables and data, but no longer syncs)"));
+            if (twoWay)
+            {
+                checks.Add(new PrerequisiteCheck(CheckSeverity.Warning, $"Changes made at {_moving.Database} that haven't synced yet don't move",
+                    "Sync it now on the Sync page before moving it, so its latest changes reach the source first."));
+            }
+        }
+
         if (_existing is null)
         {
             summary.Add(new("Group name", GroupName));
@@ -319,7 +356,9 @@ public sealed class SyncWizard : WizardViewModel
                 RetentionDays = RetentionDays,
                 Objects = objects,
             }
-            : _existing with { Members = [.. _existing.Members, .. members] };
+            : _moving is not null
+                ? _existing with { Members = _existing.Members.Select(m => m.Id == _moving.Id && members.Count == 1 ? members[0] : m).ToList() }
+                : _existing with { Members = [.. _existing.Members, .. members] };
         return new ReviewContent(summary, script, checks);
     }
 
@@ -600,7 +639,9 @@ public sealed partial class SyncOptionsStep : WizardStep
             "The source and every destination accept changes, and the source passes each one on to the others. For branch offices or apps that write in several places."),
     ];
 
-    public IReadOnlyList<Choice<SyncConflictPolicy>> ConflictPolicies { get; } =
+    public IReadOnlyList<Choice<SyncConflictPolicy>> ConflictPolicies => ConflictPolicyChoices;
+
+    public static IReadOnlyList<Choice<SyncConflictPolicy>> ConflictPolicyChoices { get; } =
     [
         new(SyncConflictPolicy.SourceWins, SyncConflictPolicy.SourceWins.DisplayName(),
             "Recommended. Every losing change is kept in the conflict list, where you can review it."),
@@ -751,17 +792,22 @@ public sealed partial class SyncDestinationItem(ServerRegistration server, Actio
 }
 
 /// <summary>The databases that receive the tables.</summary>
+/// <param name="moving">When moving a destination: the one that moves. Then exactly one new database is chosen.</param>
 public sealed partial class SyncDestinationsStep(
     WizardContext context,
     Func<ServerRegistration> source,
     Func<string> sourceDatabase,
     Func<SyncDirection> direction,
-    SyncGroup? existing) : WizardStep
+    SyncGroup? existing,
+    SyncMember? moving = null) : WizardStep
 {
     private (Guid, string)? _builtFor;
 
-    public override string Title => "Destinations";
-    public override string Description => "Choose the servers that receive the tables, and the database on each one.";
+    public override string Title => moving is null ? "Destinations" : "New database";
+
+    public override string Description => moving is null
+        ? "Choose the servers that receive the tables, and the database on each one."
+        : "Choose the server and the database this destination moves to.";
 
     public ObservableCollection<SyncDestinationItem> Items { get; } = [];
 
@@ -802,7 +848,21 @@ public sealed partial class SyncDestinationsStep(
             };
             item.PropertyChanged += async (_, e) =>
             {
-                if (e.PropertyName == nameof(SyncDestinationItem.IsSelected) && item.IsSelected && item.Info is null && !item.IsChecking)
+                if (e.PropertyName != nameof(SyncDestinationItem.IsSelected) || !item.IsSelected)
+                {
+                    return;
+                }
+
+                if (moving is not null)
+                {
+                    // A destination moves to one place.
+                    foreach (var other in Items.Where(i => i != item && i.IsSelected))
+                    {
+                        other.IsSelected = false;
+                    }
+                }
+
+                if (item.Info is null && !item.IsChecking)
                 {
                     await CheckAsync(item);
                 }
@@ -855,7 +915,8 @@ public sealed partial class SyncDestinationsStep(
         var selected = Selected;
         if (selected.Count == 0)
         {
-            return existing is null ? "Select at least one destination." : "Select at least one new destination.";
+            return moving is not null ? "Select the server this destination moves to."
+                : existing is null ? "Select at least one destination." : "Select at least one new destination.";
         }
 
         foreach (var item in selected)
@@ -882,9 +943,11 @@ public sealed partial class SyncDestinationsStep(
                 return $"{name}: the source database can't also be a destination. Choose a different database name.";
             }
 
-            if (existing?.Members.Any(m => m.ServerId == item.Server.Id && string.Equals(m.Database, database, StringComparison.OrdinalIgnoreCase)) == true)
+            if (existing?.Members.FirstOrDefault(m => m.ServerId == item.Server.Id && string.Equals(m.Database, database, StringComparison.OrdinalIgnoreCase)) is { } taken)
             {
-                return $"{name}: {database} is already a destination of this group.";
+                return taken.Id == moving?.Id
+                    ? $"{name}: this destination is in {database} now. Choose another database."
+                    : $"{name}: {database} is already a destination of this group.";
             }
         }
 

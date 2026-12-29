@@ -97,11 +97,35 @@ public sealed class SyncAgentIntegrationTests(SqlServerFixture sql)
                 Assert.Equal(5, restored.Members[0].RowsToMember);
                 Assert.Equal(server.Address, Assert.Single(status.Servers).Address);
 
-                // Adding a table copies everything again, with the new table.
+                // Adding a table copies just that table, on the next run.
                 group = group with { Tables = [.. group.Tables, new ArticleSelection("dbo", "Notes")] };
                 await client.SaveGroupAsync(group, [server.WithoutPassword()]);
-                await WaitForAsync(client, group, s => s.State == SyncMemberState.Ready && !s.IsRunning && s.RowsToMember == 5 + 6, "the new copy");
+                await WaitForAsync(client, group, s => s.State == SyncMemberState.Ready && !s.IsRunning && s.RowsToMember == 5 + 1, "the new table");
                 Assert.Equal(1, await sql.CountRowsAsync(destination, "dbo.Notes"));
+                var added = (await client.GetHistoryAsync(group.Id))[0];
+                Assert.Equal(SyncRunKind.Sync, added.Kind);
+                Assert.Equal(["Copied dbo.Notes, which was added to the group"], added.TableChanges);
+
+                // One destination can be paused on its own, and follow a schedule of its own.
+                group = group with { Members = [member with { IsPaused = true, IntervalSeconds = 3600 }] };
+                await client.SaveGroupAsync(group, []);
+                var refusedMember = await Assert.ThrowsAsync<AgentRequestException>(() => client.SyncNowAsync(group.Id, member.Id));
+                Assert.Contains("paused", refusedMember.Message);
+                await client.SyncNowAsync(group.Id); // Skips the paused destination.
+                var paused = await WaitForAsync(client, group, s => !s.IsRunning, "the paused destination");
+                Assert.Null(paused.NextRunUtc);
+                group = group with { Members = [member with { IntervalSeconds = 3600 }] };
+                await client.SaveGroupAsync(group, []);
+                await WaitForAsync(client, group, s => !s.IsRunning && s.NextRunUtc > DateTimeOffset.UtcNow.AddMinutes(30), "the destination's own schedule");
+
+                // A destination moved to another database gets its first copy there.
+                await sql.ExecAsync($"CREATE DATABASE {TSql.QuoteName(destination + "2")};");
+                group = group with { Members = [member with { Database = destination + "2" }] };
+                await client.SaveGroupAsync(group, []);
+                await WaitForAsync(client, group, s => s.State == SyncMemberState.Ready && !s.IsRunning && s.RowsToMember == 5 + 1, "the copy to the new database");
+                Assert.Equal(5, await sql.CountRowsAsync(destination + "2", "dbo.Items"));
+                Assert.Equal(1, await sql.CountRowsAsync(destination + "2", "dbo.Notes"));
+                member = group.Members[0];
 
                 // The user can ask for a new copy too.
                 await client.ReinitializeAsync(group.Id, member.Id, recreateTables: false);
@@ -130,6 +154,7 @@ public sealed class SyncAgentIntegrationTests(SqlServerFixture sql)
         }
         finally
         {
+            await sql.DropDatabaseAsync(destination + "2");
             await sql.DropDatabaseAsync(destination);
             await sql.DropDatabaseAsync(source);
             if (Directory.Exists(folder))
