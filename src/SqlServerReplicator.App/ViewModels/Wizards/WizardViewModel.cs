@@ -205,6 +205,9 @@ public abstract partial class WizardStep : ObservableObject
     public abstract string Title { get; }
     public virtual string Description => string.Empty;
 
+    /// <summary>What screen readers hear for the step in the wizard's list of steps, which has no name of its own.</summary>
+    public override string ToString() => $"Step {Number}: {Title}";
+
     [ObservableProperty]
     private int _number;
 

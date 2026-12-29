@@ -107,18 +107,7 @@ internal static class ServiceInstaller
         }
 
         // Copy the agent's files to Program Files, which only administrators can change.
-        var from = Path.GetFullPath(AppContext.BaseDirectory);
-        var to = Path.GetFullPath(InstallFolder + Path.DirectorySeparatorChar);
-        if (!string.Equals(from, to, StringComparison.OrdinalIgnoreCase))
-        {
-            Directory.CreateDirectory(to);
-            foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
-            {
-                var target = Path.Combine(to, Path.GetRelativePath(from, file));
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.Copy(file, target, overwrite: true);
-            }
-        }
+        CopyFolder(AppContext.BaseDirectory, InstallFolder);
 
         AgentHost.SecureDataFolder(data);
         var settings = AgentSettings.Read(data);
@@ -158,6 +147,56 @@ internal static class ServiceInstaller
             ? (0, $"{AgentProtocol.ServiceDisplayName} is installed and running.")
             : (0, $"{AgentProtocol.ServiceDisplayName} is installed and running. It's managed through {join.Database} on {join.Address} as " +
                   $"'{join.Name}'. Delete the agent package now: it holds the agent's key.");
+    }
+
+    /// <summary>
+    /// Makes <paramref name="to"/> hold exactly the files of <paramref name="from"/>: copies them, then deletes what an
+    /// older version left behind. Leftovers aren't harmless: a version that shipped its own .NET runtime leaves
+    /// hostfxr.dll, and a version that uses the computer's runtime then takes itself for self-contained and won't
+    /// start. The folder holds only the agent's program files; its data is in ProgramData. Nothing is deleted when
+    /// one folder is inside the other.
+    /// </summary>
+    internal static void CopyFolder(string from, string to)
+    {
+        from = Path.GetFullPath(from).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        to = Path.GetFullPath(to).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (string.Equals(from, to, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        Directory.CreateDirectory(to);
+        var files = Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(from, f)).ToList();
+        foreach (var file in files)
+        {
+            var target = Path.Combine(to, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(Path.Combine(from, file), target, overwrite: true);
+        }
+
+        if (from.StartsWith(to, StringComparison.OrdinalIgnoreCase) || to.StartsWith(from, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var keep = new HashSet<string>(files, StringComparer.OrdinalIgnoreCase);
+        foreach (var old in Directory.EnumerateFiles(to, "*", SearchOption.AllDirectories).ToList())
+        {
+            if (!keep.Contains(Path.GetRelativePath(to, old)))
+            {
+                File.SetAttributes(old, FileAttributes.Normal);
+                File.Delete(old);
+            }
+        }
+
+        // Deepest first, so a folder emptied by deleting its subfolders goes too.
+        foreach (var folder in Directory.EnumerateDirectories(to, "*", SearchOption.AllDirectories).OrderByDescending(d => d.Length).ToList())
+        {
+            if (!Directory.EnumerateFileSystemEntries(folder).Any())
+            {
+                Directory.Delete(folder);
+            }
+        }
     }
 
     /// <summary>How many sync groups the agent on this computer has.</summary>

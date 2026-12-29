@@ -93,6 +93,11 @@ internal static class AccessibleNames
             {
                 AutomationProperties.SetLabeledBy(control, title);
             }
+            else if (control.Content is null && CardTitle(field) is { } cardTitle)
+            {
+                // A switch on a settings card has no text of its own: it's named by the card's title ("Start with Windows").
+                AutomationProperties.SetLabeledBy(control, cardTitle);
+            }
         }
         else if (field.TemplatedParent is ComboBox combo)
         {
@@ -107,6 +112,30 @@ internal static class AccessibleNames
         {
             AutomationProperties.SetName(field, placeholder);
         }
+    }
+
+    /// <summary>
+    /// The title of the card a control sits on: the first text of its header. The control may be the card's content,
+    /// next to other controls in a panel there, or in the header of a card that expands.
+    /// </summary>
+    private static TextBlock? CardTitle(FrameworkElement field)
+    {
+        var parent = LogicalTreeHelper.GetParent(field);
+        for (var depth = 0; parent is not null && depth < 3; depth++, parent = LogicalTreeHelper.GetParent(parent))
+        {
+            var header = parent switch
+            {
+                Wpf.Ui.Controls.CardControl card => card.Header,
+                Wpf.Ui.Controls.CardExpander expander => expander.Header,
+                _ => null,
+            };
+            if (header is DependencyObject element)
+            {
+                return element as TextBlock ?? FirstText(element);
+            }
+        }
+
+        return null;
     }
 
     private static TextBlock? FirstText(DependencyObject parent)

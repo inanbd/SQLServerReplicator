@@ -9,6 +9,8 @@
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
     <RootNamespace>SqlServerReplicator.App</RootNamespace>
     <AssemblyName>SqlServerReplicator</AssemblyName>
+    <!-- The file description: Windows shows it on notifications and in Task Manager when the app isn't started from its shortcut (at sign-in, say). -->
+    <AssemblyTitle>SQL Server Replicator</AssemblyTitle>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <!-- Program.Main lets Velopack handle install and update steps before the app starts. -->
