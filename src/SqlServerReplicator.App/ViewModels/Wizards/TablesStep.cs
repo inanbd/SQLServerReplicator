@@ -1,4 +1,4 @@
-using System.ComponentModel;
+﻿using System.ComponentModel;
 using System.Windows.Data;
 using SqlServerReplicator.Core.Capabilities;
 using SqlServerReplicator.Core.Scripting;
@@ -330,6 +330,9 @@ public sealed partial class ColumnChoice : ObservableObject
 
     public ColumnInfo Column { get; }
     public string Name => Column.Name;
+
+    /// <summary>What screen readers hear for the column in its list.</summary>
+    public override string ToString() => Name;
 
     public string Detail => string.Join(" · ", new[]
     {

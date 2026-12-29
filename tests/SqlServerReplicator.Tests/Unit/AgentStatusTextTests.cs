@@ -44,7 +44,7 @@ public sealed class AgentStatusTextTests
     [Fact]
     public void Paused_and_waiting_destinations_are_neither_good_nor_bad()
     {
-        Assert.Equal(HealthLevel.Unknown, AgentStatusText.Health(Group(paused: true), Member(SyncMemberState.Ready, failures: 3)));
+        Assert.Equal(HealthLevel.Paused, AgentStatusText.Health(Group(paused: true), Member(SyncMemberState.Ready, failures: 3)));
         Assert.Equal("Paused", AgentStatusText.State(Group(paused: true), Member(SyncMemberState.Ready)));
         Assert.Equal(HealthLevel.Unknown, AgentStatusText.Health(Group(), Member(SyncMemberState.Initializing)));
         Assert.Equal("Waiting for its first copy", AgentStatusText.State(Group(), Member(SyncMemberState.Initializing)));

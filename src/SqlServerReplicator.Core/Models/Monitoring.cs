@@ -18,10 +18,23 @@ public enum HealthLevel
     Warning,
     Error,
     Unknown,
+
+    /// <summary>Paused on purpose: neither good nor bad, like <see cref="Unknown"/>, but shown as paused.</summary>
+    Paused,
 }
 
 public static class MonitorText
 {
+    /// <summary>The words on a health badge, for screen readers.</summary>
+    public static string Describe(this HealthLevel health) => health switch
+    {
+        HealthLevel.Healthy => "Healthy",
+        HealthLevel.Warning => "Needs attention",
+        HealthLevel.Error => "Error",
+        HealthLevel.Paused => "Paused",
+        _ => "Not started",
+    };
+
     public static string Describe(this AgentRunState state) => state switch
     {
         AgentRunState.Started => "Starting",

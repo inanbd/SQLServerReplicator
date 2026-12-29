@@ -115,7 +115,7 @@ public class SyncGroupEditTests
         var member = new SyncMember { ServerId = Guid.NewGuid(), Database = "Branch", IsPaused = true };
         var group = Group(members: member);
         var report = new AgentMemberStatus { MemberId = member.Id, State = SyncMemberState.Ready, ConsecutiveFailures = 3 };
-        Assert.Equal(HealthLevel.Unknown, AgentStatusText.Health(group, report));
+        Assert.Equal(HealthLevel.Paused, AgentStatusText.Health(group, report));
         Assert.Equal("Paused (this destination only)", AgentStatusText.State(group, report));
         Assert.Equal("Paused", AgentStatusText.State(group with { IsPaused = true }, report));
     }

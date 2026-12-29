@@ -157,6 +157,9 @@ public sealed class SyncRunRow(SyncRunResult run)
     public string TableChangesText { get; } = string.Join(Environment.NewLine, run.TableChanges ?? []);
 
     public string Duration { get; } = $"{run.Duration.TotalSeconds:0.0} s";
+
+    /// <summary>What a screen reader says for the run in the history.</summary>
+    public override string ToString() => $"{KindText} {(Succeeded ? "succeeded" : "failed")}, {Time.LocalDateTime:g}: {Text}";
 }
 
 /// <summary>The Sync Engine's groups and destinations, as the Sync Agents report them, with actions.</summary>

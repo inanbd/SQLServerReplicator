@@ -1,4 +1,4 @@
-using System.ComponentModel;
+﻿using System.ComponentModel;
 using System.Windows.Data;
 using SqlServerReplicator.Core.Sync;
 
@@ -33,6 +33,9 @@ public sealed partial class SyncTablePartChoice(string title, string description
     public int Count { get; set; } = count;
 
     public string CountText => Count == 1 ? "1 on the chosen tables" : $"{Count} on the chosen tables";
+
+    /// <summary>What screen readers hear for the choice in its list.</summary>
+    public override string ToString() => $"{Title}, {CountText}";
 
     [ObservableProperty]
     private bool _isSelected = true;

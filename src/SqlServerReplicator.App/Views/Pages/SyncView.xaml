@@ -201,13 +201,15 @@
                                 <ui:Button Margin="0,0,4,0" HorizontalAlignment="Stretch" Appearance="Primary"
                                            Command="{Binding SyncNowCommand}" CommandParameter="{Binding Selected}" Content="Sync now" Icon="{ui:SymbolIcon ArrowSync24}" />
                                 <ui:Button Margin="4,0,0,0" HorizontalAlignment="Stretch" Command="{Binding PauseDestinationCommand}" CommandParameter="{Binding Selected}"
-                                           Icon="{ui:SymbolIcon Pause24}" ToolTip="Pause or resume this destination only. The group's other destinations go on.">
+                                           ToolTip="Pause or resume this destination only. The group's other destinations go on.">
                                     <ui:Button.Style>
                                         <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
                                             <Setter Property="Content" Value="Pause" />
+                                            <Setter Property="Icon" Value="{ui:SymbolIcon Pause24}" />
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding Selected.IsMemberPaused}" Value="True">
                                                     <Setter Property="Content" Value="Resume" />
+                                                    <Setter Property="Icon" Value="{ui:SymbolIcon Play24}" />
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
@@ -236,14 +238,15 @@
                             <UniformGrid Margin="0,0,0,8" Columns="2">
                                 <ui:Button Margin="0,0,4,0" HorizontalAlignment="Stretch" Command="{Binding SyncGroupNowCommand}" CommandParameter="{Binding Selected}"
                                            Content="Sync all now" Icon="{ui:SymbolIcon ArrowSync24}" />
-                                <ui:Button Margin="4,0,0,0" HorizontalAlignment="Stretch" Command="{Binding PauseCommand}" CommandParameter="{Binding Selected}"
-                                           Icon="{ui:SymbolIcon Pause24}">
+                                <ui:Button Margin="4,0,0,0" HorizontalAlignment="Stretch" Command="{Binding PauseCommand}" CommandParameter="{Binding Selected}">
                                     <ui:Button.Style>
                                         <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
                                             <Setter Property="Content" Value="Pause" />
+                                            <Setter Property="Icon" Value="{ui:SymbolIcon Pause24}" />
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding Selected.IsPaused}" Value="True">
                                                     <Setter Property="Content" Value="Resume" />
+                                                    <Setter Property="Icon" Value="{ui:SymbolIcon Play24}" />
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>

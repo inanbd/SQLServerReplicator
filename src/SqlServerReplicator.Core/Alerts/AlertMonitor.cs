@@ -113,8 +113,8 @@ public sealed class AlertMonitor
             return;
         }
 
-        // Unknown says nothing either way; anything else that isn't reported counts as working.
-        if (open is null || item.Health == HealthLevel.Unknown)
+        // Unknown and paused say nothing either way; anything else that isn't reported counts as working.
+        if (open is null || item.Health is HealthLevel.Unknown or HealthLevel.Paused)
         {
             return;
         }

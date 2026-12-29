@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using SqlServerReplicator.App.Services;
 using SqlServerReplicator.Core.Capabilities;
 using SqlServerReplicator.Core.Scripting;
@@ -269,6 +269,11 @@ public sealed class EditSyncGroupWizard : WizardViewModel
         {
             checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "Tables with a new row filter are copied again to each destination",
                 $"{WizardHelpers.DescribeNames(newRows.Select(t => t.QualifiedName).ToList())}: rows that no longer match are deleted there, and rows that now match are added. The other tables aren't copied."));
+            if (group.Objects is { ForeignKeys: true } && newRows.Where(t => t.HasRowFilter).Select(t => t.QualifiedName).ToList() is { Count: > 0 } filtered)
+            {
+                checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "Foreign keys to filtered tables are dropped at the destinations",
+                    $"Rows a foreign key to {WizardHelpers.DescribeNames(filtered)} needs may no longer be there, so the Sync Agent drops the foreign keys it copied that point at them, as for tables filtered from the start."));
+            }
         }
 
         if (newColumns.Count > 0)
@@ -373,6 +378,9 @@ public sealed partial class SyncMemberFilterItem : ObservableObject
 
     public ArticleSelection Table { get; }
     public string Name => Table.QualifiedName;
+
+    /// <summary>What screen readers hear for the table in the list of row filters.</summary>
+    public override string ToString() => Name;
     public string Original { get; }
 
     public string GroupFilterText => Table.HasRowFilter ? $"The group sends rows where {Table.RowFilter!.Trim()}" : "The group sends every row";
@@ -504,6 +512,11 @@ public sealed class EditSyncDestinationWizard : WizardViewModel
             checks.AddRange(await WizardHelpers.CheckFiltersAsync(_context, _source, _group.SourceDatabase, tables));
             checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "Tables with a new row filter are copied again to this destination on its next run",
                 "Rows that no longer match are deleted there, and rows that now match are added. The other tables and destinations aren't affected."));
+            if (_group.Objects is { ForeignKeys: true } && changed.Where(i => i.Trimmed.Length > 0).Select(i => i.Name).ToList() is { Count: > 0 } filtered)
+            {
+                checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "Foreign keys to filtered tables are dropped at this destination",
+                    $"Rows a foreign key to {WizardHelpers.DescribeNames(filtered)} needs may not be there, so the Sync Agent drops the foreign keys it copied there that point at them. The group's other destinations keep theirs."));
+            }
         }
 
         if (summary.Count == 2)

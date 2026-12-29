@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using SqlServerReplicator.App.Services;
 using SqlServerReplicator.Core.Capabilities;
 using SqlServerReplicator.Core.Scripting;
@@ -744,6 +744,9 @@ public sealed partial class SyncOptionsStep : WizardStep
 public sealed partial class SyncDestinationItem(ServerRegistration server, Action changed) : ObservableObject
 {
     public ServerRegistration Server { get; } = server;
+
+    /// <summary>What screen readers hear for the server in the list of destinations.</summary>
+    public override string ToString() => Server.EffectiveName;
 
     [ObservableProperty]
     private bool _isSelected;

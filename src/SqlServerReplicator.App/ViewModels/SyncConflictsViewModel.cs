@@ -6,7 +6,11 @@ using SqlServerReplicator.SqlServer;
 namespace SqlServerReplicator.App.ViewModels;
 
 /// <summary>A column of a losing change.</summary>
-public sealed record SyncConflictValue(string Column, string? Value);
+public sealed record SyncConflictValue(string Column, string? Value)
+{
+    /// <summary>What a screen reader says for the value, as the window shows it.</summary>
+    public override string ToString() => $"{Column}: {Value ?? "NULL"}";
+}
 
 /// <summary>A two-way sync conflict as shown in the list.</summary>
 public sealed class SyncConflictRow(SyncConflict conflict, string destination)

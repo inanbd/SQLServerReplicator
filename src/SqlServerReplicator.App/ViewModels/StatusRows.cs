@@ -61,4 +61,7 @@ public sealed class SubscriptionRow(SubscriptionStatus status)
 
     public string? ErrorText =>
         Status.LastMessage?.ErrorText ?? (Status.LastMessage?.RunStatus is AgentRunState.Failed or AgentRunState.Retrying ? Status.LastMessage.Comments : null);
+
+    /// <summary>What a screen reader says for the row in a list.</summary>
+    public override string ToString() => $"{Name}, from {Source}, {Health.Describe()}";
 }

@@ -179,6 +179,53 @@ public sealed class SyncGroupEditIntegrationTests(SqlServerFixture sql)
         }
     }
 
+    /// <summary>
+    /// Found on Windows: a destination's own row filter on a parent table made every run fail on the foreign key the
+    /// agent had copied from the child table, because the run copied the table before the objects pass dropped the key.
+    /// </summary>
+    [Fact]
+    public async Task A_destinations_own_filter_on_a_parent_table_takes_the_foreign_key_to_it_away_there()
+    {
+        sql.RequireServer();
+        var source = UniqueName("EditFk");
+        var destination = source + "_Dst";
+        try
+        {
+            var (group, member) = await SetUpAsync(source, destination, SyncDirection.OneWay);
+            await sql.ExecAsync("ALTER TABLE dbo.Orders ADD CONSTRAINT FK_Orders_Customers FOREIGN KEY (CustomerId) REFERENCES dbo.Customers (Id);", source);
+            group = group with { Tables = [Customers, Orders], Objects = SyncObjectOptions.Everything };
+            await PrepareSourceAsync(source, group.Tables, SyncDirection.OneWay);
+            var engine = new SyncEngine(sql.Connections);
+            var first = await engine.InitializeAsync(group, member, sql.Servers);
+            Assert.True(first.Succeeded, first.Error);
+            Assert.Equal(1, await sql.ScalarAsync<int>("SELECT COUNT(*) FROM sys.foreign_keys WHERE name = N'FK_Orders_Customers'", destination));
+
+            // Linus (South) has an order, and the destination now only takes the North's customers.
+            member = member with { RowFilters = [new SyncRowFilter("dbo", "Customers", "Region = 'North'")] };
+            group = group with { Members = [member] };
+            var own = await SyncAsync(engine, group, member);
+            Assert.Equal(["Copied dbo.Customers again for its new row filter"], own.TableChanges);
+            Assert.Equal(["Ada", "Grace"], await NamesAsync(destination));
+            Assert.Equal(0, await sql.ScalarAsync<int>("SELECT COUNT(*) FROM sys.foreign_keys", destination));
+            Assert.Contains(own.Objects?.Skipped ?? [], s => s.Object.Contains("FK_Orders_Customers") && s.Reason.Contains("filtered"));
+            Assert.Equal(4, await sql.CountRowsAsync(destination, "dbo.Orders"));
+
+            // Without the filter the customers come back, and so does the key.
+            member = member with { RowFilters = [] };
+            group = group with { Members = [member] };
+            var all = await SyncAsync(engine, group, member);
+            Assert.True(all.Objects is { Failed.Count: 0 }, string.Join("\n", all.Objects?.Failed ?? []));
+            Assert.Equal(["Ada", "Alan", "Grace", "Linus"], await NamesAsync(destination));
+            Assert.Equal(1, await sql.ScalarAsync<int>("SELECT COUNT(*) FROM sys.foreign_keys WHERE name = N'FK_Orders_Customers'", destination));
+            Assert.Equal(0, (await SyncAsync(engine, group, member)).ObjectsChanged);
+        }
+        finally
+        {
+            await sql.DropDatabaseAsync(destination);
+            await sql.DropDatabaseAsync(source);
+        }
+    }
+
     private async Task<SyncRunResult> SyncAsync(SyncEngine engine, SyncGroup group, SyncMember member)
     {
         var result = await engine.SyncAsync(group, member, sql.Servers);

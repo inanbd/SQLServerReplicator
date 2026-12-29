@@ -64,6 +64,23 @@ public class AlertMonitorTests
     }
 
     [Fact]
+    public void Pausing_a_failing_destination_doesnt_say_it_works_again()
+    {
+        var monitor = new AlertMonitor();
+        var options = new AlertOptions();
+        var (group, member) = (Guid.NewGuid(), Guid.NewGuid());
+        ReplicationOverview Sync(HealthLevel health) => new([], [], [], Start)
+        {
+            Syncs = [new SyncDestinationStatus(group, member, "Orders", "SQL01.Shop", "SQL02.ShopCopy", health, "Up to date", null)],
+            SyncAgent = new SyncAgentHealth(HealthLevel.Healthy, "Running"),
+        };
+
+        Assert.Single(monitor.Process(Sync(HealthLevel.Error), options, Start));
+        Assert.Empty(monitor.Process(Sync(HealthLevel.Paused), options, Start.AddMinutes(1)));
+        Assert.Equal(AlertLevel.Recovered, Assert.Single(monitor.Process(Sync(HealthLevel.Healthy), options, Start.AddMinutes(2))).Level);
+    }
+
+    [Fact]
     public void A_failure_is_reported_once_and_its_recovery_once()
     {
         var monitor = new AlertMonitor();

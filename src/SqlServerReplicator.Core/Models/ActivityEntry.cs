@@ -19,4 +19,8 @@ public sealed record ActivityEntry
 
     /// <summary>The T-SQL that ran, with passwords masked.</summary>
     public string? Script { get; init; }
+
+    /// <summary>What a screen reader says for the entry in a list: never the script or details.</summary>
+    public override string ToString() =>
+        $"{Title}, {Outcome switch { ActivityOutcome.Failed => "failed", ActivityOutcome.Cancelled => "cancelled", _ => "succeeded" }}, {Timestamp.LocalDateTime:g}";
 }

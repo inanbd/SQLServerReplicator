@@ -1097,6 +1097,7 @@
                              IsChecked="{Binding OwnSchedule, Converter={StaticResource InverseBool}}" />
                 <RadioButton Margin="0,6,0,0" Content="A schedule of its own" GroupName="DestinationSchedule" IsChecked="{Binding OwnSchedule}" />
                 <ComboBox MinWidth="260" Margin="28,6,0,0" HorizontalAlignment="Left" DisplayMemberPath="Title" ItemsSource="{Binding Intervals}"
+                          AutomationProperties.Name="Its own schedule"
                           IsEnabled="{Binding OwnSchedule}" SelectedValue="{Binding IntervalSeconds}" SelectedValuePath="Value" />
                 <TextBlock Margin="28,2,0,0" Style="{StaticResource Hint}" TextWrapping="Wrap"
                            Text="For example once an hour for a reporting copy, while the group's other destinations sync every few seconds." />

@@ -8,13 +8,13 @@ public static class AgentStatusText
 {
     /// <summary>
     /// How a destination is doing. One failed run is a warning (the next run often succeeds);
-    /// two in a row, or a destination that must be copied again, is an error. Paused groups and destinations are unknown.
+    /// two in a row, or a destination that must be copied again, is an error. Paused groups and destinations are paused.
     /// </summary>
     public static HealthLevel Health(SyncGroup group, AgentMemberStatus member)
     {
         if (IsPaused(group, member))
         {
-            return HealthLevel.Unknown;
+            return HealthLevel.Paused;
         }
 
         if (member.State == SyncMemberState.NeedsReinitialization || member.ConsecutiveFailures >= 2)

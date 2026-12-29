@@ -3,7 +3,11 @@ using SqlServerReplicator.Core.Abstractions;
 
 namespace SqlServerReplicator.App.ViewModels;
 
-public sealed record AttentionItem(HealthLevel Health, string Title, string Detail, PageKind Page);
+public sealed record AttentionItem(HealthLevel Health, string Title, string Detail, PageKind Page)
+{
+    /// <summary>What a screen reader says for the item.</summary>
+    public override string ToString() => $"{Title}. {Detail}";
+}
 
 /// <summary>The home page: overall health, things that need attention, and the main actions.</summary>
 public sealed partial class DashboardViewModel : ObservableObject, IPageViewModel

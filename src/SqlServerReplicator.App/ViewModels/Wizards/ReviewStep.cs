@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Windows;
 using SqlServerReplicator.App.Services;
 using SqlServerReplicator.Core.Capabilities;
@@ -6,7 +6,11 @@ using SqlServerReplicator.Core.Scripting;
 
 namespace SqlServerReplicator.App.ViewModels.Wizards;
 
-public sealed record SummaryItem(string Label, string Value);
+public sealed record SummaryItem(string Label, string Value)
+{
+    /// <summary>What screen readers hear for the line in the summary.</summary>
+    public override string ToString() => $"{Label}: {Value}";
+}
 
 public sealed record ReviewContent(IReadOnlyList<SummaryItem> Summary, ReplicationScript Script, IReadOnlyList<PrerequisiteCheck> Checks);
 

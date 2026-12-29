@@ -147,7 +147,7 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         }
 
         // Kept tables get the source's columns; the copy fills them all in.
-        var columns = await ReconcileAsync(target, group, member, plans, copying: true, fresh: recreateTables, cancellationToken);
+        var columns = await ReconcileAsync(source, target, group, member, plans, copying: true, fresh: recreateTables, cancellationToken);
         var identity = await CheckMemberTablesAsync(target, member, plans, cancellationToken);
 
         await using var sourceTx = (SqlTransaction)await source.BeginTransactionAsync(IsolationLevel.Snapshot, cancellationToken);
@@ -196,7 +196,7 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
             await ExecAsync(source, null, SyncSql.CreateConflictTable, cancellationToken);
         }
 
-        var columns = await ReconcileAsync(target, group, member, plans, copying: true, fresh: false, cancellationToken);
+        var columns = await ReconcileAsync(source, target, group, member, plans, copying: true, fresh: false, cancellationToken);
         await CheckMemberTablesAsync(target, member, plans, cancellationToken);
         var version = await ReadVersionAsync(source, null, plans, atMember: false, group.SourceDatabase, last: null, cancellationToken);
         await WriteStateAsync(target, null, group.Id, member.Id, SyncSql.FromSource, version, 0, cancellationToken);
@@ -238,7 +238,7 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         await using var target = await OpenAsync(servers, member.ServerId, member.Database, "destination", cancellationToken);
         var last = await ReadStateAsync(target, null, group.Id, member.Id, SyncSql.FromSource, cancellationToken)
                    ?? throw NotCopiedYet(member);
-        var columns = await ReconcileAsync(target, group, member, plans, copying: false, fresh: false, cancellationToken);
+        var columns = await ReconcileAsync(source, target, group, member, plans, copying: false, fresh: false, cancellationToken);
         var identity = await CheckMemberTablesAsync(target, member, plans, cancellationToken);
 
         var copied = columns.CopiedIndexes;
@@ -286,7 +286,7 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         var plans = await LoadPlansAsync(source, group, member, cancellationToken);
         await using var target = await OpenAsync(servers, member.ServerId, member.Database, "destination", cancellationToken);
         _ = await ReadStateAsync(target, null, group.Id, member.Id, SyncSql.FromSource, cancellationToken) ?? throw NotCopiedYet(member);
-        var columns = await ReconcileAsync(target, group, member, plans, copying: false, fresh: false, cancellationToken);
+        var columns = await ReconcileAsync(source, target, group, member, plans, copying: false, fresh: false, cancellationToken);
         var identity = await CheckMemberTablesAsync(target, member, plans, cancellationToken);
         var copied = columns.CopiedIndexes;
 
@@ -621,8 +621,8 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
     /// row anyway, so nothing needs filling in; <paramref name="fresh"/>: the tables were just created
     /// from the source's, so what was recorded about them no longer applies.
     /// </summary>
-    private static async Task<ColumnWork> ReconcileAsync(
-        SqlConnection target, SyncGroup group, SyncMember member, IReadOnlyList<SyncTablePlan> plans, bool copying, bool fresh, CancellationToken cancellationToken)
+    private async Task<ColumnWork> ReconcileAsync(
+        SqlConnection source, SqlConnection target, SyncGroup group, SyncMember member, IReadOnlyList<SyncTablePlan> plans, bool copying, bool fresh, CancellationToken cancellationToken)
     {
         await ExecAsync(target, null, SyncSql.AddColumnRecord, cancellationToken);
         string? recorded;
@@ -637,10 +637,14 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         var destinations = await SyncSchemaReader.ReadAsync(target, names, cancellationToken: cancellationToken);
 
         // Tables added to the group, given a new row filter or gone at the destination are copied whole
-        // by this run; the ones that don't exist yet are created first.
+        // by this run; the ones that don't exist yet are created first. As before a first copy, the foreign keys,
+        // check constraints and schema-bound modules the agent made on them go first: a destination's own filter on
+        // a parent table would otherwise make its deletes fail on the key from a child table, run after run. The
+        // objects pass after the run, which copies force, makes them again where they still apply.
         var copies = copying ? [] : SyncTableRefresh.Find(plans, known, destinations);
         if (copies.Count > 0)
         {
+            await _objects.PrepareForCopyAsync(source, target, group, member, copies.Select(c => c.Plan).ToList(), cancellationToken);
             await PrepareMemberAsync(target, group, member, copies.Select(c => c.Plan).ToList(), recreateTables: false, cancellationToken);
             destinations = await SyncSchemaReader.ReadAsync(target, names, cancellationToken: cancellationToken);
         }

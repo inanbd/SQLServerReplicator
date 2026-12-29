@@ -30,6 +30,9 @@ public sealed record AgentHistoryEntry(
 
     /// <summary>The message to show: the error when there is one, otherwise the agent's comment.</summary>
     public string Message => !string.IsNullOrWhiteSpace(ErrorText) ? ErrorText! : Comments ?? string.Empty;
+
+    /// <summary>What a screen reader says for the entry in a history list.</summary>
+    public override string ToString() => $"{StatusText}, {Time:g}: {Message}";
 }
 
 /// <summary>Commands waiting at the distributor for a transactional subscription.</summary>
@@ -138,4 +141,8 @@ public sealed record TracerTokenResult(int TokenId, int? DistributorLatencySecon
 }
 
 /// <summary>One leg of a tracer token's trip.</summary>
-public sealed record TracerTokenStep(string Label, string Value, bool HasArrived);
+public sealed record TracerTokenStep(string Label, string Value, bool HasArrived)
+{
+    /// <summary>What a screen reader says for the step.</summary>
+    public override string ToString() => $"{Label}: {Value}";
+}

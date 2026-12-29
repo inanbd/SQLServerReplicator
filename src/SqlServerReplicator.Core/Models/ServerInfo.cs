@@ -54,6 +54,10 @@ public sealed record DatabaseInfo(
     public bool IsOnline => string.Equals(State, "ONLINE", StringComparison.OrdinalIgnoreCase);
     public bool IsUserDatabase => !IsSystem && !IsDistributor;
     public bool HasAnyPublication => IsPublished || IsMergePublished;
+
+    /// <summary>What a screen reader says for the database in a list: what the row shows.</summary>
+    public override string ToString() =>
+        Name + (HasAnyPublication ? ", published" : string.Empty) + (IsSubscribed ? ", subscriber" : string.Empty) + $", {RecoveryModel}, {State}";
 }
 
 /// <summary>Everything the app learns about a SQL Server instance when it connects.</summary>

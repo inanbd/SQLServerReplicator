@@ -1,4 +1,4 @@
-using SqlServerReplicator.Core.Models;
+﻿using SqlServerReplicator.Core.Models;
 using SqlServerReplicator.Core.Scripting;
 
 namespace SqlServerReplicator.Core.Capabilities;
@@ -16,6 +16,11 @@ public enum CheckSeverity
 public sealed record PrerequisiteCheck(CheckSeverity Severity, string Title, string? Detail = null, ScriptStep? Fix = null)
 {
     public bool IsBlocking => Severity == CheckSeverity.Blocker;
+
+    /// <summary>What screen readers hear for the check in a list (the severity shows as an icon).</summary>
+    public override string ToString() =>
+        (Severity switch { CheckSeverity.Blocker => "Must be fixed: ", CheckSeverity.Warning => "Warning: ", _ => string.Empty }) +
+        Title + (string.IsNullOrWhiteSpace(Detail) ? string.Empty : ". " + Detail);
 }
 
 /// <summary>Checks a server and database before replication is set up.</summary>

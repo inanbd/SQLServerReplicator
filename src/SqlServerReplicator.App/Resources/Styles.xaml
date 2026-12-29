@@ -129,6 +129,12 @@
                 <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource SystemFillColorNeutralBrush}" />
                 <Setter TargetName="Label" Property="Text" Value="Not started" />
             </DataTrigger>
+            <DataTrigger Binding="{Binding}" Value="{x:Static models:HealthLevel.Paused}">
+                <Setter TargetName="Pill" Property="Background" Value="{DynamicResource SystemFillColorNeutralBackgroundBrush}" />
+                <Setter TargetName="Icon" Property="Symbol" Value="PauseCircle24" />
+                <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource SystemFillColorNeutralBrush}" />
+                <Setter TargetName="Label" Property="Text" Value="Paused" />
+            </DataTrigger>
         </DataTemplate.Triggers>
     </DataTemplate>
 
