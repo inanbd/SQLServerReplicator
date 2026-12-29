@@ -361,14 +361,15 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <Grid Margin="0,0,0,10">
+                <!--  The search box gives up room first when the filter panel is open, so the buttons stay whole.  -->
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="240" />
+                    <ColumnDefinition Width="2*" MinWidth="120" MaxWidth="240" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <ui:TextBox Icon="{ui:SymbolIcon Search24}" PlaceholderText="Filter tables" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" />
                 <TextBlock Grid.Column="1" Margin="16,0" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding CountText}"
-                           TextTrimming="CharacterEllipsis" />
+                           TextTrimming="CharacterEllipsis" ToolTip="{Binding CountText}" />
                 <StackPanel Grid.Column="2" Orientation="Horizontal">
                     <ui:Button Margin="0,0,8,0" Command="{Binding SelectAllCommand}" Content="Select all" />
                     <ui:Button Command="{Binding SelectNoneCommand}" Content="Select none" />
@@ -376,7 +377,7 @@
             </Grid>
             <Border Grid.Row="1" Padding="4" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1" CornerRadius="6">
-                <ListBox Background="Transparent" BorderThickness="0" ItemsSource="{Binding View}" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                <ListBox Background="Transparent" BorderThickness="0" Grid.IsSharedSizeScope="True" ItemsSource="{Binding View}" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          VirtualizingPanel.IsVirtualizing="True">
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="ListBoxItem">
@@ -395,10 +396,11 @@
                     <ListBox.ItemTemplate>
                         <DataTemplate DataType="{x:Type w:TableItem}">
                             <Grid>
+                                <!--  The row counts take only the room they need (the same in every row), leaving the rest to the names.  -->
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="100" />
+                                    <ColumnDefinition Width="Auto" MinWidth="56" SharedSizeGroup="TableRows" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
                                     <CheckBox Content="{Binding Name}" IsChecked="{Binding IsSelected}" IsEnabled="{Binding CanToggle}" />
@@ -1158,21 +1160,24 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <Grid Margin="0,0,0,8">
+                        <!--  The search box gives up room first, so the buttons stay whole beside the panel on the right.  -->
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="220" />
+                            <ColumnDefinition Width="2*" MinWidth="96" MaxWidth="220" />
                             <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <ui:TextBox Icon="{ui:SymbolIcon Search24}" PlaceholderText="Filter objects" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" />
-                        <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal">
-                            <ui:Button Margin="0,0,8,0" Command="{Binding SelectRelatedCommand}" Content="Select related"
-                                       ToolTip="Tick the objects that use the chosen tables, and what those objects and the tables need." />
+                        <StackPanel Grid.Column="2" Margin="8,0,0,0" Orientation="Horizontal">
                             <ui:Button Margin="0,0,8,0" Command="{Binding SelectAllCommand}" Content="Select all" />
                             <ui:Button Command="{Binding SelectNoneCommand}" Content="Select none" />
                         </StackPanel>
                     </Grid>
                     <DockPanel Grid.Row="1" Margin="0,0,0,8">
                         <CheckBox DockPanel.Dock="Right" Content="Only related" IsChecked="{Binding ShowRelatedOnly}" />
-                        <TextBlock VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding CountText}" TextTrimming="CharacterEllipsis" />
+                        <ui:Button Margin="8,0,12,0" DockPanel.Dock="Right" Command="{Binding SelectRelatedCommand}" Content="Select related"
+                                   ToolTip="Tick the objects that use the chosen tables, and what those objects and the tables need." />
+                        <TextBlock VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding CountText}" TextTrimming="CharacterEllipsis"
+                                   ToolTip="{Binding CountText}" />
                     </DockPanel>
                     <Border Grid.Row="2" Padding="4" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                             BorderThickness="1" CornerRadius="6">
@@ -1226,28 +1231,31 @@
                 </Grid>
 
                 <Border Grid.Column="1" Margin="16,0,0,0" Padding="16" VerticalAlignment="Top" Style="{StaticResource Panel}">
-                    <StackPanel>
-                        <TextBlock Style="{StaticResource SectionTitle}" Text="With the tables" />
-                        <ItemsControl ItemsSource="{Binding Parts}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate DataType="{x:Type w:SyncTablePartChoice}">
-                                    <StackPanel Margin="0,0,0,12">
-                                        <CheckBox IsChecked="{Binding IsSelected}">
-                                            <StackPanel>
-                                                <TextBlock Text="{Binding Title}" />
-                                                <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding CountText}" />
-                                            </StackPanel>
-                                        </CheckBox>
-                                        <TextBlock Margin="28,2,0,0" Style="{StaticResource Hint}" Text="{Binding Description}" TextWrapping="Wrap"
-                                                   Visibility="{Binding Description, Converter={StaticResource EmptyToCollapsed}}" />
-                                    </StackPanel>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                        <TextBlock Margin="28,-8,0,0" Style="{StaticResource Hint}" Text="{Binding TriggerNote}" TextWrapping="Wrap" />
-                        <TextBlock Margin="0,16,0,0" Style="{StaticResource Hint}" TextWrapping="Wrap"
-                                   Text="Objects are kept up to date: changes at the source reach the destinations on the next sync, and objects dropped at the source are dropped there too, if the Sync Agent made them." />
-                    </StackPanel>
+                    <!--  Scrolls rather than cutting its last lines off when the window isn't tall enough.  -->
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="With the tables" />
+                            <ItemsControl ItemsSource="{Binding Parts}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type w:SyncTablePartChoice}">
+                                        <StackPanel Margin="0,0,0,12">
+                                            <CheckBox IsChecked="{Binding IsSelected}">
+                                                <StackPanel>
+                                                    <TextBlock Text="{Binding Title}" />
+                                                    <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding CountText}" />
+                                                </StackPanel>
+                                            </CheckBox>
+                                            <TextBlock Margin="28,2,0,0" Style="{StaticResource Hint}" Text="{Binding Description}" TextWrapping="Wrap"
+                                                       Visibility="{Binding Description, Converter={StaticResource EmptyToCollapsed}}" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Margin="28,-8,0,0" Style="{StaticResource Hint}" Text="{Binding TriggerNote}" TextWrapping="Wrap" />
+                            <TextBlock Margin="0,16,0,0" Style="{StaticResource Hint}" TextWrapping="Wrap"
+                                       Text="Objects are kept up to date: changes at the source reach the destinations on the next sync, and objects dropped at the source are dropped there too, if the Sync Agent made them." />
+                        </StackPanel>
+                    </ScrollViewer>
                 </Border>
             </Grid>
         </Grid>
