@@ -142,14 +142,18 @@ public sealed class SyncIntegrationTests(SqlServerFixture sql)
             Assert.True(idle.Succeeded, idle.Error);
             Assert.Equal(0, idle.RowsToMember);
 
-            // A column added at the source: the run says the destination must be copied again, and a copy with the tables recreated fixes it.
-            await sql.ExecAsync("ALTER TABLE dbo.Places ADD Extra int NULL;", source);
+            // A column added at the source: the next run adds it at the destination and fills it in.
+            await sql.ExecAsync("ALTER TABLE dbo.Places ADD Extra int NOT NULL CONSTRAINT DF_Places_Extra DEFAULT 7;", source);
             var drift = await engine.SyncAsync(group, member, sql.Servers);
-            Assert.False(drift.Succeeded);
-            Assert.True(drift.NeedsReinitialization, drift.Error);
-            Assert.Contains("Extra", drift.Error);
+            Assert.True(drift.Succeeded, drift.Error);
+            Assert.Contains("Added column Extra to dbo.Places", drift.TableChanges);
+            Assert.Equal(0, await sql.ScalarAsync<int>("SELECT COUNT(*) FROM dbo.Places WHERE Extra IS NULL OR Extra <> 7", destination));
+            await AssertInSyncAsync(source, destination);
+
+            // A copy with the tables recreated still works and leaves nothing to change.
             var recreated = await engine.InitializeAsync(group, member, sql.Servers, recreateTables: true);
             Assert.True(recreated.Succeeded, recreated.Error);
+            Assert.Empty(recreated.TableChanges);
             Assert.Equal(1, await sql.ScalarAsync<int>("SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.Places') AND name = N'Extra'", destination));
             await AssertInSyncAsync(source, destination);
 

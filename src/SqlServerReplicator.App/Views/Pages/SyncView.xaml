@@ -240,7 +240,7 @@
                     <Border Margin="0,12,0,0" Style="{StaticResource Panel}">
                         <StackPanel>
                             <TextBlock Style="{StaticResource SectionTitle}" Text="Recent runs" />
-                            <TextBlock Style="{StaticResource Hint}" Text="Runs that copied data, moved changes or failed. Runs with nothing to do aren't listed." />
+                            <TextBlock Style="{StaticResource Hint}" Text="Runs that copied data, moved changes, changed tables or failed. Runs with nothing to do aren't listed." />
                             <TextBlock Margin="0,4,0,0" Style="{StaticResource Hint}" Text="Reading the history…"
                                        Visibility="{Binding IsLoadingHistory, Converter={StaticResource BoolToVisibility}}" />
                             <TextBlock Foreground="{DynamicResource SystemFillColorCriticalBrush}" Text="{Binding HistoryError}" TextWrapping="Wrap"
@@ -257,7 +257,11 @@
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Time, Converter={StaticResource RelativeTime}}" />
                                             <TextBlock Grid.Column="1" Text="{Binding KindText}" />
-                                            <TextBlock x:Name="Message" Grid.Column="2" FontSize="12" Text="{Binding Text}" TextWrapping="Wrap" />
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock x:Name="Message" FontSize="12" Text="{Binding Text}" TextWrapping="Wrap" />
+                                                <TextBlock Margin="0,2,0,0" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding TableChangesText}"
+                                                           TextWrapping="Wrap" Visibility="{Binding TableChangesText, Converter={StaticResource EmptyToCollapsed}}" />
+                                            </StackPanel>
                                             <TextBlock Grid.Column="3" Margin="8,0,0,0" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Duration}" />
                                         </Grid>
                                         <DataTemplate.Triggers>

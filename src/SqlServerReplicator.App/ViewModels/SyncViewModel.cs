@@ -139,6 +139,9 @@ public sealed class SyncRunRow(SyncRunResult run)
               (run.Conflicts > 0 ? $", {run.Conflicts} conflict(s)" : string.Empty)
           + (run.ObjectsChanged > 0 ? $", {run.ObjectsChanged} object(s) updated" : string.Empty);
 
+    /// <summary>The table changes that followed the source's column changes, one per line.</summary>
+    public string TableChangesText { get; } = string.Join(Environment.NewLine, run.TableChanges ?? []);
+
     public string Duration { get; } = $"{run.Duration.TotalSeconds:0.0} s";
 }
 
@@ -370,7 +373,7 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
         }
 
         var message = recreateTables
-            ? $"The tables in {row.Member.Database} are dropped, created again from the source's current definitions, and all rows are copied. Use this after columns changed at the source."
+            ? $"The tables in {row.Member.Database} are dropped, created again from the source's current definitions, and all rows are copied. Column changes at the source are normally followed without this; use it when a run says the tables must be recreated (for example after the primary key changed)."
             : $"All rows in the synced tables of {row.Member.Database} are replaced with the source's. Use this to recover from errors or data differences.";
         if (row.IsTwoWay)
         {

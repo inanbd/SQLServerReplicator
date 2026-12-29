@@ -9,6 +9,9 @@ public sealed record SyncColumn
 {
     public required string Name { get; init; }
 
+    /// <summary><c>sys.columns.column_id</c>. It stays the same when the column is renamed.</summary>
+    public int ColumnId { get; init; }
+
     /// <summary>The system type (alias types are resolved to their base type), e.g. <c>nvarchar</c> or <c>geography</c>.</summary>
     public required string TypeName { get; init; }
 
@@ -80,6 +83,9 @@ public sealed record SyncTableSchema
 {
     public required string Schema { get; init; }
     public required string Name { get; init; }
+
+    /// <summary>The table's object id; a new one means the table was dropped and created again.</summary>
+    public int ObjectId { get; init; }
     public required IReadOnlyList<SyncColumn> Columns { get; init; }
     public bool KeyIsClustered { get; init; } = true;
     public bool IsMemoryOptimized { get; init; }
@@ -93,6 +99,9 @@ public sealed record SyncTableSchema
 
     public SyncColumn? Find(string column) =>
         Columns.FirstOrDefault(c => string.Equals(c.Name, column, StringComparison.OrdinalIgnoreCase));
+
+    public bool Is(string schema, string name) =>
+        string.Equals(Schema, schema, StringComparison.OrdinalIgnoreCase) && string.Equals(Name, name, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The columns a selection copies: every copied column, or the chosen ones plus the primary key.

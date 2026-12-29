@@ -675,7 +675,7 @@ public sealed class SyncAgent : BackgroundService
 
         await _store.SaveMemberAsync(updated, CancellationToken.None);
         if (result.Kind == SyncRunKind.Initialize || !result.Succeeded || result.RowsToMember > 0 || result.RowsToSource > 0 || result.Conflicts > 0 ||
-            result.ObjectsChanged > 0)
+            result.ObjectsChanged > 0 || result.TableChanges.Count > 0)
         {
             await _store.AddRunAsync(result, CancellationToken.None);
         }

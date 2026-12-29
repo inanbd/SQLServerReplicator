@@ -145,7 +145,32 @@ run. Running it on Windows 11 with SQL Server 2025 Standard found, and 0.4.1 fix
 - The installer, an update from 0.4.0 to 0.4.1 (a 567 KB delta), the agent's update and the
   uninstall were all tried for real; the uninstall keeps your data.
 
-## Version 0.5: procedures, views and other objects (this release)
+## Version 0.6 (in progress)
+
+- **Column changes without copying again**: columns added, changed, renamed or dropped at the
+  source are added, altered, renamed or dropped at the destinations by the next run, and new
+  columns are filled in from the source, in one-way and two-way groups. Indexes, statistics,
+  defaults, check constraints, foreign keys and computed columns that use a changed column are
+  dropped and made again around the change; schema-bound views the agent copied are made again
+  by the objects pass. Only columns the engine knows came from the source are changed: columns
+  added at a destination are never touched, and before the first record only missing columns are
+  added. Each change is listed in the Sync page's history, for example "Added column Discount to
+  dbo.Orders".
+
+### Known limits of column changes
+
+- A new primary key or identity column, or a key column with a new type, still needs a copy with
+  the tables recreated; the run says so.
+- A schema-bound view or function the agent didn't copy stops a change to a column it uses,
+  until it's dropped or loses `WITH SCHEMABINDING`; the run says which.
+- XML, spatial and full-text indexes on a changed column aren't made again; the run asks for
+  them to be dropped first.
+- A column renamed at the source in a group with a column filter drops out of the filter; add it
+  again in the group's tables.
+- A NOT NULL column added at a two-way destination keeps allowing nulls if rows written there
+  meanwhile have no value.
+
+## Version 0.5: procedures, views and other objects
 
 - **Sync groups copy objects as well as rows**: procedures, functions, views, triggers,
   user-defined types (alias and table types), sequences and synonyms, and the tables' indexes,

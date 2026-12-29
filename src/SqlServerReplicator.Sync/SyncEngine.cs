@@ -22,7 +22,26 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
     private const int LockTimeoutMilliseconds = 120_000;
 
     /// <param name="Plans">The group's tables as the run read them, for the objects pass that follows.</param>
-    private sealed record Outcome(long RowsToMember, long RowsToSource, int Conflicts, long? SourceVersion, long? MemberVersion, IReadOnlyList<SyncTablePlan>? Plans);
+    /// <param name="Columns">The column changes the run made at the destination.</param>
+    private sealed record Outcome(
+        long RowsToMember, long RowsToSource, int Conflicts, long? SourceVersion, long? MemberVersion, IReadOnlyList<SyncTablePlan>? Plans,
+        ColumnWork? Columns = null);
+
+    /// <summary>
+    /// What a run does about column changes at the source: the destination's tables were already
+    /// changed when this is made; <paramref name="Fill"/> lists, per table, the columns whose values
+    /// the run copies from the source, and <paramref name="Record"/> is what to note as the
+    /// destination's columns (null when that's unchanged).
+    /// </summary>
+    private sealed record ColumnWork(
+        IReadOnlyList<SyncTableColumnChanges> Tables, string? Record, IReadOnlyList<string> Changes, bool ObjectsDropped, bool Copying)
+    {
+        public IEnumerable<(SyncTablePlan Plan, IReadOnlyList<SyncColumn> Columns)> Fill =>
+            Copying ? [] : Tables.Select(t => (t.Plan, t.Fill)).Where(f => f.Fill.Count > 0);
+
+        /// <summary>The run has something to write even when no row changed.</summary>
+        public bool HasWork => Record is not null || Fill.Any();
+    }
 
     private readonly SyncObjectPass _objects = new();
 
@@ -82,7 +101,7 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
             var outcome = group.IsTwoWay
                 ? await SyncTwoWayAsync(group, member, servers, cancellationToken)
                 : await SyncOneWayAsync(group, member, servers, cancellationToken);
-            var objects = await ObjectsAsync(group, member, servers, outcome.Plans, force: false, cancellationToken);
+            var objects = await ObjectsAsync(group, member, servers, outcome.Plans, force: outcome.Columns?.ObjectsDropped == true, cancellationToken);
             return Success(group, member, SyncRunKind.Sync, started, outcome, objects);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
@@ -120,6 +139,8 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
             await ExecAsync(source, null, SyncSql.CreateConflictTable, cancellationToken);
         }
 
+        // Kept tables get the source's columns; the copy fills them all in.
+        var columns = await ReconcileAsync(target, group, member, plans, copying: true, fresh: recreateTables, cancellationToken);
         var identity = await CheckMemberTablesAsync(target, member, plans, cancellationToken);
 
         await using var sourceTx = (SqlTransaction)await source.BeginTransactionAsync(IsolationLevel.Snapshot, cancellationToken);
@@ -145,13 +166,15 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         }
 
         await WriteStateAsync(target, targetTx, group.Id, member.Id, SyncSql.FromSource, version, rows, cancellationToken);
+        await WriteColumnRecordAsync(target, targetTx, group, member, columns.Record, cancellationToken);
         await targetTx.CommitAsync(cancellationToken);
         await sourceTx.CommitAsync(cancellationToken);
+        await MakeNotNullAsync(target, columns, cancellationToken);
 
         var memberVersion = group.IsTwoWay
             ? await FinishTwoWaySetupAsync(source, target, group, member, plans, cancellationToken)
             : (long?)null;
-        return new Outcome(rows, 0, 0, version.Version, memberVersion, plans);
+        return new Outcome(rows, 0, 0, version.Version, memberVersion, plans, columns);
     }
 
     private async Task<Outcome> MarkInSyncAsync(
@@ -166,13 +189,16 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
             await ExecAsync(source, null, SyncSql.CreateConflictTable, cancellationToken);
         }
 
+        var columns = await ReconcileAsync(target, group, member, plans, copying: true, fresh: false, cancellationToken);
         await CheckMemberTablesAsync(target, member, plans, cancellationToken);
         var version = await ReadVersionAsync(source, null, plans, atMember: false, group.SourceDatabase, last: null, cancellationToken);
         await WriteStateAsync(target, null, group.Id, member.Id, SyncSql.FromSource, version, 0, cancellationToken);
+        await WriteColumnRecordAsync(target, null, group, member, columns.Record, cancellationToken);
+        await MakeNotNullAsync(target, columns, cancellationToken);
         var memberVersion = group.IsTwoWay
             ? await FinishTwoWaySetupAsync(source, target, group, member, plans, cancellationToken)
             : (long?)null;
-        return new Outcome(0, 0, 0, version.Version, memberVersion, plans);
+        return new Outcome(0, 0, 0, version.Version, memberVersion, plans, columns);
     }
 
     /// <summary>
@@ -203,19 +229,21 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         await using var source = await OpenAsync(servers, group.SourceServerId, group.SourceDatabase, "source", cancellationToken);
         var plans = await LoadPlansAsync(source, group, cancellationToken);
         await using var target = await OpenAsync(servers, member.ServerId, member.Database, "destination", cancellationToken);
-        var identity = await CheckMemberTablesAsync(target, member, plans, cancellationToken);
         var last = await ReadStateAsync(target, null, group.Id, member.Id, SyncSql.FromSource, cancellationToken)
                    ?? throw NotCopiedYet(member);
+        var columns = await ReconcileAsync(target, group, member, plans, copying: false, fresh: false, cancellationToken);
+        var identity = await CheckMemberTablesAsync(target, member, plans, cancellationToken);
 
         await using var sourceTx = (SqlTransaction)await source.BeginTransactionAsync(IsolationLevel.Snapshot, cancellationToken);
         var version = await ReadVersionAsync(source, sourceTx, plans, atMember: false, member.Database, last, cancellationToken);
-        if (version.Version == last.Version)
+        if (version.Version == last.Version && !columns.HasWork)
         {
             await sourceTx.CommitAsync(cancellationToken);
-            return new Outcome(0, 0, 0, version.Version, null, plans);
+            return new Outcome(0, 0, 0, version.Version, null, plans, columns);
         }
 
         await using var targetTx = (SqlTransaction)await target.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await FillAsync(source, sourceTx, target, targetTx, columns, SyncContext.FromSource(group.Id, member.Id), cancellationToken);
         var staged = new Dictionary<int, long>();
         foreach (var plan in plans)
         {
@@ -227,9 +255,11 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         await ApplyAsync(target, targetTx, plans, staged, p => p.StagingTable('D'), p => p.DestinationName, p => identity[p.Index],
             keepIdentityCounter: false, SyncContext.FromSource(group.Id, member.Id), cancellationToken);
         await WriteStateAsync(target, targetTx, group.Id, member.Id, SyncSql.FromSource, version, rows, cancellationToken);
+        await WriteColumnRecordAsync(target, targetTx, group, member, columns.Record, cancellationToken);
         await targetTx.CommitAsync(cancellationToken);
         await sourceTx.CommitAsync(cancellationToken);
-        return new Outcome(rows, 0, 0, version.Version, null, plans);
+        await MakeNotNullAsync(target, columns, cancellationToken);
+        return new Outcome(rows, 0, 0, version.Version, null, plans, columns);
     }
 
     /// <summary>
@@ -245,6 +275,8 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         await using var source = await OpenAsync(servers, group.SourceServerId, group.SourceDatabase, "source", cancellationToken);
         var plans = await LoadPlansAsync(source, group, cancellationToken);
         await using var target = await OpenAsync(servers, member.ServerId, member.Database, "destination", cancellationToken);
+        _ = await ReadStateAsync(target, null, group.Id, member.Id, SyncSql.FromSource, cancellationToken) ?? throw NotCopiedYet(member);
+        var columns = await ReconcileAsync(target, group, member, plans, copying: false, fresh: false, cancellationToken);
         var identity = await CheckMemberTablesAsync(target, member, plans, cancellationToken);
         var withTime = group.ConflictPolicy == SyncConflictPolicy.LatestChangeWins;
         var toMember = SyncContext.FromSource(group.Id, member.Id);
@@ -258,12 +290,14 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         var memberVersion = await ReadVersionAsync(target, targetTx, plans, atMember: true, member.Database, lastUp, cancellationToken);
         var sourceChanged = sourceVersion.Version != lastDown.Version;
         var memberChanged = memberVersion.Version != lastUp.Version;
-        if (!sourceChanged && !memberChanged)
+        if (!sourceChanged && !memberChanged && !columns.HasWork)
         {
             await targetTx.CommitAsync(cancellationToken);
             await sourceTx.CommitAsync(cancellationToken);
-            return new Outcome(0, 0, 0, sourceVersion.Version, memberVersion.Version, plans);
+            return new Outcome(0, 0, 0, sourceVersion.Version, memberVersion.Version, plans, columns);
         }
+
+        await FillAsync(source, sourceTx, target, targetTx, columns, toMember, cancellationToken);
 
         var down = new Dictionary<int, long>();
         var up = new Dictionary<int, long>();
@@ -290,7 +324,9 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
             await WriteStateAsync(target, targetTx, group.Id, member.Id, SyncSql.FromSource, sourceVersion, rowsDown, cancellationToken);
         }
 
+        await WriteColumnRecordAsync(target, targetTx, group, member, columns.Record, cancellationToken);
         await targetTx.CommitAsync(cancellationToken);
+        await MakeNotNullAsync(target, columns, cancellationToken);
 
         // If this half fails, the member's changes stay pending and are read again on the next run.
         await ApplyAsync(source, sourceTx, plans, up, p => p.StagingTable('U'), p => p.SourceName, p => p.HasIdentity,
@@ -306,7 +342,7 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         }
 
         await sourceTx.CommitAsync(cancellationToken);
-        return new Outcome(rowsDown, rowsUp, conflicts.Count, sourceVersion.Version, memberVersion.Version, plans);
+        return new Outcome(rowsDown, rowsUp, conflicts.Count, sourceVersion.Version, memberVersion.Version, plans, columns);
     }
 
     /// <summary>
@@ -542,6 +578,120 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         }
 
         return identity;
+    }
+
+    /// <summary>
+    /// Makes the destination's tables follow the column changes at the source since the last run, in
+    /// one transaction before the run's own: new columns are added (and filled in by the run), changed
+    /// ones altered, renamed ones renamed and dropped ones dropped. What can't be followed that way, such
+    /// as a new primary key, still needs a new copy. <paramref name="copying"/>: the run copies every
+    /// row anyway, so nothing needs filling in; <paramref name="fresh"/>: the tables were just created
+    /// from the source's, so what was recorded about them no longer applies.
+    /// </summary>
+    private static async Task<ColumnWork> ReconcileAsync(
+        SqlConnection target, SyncGroup group, SyncMember member, IReadOnlyList<SyncTablePlan> plans, bool copying, bool fresh, CancellationToken cancellationToken)
+    {
+        await ExecAsync(target, null, SyncSql.AddColumnRecord, cancellationToken);
+        string? recorded;
+        await using (var command = Command(target, null, SyncSql.ReadColumnRecord))
+        {
+            AddStateKey(command, group.Id, member.Id, SyncSql.FromSource);
+            recorded = await command.ExecuteScalarAsync(cancellationToken) as string;
+        }
+
+        var names = plans.Select(p => (p.Selection.EffectiveDestinationSchema, p.Selection.EffectiveDestinationTable)).ToList();
+        var destinations = await SyncSchemaReader.ReadAsync(target, names, cancellationToken: cancellationToken);
+        var comparison = SyncColumnPlanner.Compare(plans, destinations, fresh ? null : SyncKnownColumns.Parse(recorded), member.Database);
+        if (comparison.CopyRequired is { } reason)
+        {
+            throw new SyncReinitializationRequiredException(reason);
+        }
+
+        var script = new SyncColumnScript();
+        if (comparison.ChangesTables)
+        {
+            var tables = comparison.Tables.Where(t => t.ChangesTable).Select(t => (t.Destination.Schema, t.Destination.Name)).ToList();
+            var dependents = await SyncColumnDependentReader.ReadAsync(target, tables, cancellationToken: cancellationToken);
+            var catalog = await SyncObjectReader.ReadAsync(target, tables, cancellationToken);
+            var records = await SyncObjectReader.ReadRecordsAsync(target, group.Id, member.Id, cancellationToken);
+            script = SyncColumnPlanner.Script(comparison, dependents, catalog, records, member.Database);
+            if (script.Problem is { } problem)
+            {
+                throw new SyncSetupException(problem);
+            }
+
+            await using var transaction = (SqlTransaction)await target.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+            try
+            {
+                foreach (var statement in script.Statements)
+                {
+                    await ExecAsync(target, transaction, statement, cancellationToken);
+                }
+
+                await transaction.CommitAsync(cancellationToken);
+            }
+            catch (SqlException ex) when (ex.Number is not (1205 or 1222 or -2))
+            {
+                throw new SyncReinitializationRequiredException(
+                    $"{member.Database} couldn't follow the column changes at the source ({string.Join("; ", script.Changes)}): {Describe(ex)} " +
+                    "Nothing was changed. Fix the problem, or copy the data again with the tables recreated.");
+            }
+        }
+
+        var record = comparison.Known.Serialize();
+        var filled = copying ? [] : comparison.Tables.SelectMany(t => t.Changes.Where(c => c.Kind == SyncColumnChangeKind.Fill).Select(c => c.Description));
+        return new ColumnWork(comparison.Tables, record == recorded ? null : record, [.. script.Changes, .. filled], script.ObjectsDropped, copying);
+    }
+
+    /// <summary>Copies the values of columns a destination just got from the source, inside the run's transactions.</summary>
+    private static async Task FillAsync(
+        SqlConnection source, SqlTransaction sourceTx, SqlConnection target, SqlTransaction targetTx, ColumnWork columns, byte[] context,
+        CancellationToken cancellationToken)
+    {
+        foreach (var (plan, fill) in columns.Fill)
+        {
+            await ExecAsync(target, targetTx,
+                $"IF OBJECT_ID(N'tempdb..{plan.FillTable}') IS NOT NULL DROP TABLE {plan.FillTable};\n{SyncSql.CreateFillTable(plan, fill, plan.FillTable)}", cancellationToken);
+            await CopyRowsAsync(source, sourceTx, SyncSql.FillQuery(plan, fill), null, target, targetTx, plan.FillTable, SqlBulkCopyOptions.KeepNulls, cancellationToken);
+            await ExecAsync(target, targetTx, SyncSql.ApplyFill(plan, fill, plan.FillTable), cancellationToken, context);
+        }
+    }
+
+    private static async Task WriteColumnRecordAsync(
+        SqlConnection target, SqlTransaction? transaction, SyncGroup group, SyncMember member, string? record, CancellationToken cancellationToken)
+    {
+        if (record is null)
+        {
+            return;
+        }
+
+        await using var command = Command(target, transaction, SyncSql.WriteColumnRecord);
+        AddStateKey(command, group.Id, member.Id, SyncSql.FromSource);
+        command.Parameters.Add(new SqlParameter("@columns", SqlDbType.NVarChar, -1) { Value = record });
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Makes NOT NULL the new columns that were added allowing nulls so they could be filled in. If a
+    /// row still has no value (somebody added it at a two-way destination meanwhile), the column keeps
+    /// allowing nulls; that doesn't stop the sync.
+    /// </summary>
+    private static async Task MakeNotNullAsync(SqlConnection target, ColumnWork columns, CancellationToken cancellationToken)
+    {
+        foreach (var table in columns.Tables)
+        {
+            foreach (var column in table.MakeNotNull)
+            {
+                try
+                {
+                    await ExecAsync(target, null, SyncColumnPlanner.MakeNotNull(table.TableName, column), cancellationToken);
+                }
+                catch (SqlException)
+                {
+                    // Left allowing nulls.
+                }
+            }
+        }
     }
 
     /// <summary>Runs the same idempotent T-SQL the wizards show, so a destination is ready even if it changed since.</summary>
@@ -810,6 +960,7 @@ public sealed class SyncEngine(ISqlConnectionFactory connections)
         MemberVersion = outcome.MemberVersion,
         Objects = objects,
         ObjectsChanged = objects is null || objects.CheckedUtc < started ? 0 : objects.Applied + objects.Dropped,
+        TableChanges = outcome.Columns?.Changes ?? [],
     };
 
     private static SyncRunResult Failure(SyncGroup group, SyncMember member, SyncRunKind kind, DateTimeOffset started, Exception exception) => new()

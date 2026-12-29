@@ -408,10 +408,44 @@ ready.
    transaction.
 
 A failed run changes nothing, so it is simply repeated at the next interval. If a destination
-falls further behind than the source keeps changes (`CHANGE_TRACKING_MIN_VALID_VERSION`), if
-tracking was switched off and on again (the engine compares the ids of the tracking tables), or
-if its tables no longer have the source's columns, the destination is marked to be copied again
-instead of being synced with gaps.
+falls further behind than the source keeps changes (`CHANGE_TRACKING_MIN_VALID_VERSION`), or if
+tracking was switched off and on again (the engine compares the ids of the tracking tables), the
+destination is marked to be copied again instead of being synced with gaps.
+
+**Column changes.** Before each run the engine compares the source's tables with the
+destination's and with what it recorded after the last run (`SyncKnownColumns`, JSON in
+`replicator.sync_state.source_columns`): per table, the source's object id and primary key, and
+per column the source's `column_id` and a hash of its definition. `SyncColumnPlanner.Compare`
+turns the differences into changes. A column whose definition hash moved is altered
+(`ALTER COLUMN`), or dropped and added again for what `ALTER COLUMN` can't do (a new computed
+definition, sparse, `text`/`image`, CLR types). A known column gone from the source whose
+`column_id` now has another name was renamed (`sp_rename`), as long as the table's object id is
+the same; otherwise it was dropped, and is dropped at the destination too. New columns are added,
+allowing nulls first when they're NOT NULL without a default. Columns the record doesn't know
+are never touched, so a destination's own columns stay; before there is a record (an older agent's
+destination) only missing columns are added. A new primary key or identity column can't be
+followed this way, and the run says to copy again with the tables recreated.
+
+SQL Server won't change, drop or rename a column that defaults, indexes, statistics, check
+constraints, foreign keys (from either side), computed columns or schema-bound modules use, and
+says so one object at a time (errors 5074 and 4922). `SyncColumnDependentReader` reads them all
+for the changed tables from `sys.sql_expression_dependencies` and the catalog views, and
+`SyncColumnPlanner.Script` drops them (with what uses the computed columns among them), changes
+the columns, and creates them again from their own definitions with renamed columns renamed in
+them, unless they used a column that's gone; those are reported. A rename only needs the ones
+that name the column in their text (check constraints, computed columns, index filters,
+schema-bound modules). Schema-bound views and functions the agent copied are dropped and left to
+the objects pass, which the run then forces; anyone else's stop the change with a message saying
+what to drop. All of it runs in one transaction, before the run's snapshot transactions (DDL
+isn't allowed in those), so a failure leaves the tables as they were.
+
+The run then fills in the new columns: it reads the keys and the columns from the source in its
+snapshot transaction, stages them at the destination and updates every row, with the run's
+Change Tracking context so a two-way destination doesn't send the values back. The record is
+written in the same transaction as the run's position, so a run that fails after changing a
+table fills the column in again next time. NOT NULL columns that were added allowing nulls are
+made NOT NULL once no row is left without a value. Each change is reported with the run
+(`SyncRunResult.TableChanges`) and listed in the Sync page's history.
 
 **Two-way groups** are a hub: the source and each destination sync with each other, and the
 source passes changes on to the other destinations. Every write carries a

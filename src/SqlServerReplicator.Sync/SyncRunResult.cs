@@ -43,6 +43,9 @@ public sealed record SyncRunResult
     /// <summary>Procedures, views, indexes and other objects created, changed or dropped at the destination by this run.</summary>
     public int ObjectsChanged { get; init; }
 
+    /// <summary>The changes to the destination's tables that followed column changes at the source, e.g. "Added column Discount to dbo.Orders".</summary>
+    public IReadOnlyList<string> TableChanges { get; init; } = [];
+
     /// <summary>
     /// Where the destination's copied objects stand after the run; null when the group copies none.
     /// Kept on the destination's status, not in the run history.

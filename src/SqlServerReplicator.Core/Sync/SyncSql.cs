@@ -25,6 +25,9 @@ public sealed record SyncTablePlan
     /// <summary>Holds the changes on their way in (rows from the source, or from the member at the source).</summary>
     public string StagingTable(char direction) => $"#sr_{char.ToLowerInvariant(direction)}_{Index}";
 
+    /// <summary>Holds a column's values on their way to a destination that just got the column.</summary>
+    public string FillTable => $"#sr_f_{Index}";
+
     /// <summary>Holds the keys of rows whose change lost a conflict.</summary>
     public string LosersTable => $"#sr_l_{Index}";
 }
@@ -62,9 +65,30 @@ public static class SyncSql
                 last_sync_utc datetime2(3) NOT NULL,
                 rows_applied bigint NOT NULL,
                 tracking varchar(max) NULL,
+                source_columns nvarchar(max) NULL,
                 CONSTRAINT PK_sync_state PRIMARY KEY (group_id, member_id, direction)
             );
+        {AddColumnRecord}
         """;
+
+    /// <summary>
+    /// Gives a state table made by version 0.5 or older the column the engine records the destination's
+    /// columns in (see <see cref="SyncKnownColumns"/>).
+    /// </summary>
+    public static string AddColumnRecord =>
+        $"IF OBJECT_ID(N'{StateTable}', N'U') IS NOT NULL AND COL_LENGTH(N'{StateTable}', N'source_columns') IS NULL\n" +
+        $"    ALTER TABLE {StateTable} ADD source_columns nvarchar(max) NULL;";
+
+    /// <summary>The destination's recorded columns. Parameters: @group, @member, @direction.</summary>
+    public static string ReadColumnRecord =>
+        $"""
+        IF COL_LENGTH(N'{StateTable}', N'source_columns') IS NOT NULL
+            SELECT source_columns FROM {StateTable} WHERE group_id = @group AND member_id = @member AND direction = @direction;
+        """;
+
+    /// <summary>Records the destination's columns with its state. Parameters: @group, @member, @direction, @columns.</summary>
+    public static string WriteColumnRecord =>
+        $"UPDATE {StateTable} SET source_columns = @columns WHERE group_id = @group AND member_id = @member AND direction = @direction;";
 
     /// <summary>Creates the log of two-way conflicts at the source, if it's missing.</summary>
     public static string CreateConflictTable =>
@@ -175,6 +199,43 @@ public static class SyncSql
 
         return sb.Append(';').ToString();
     }
+
+    /// <summary>The keys and the given columns of every row (that matches the row filter), to fill in columns a destination just got.</summary>
+    public static string FillQuery(SyncTablePlan table, IReadOnlyList<SyncColumn> columns)
+    {
+        var sb = new StringBuilder("SELECT ");
+        sb.Append(string.Join(", ", table.Keys.Concat(columns).Select(c => Out(c))));
+        sb.Append($"\nFROM {table.SourceName}");
+        if (table.Selection.HasRowFilter)
+        {
+            sb.Append($"\nWHERE ({table.Selection.RowFilter!.Trim()})");
+        }
+
+        return sb.Append(';').ToString();
+    }
+
+    /// <summary>A temporary table for <see cref="FillQuery"/>'s rows.</summary>
+    public static string CreateFillTable(SyncTablePlan table, IReadOnlyList<SyncColumn> columns, string name)
+    {
+        var definitions = new List<string>();
+        definitions.AddRange(table.Keys.Select(k => $"{TSql.QuoteName(k.Name)} {TransferType(k)}{k.CollateClause} NOT NULL"));
+        definitions.AddRange(columns.Select(c => $"{TSql.QuoteName(c.Name)} {TransferType(c)}{c.CollateClause} NULL"));
+        definitions.Add($"PRIMARY KEY ({string.Join(", ", table.Keys.Select(k => TSql.QuoteName(k.Name)))})");
+        return $"CREATE TABLE {name}\n(\n    {string.Join(",\n    ", definitions)}\n);";
+    }
+
+    /// <summary>
+    /// Copies the staged values into the destination's rows, marked with @context so a two-way
+    /// destination doesn't send them back, then drops the staging table.
+    /// </summary>
+    public static string ApplyFill(SyncTablePlan table, IReadOnlyList<SyncColumn> columns, string name) =>
+        $"""
+        WITH CHANGE_TRACKING_CONTEXT (@context)
+        UPDATE t SET {string.Join(", ", columns.Select(c => $"t.{TSql.QuoteName(c.Name)} = {In(c, "s")}"))}
+        FROM {table.DestinationName} AS t
+        JOIN {name} AS s ON {KeyJoin(table, "t", "s", fromStaging: true)};
+        DROP TABLE {name};
+        """;
 
     /// <summary>A temporary table shaped like <see cref="ChangesQuery"/>'s result, keyed by the primary key.</summary>
     public static string CreateStagingTable(SyncTablePlan table, string name)

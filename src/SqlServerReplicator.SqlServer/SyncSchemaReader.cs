@@ -56,6 +56,7 @@ public static class SyncSchemaReader
         {
             Schema = t.Schema,
             Name = t.Name,
+            ObjectId = t.ObjectId,
             Columns = columns.GetValueOrDefault(t.ObjectId) ?? [],
             KeyIsClustered = clustered.GetValueOrDefault(t.ObjectId, true),
             IsMemoryOptimized = t.MemoryOptimized,
@@ -104,6 +105,7 @@ public static class SyncSchemaReader
         """
         SELECT
             c.object_id,
+            c.column_id,
             c.name,
             CASE WHEN ty.is_assembly_type = 1 THEN ty.name ELSE TYPE_NAME(c.system_type_id) END AS type_name,
             ty.is_assembly_type,
@@ -133,6 +135,7 @@ public static class SyncSchemaReader
     internal static SyncColumn ReadColumn(ColumnMap row) => new()
     {
         Name = row.String("name")!,
+        ColumnId = row.Int("column_id") ?? 0,
         TypeName = row.String("type_name")!,
         MaxLength = (short)(row.Int("max_length") ?? 0),
         Precision = (byte)(row.Int("precision") ?? 0),

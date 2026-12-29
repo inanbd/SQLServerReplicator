@@ -140,7 +140,8 @@ public static class SyncScriptBuilder
             ? source.Columns.Where(c => !c.IsColumnSet).ToList()
             : source.CopiedColumns(selection);
 
-    private static string ColumnDefinition(SyncColumn column)
+    /// <summary>A destination column as CREATE TABLE and ALTER TABLE … ADD write it.</summary>
+    public static string ColumnDefinition(SyncColumn column)
     {
         var name = TSql.QuoteName(column.Name);
         if (column.IsComputed)
