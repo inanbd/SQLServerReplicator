@@ -145,7 +145,7 @@ run. Running it on Windows 11 with SQL Server 2025 Standard found, and 0.4.1 fix
 - The installer, an update from 0.4.0 to 0.4.1 (a 567 KB delta), the agent's update and the
   uninstall were all tried for real; the uninstall keeps your data.
 
-## Version 0.6 (in progress)
+## Version 0.6: column changes, editing and the tray icon
 
 - **Column changes without copying again**: columns added, changed, renamed or dropped at the
   source are added, altered, renamed or dropped at the destinations by the next run, and new
@@ -156,6 +156,31 @@ run. Running it on Windows 11 with SQL Server 2025 Standard found, and 0.4.1 fix
   added at a destination are never touched, and before the first record only missing columns are
   added. Each change is listed in the Sync page's history, for example "Added column Discount to
   dbo.Orders".
+- **Edit sync groups from the Sync page**: name, schedule, how long changes are kept, the
+  conflict rule of two-way groups, and the tables with their row and column filters. Nothing is
+  copied again as a whole: each destination's next run copies only the tables that were added,
+  whose row filter changed or that are missing there, inside the run's transaction, deleting the
+  rows that no longer match and updating the rest in place. Review lists what changes, from what
+  to what, and the T-SQL for the source when it needs any.
+- **Edit one destination**: pause it while the rest of the group goes on, give it its own
+  schedule, give it row filters of its own on top of the group's (one-way groups), or move it to
+  another database, which then gets a first copy.
+- **The app's icon stays in the notification area while the Sync Agent runs** on this computer,
+  with the agent's state, the Sync page and starting a stopped agent in its menu. Closing the
+  window leaves the app there. **Start with Windows** (Settings, or the icon's menu) opens it
+  hidden at sign-in; it turns itself on once the agent is installed, until you set it. Starting
+  the app again brings the running copy forward instead of opening a second one.
+
+### Known limits of editing
+
+- Two-way groups can't have destinations with row filters of their own.
+- Tables taken out of a group stay at the destinations with their rows, and a database a
+  destination moved away from is left as it is.
+- A table added to a two-way group is copied from the source: rows the destination already had
+  in a table of that name are replaced by the source's.
+- Merging destinations of several groups into one group isn't offered.
+- Sync Agents older than 0.6 can't take a destination's own settings or a move (the app says to
+  update them first), and copy the whole group again after its tables or filters change.
 
 ### Known limits of column changes
 

@@ -14,7 +14,6 @@ namespace SqlServerReplicator.App;
 public partial class App : Application
 {
     private ServiceProvider? _services;
-    private bool _exiting;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -45,23 +44,19 @@ public partial class App : Application
         MainWindow = window;
         ShutdownMode = ShutdownMode.OnMainWindowClose;
         _services.GetRequiredService<ThemeService>().Apply(settings.Theme, window);
-        SetUpBackgroundWatching(window, settings);
-        window.Show();
+        SetUpBackgroundWatching(window);
 
         _services.GetRequiredService<OverviewState>().SetAutoRefresh(settings.RefreshSeconds);
-        SetUpUpdates(window);
+        SetUpUpdates();
         await _services.GetRequiredService<DashboardViewModel>().OnNavigatedToAsync();
     }
 
-    private void SetUpUpdates(MainWindow window)
+    private void SetUpUpdates()
     {
         var services = _services!;
         var updates = services.GetRequiredService<UpdateService>();
-        updates.ExitRequested += (_, _) =>
-        {
-            _exiting = true;
-            window.Close();
-        };
+        var presence = services.GetRequiredService<TrayPresence>();
+        updates.ExitRequested += (_, _) => presence.Exit();
         updates.StartAutomaticChecks();
         if (Program.UpdatedTo is { } version)
         {
@@ -70,63 +65,20 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Alerts come from the notification-area icon. With "keep watching" on, closing the window only
-    /// hides it, so the status keeps refreshing and alerts keep coming; "Exit" on the icon ends the app.
+    /// The notification-area icon shows alerts and stays while the Sync Agent runs on this computer; with
+    /// it, closing the window only hides it (see <see cref="TrayPresence"/>). "Start with Windows" starts
+    /// the app hidden, and starting it again while it runs brings the window forward.
     /// </summary>
-    private void SetUpBackgroundWatching(MainWindow window, AppSettings settings)
+    private void SetUpBackgroundWatching(MainWindow window)
     {
         var services = _services!;
-        var tray = services.GetRequiredService<TrayService>();
         services.GetRequiredService<AlertService>();
-        if (settings.Alerts.DesktopNotifications || settings.Alerts.KeepRunningInBackground)
-        {
-            tray.Show();
-        }
-
-        settings.AlertsChanged += (_, _) =>
-        {
-            if (settings.Alerts.DesktopNotifications || settings.Alerts.KeepRunningInBackground)
-            {
-                tray.Show();
-            }
-        };
-        tray.OpenRequested += (_, _) =>
-        {
-            window.Show();
-            if (window.WindowState == WindowState.Minimized)
-            {
-                window.WindowState = WindowState.Normal;
-            }
-
-            window.Activate();
-        };
-        tray.ExitRequested += (_, _) =>
-        {
-            _exiting = true;
-            window.Close();
-        };
+        var presence = services.GetRequiredService<TrayPresence>();
 
         // Signing out or shutting Windows down must close the app, not hide it.
-        SessionEnding += (_, _) => _exiting = true;
-
-        var told = false;
-        window.Closing += (_, args) =>
-        {
-            if (_exiting || !settings.Alerts.KeepRunningInBackground)
-            {
-                return;
-            }
-
-            args.Cancel = true;
-            window.Hide();
-            tray.Show();
-            if (!told)
-            {
-                told = true;
-                tray.Notify(new Core.Alerts.AlertNotification(Core.Alerts.AlertLevel.Recovered, "Still watching replication",
-                    "SQL Server Replicator keeps checking in the background. Click its icon to open it, or right-click it to exit."));
-            }
-        };
+        SessionEnding += (_, _) => presence.AllowClose();
+        presence.Start(window, hidden: WindowsStartup.StartedAtSignIn);
+        Program.Instance?.OnShowRequested(() => Dispatcher.BeginInvoke(presence.ShowWindow));
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -173,6 +125,7 @@ public partial class App : Application
         services.AddSingleton<QuickActions>();
         services.AddSingleton<EmailSender>();
         services.AddSingleton<TrayService>();
+        services.AddSingleton<TrayPresence>();
         services.AddSingleton<AlertService>();
         services.AddSingleton<UpdateService>();
         services.AddSingleton<SnapshotFolderService>();

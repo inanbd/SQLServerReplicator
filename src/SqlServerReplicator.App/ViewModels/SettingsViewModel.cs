@@ -50,6 +50,27 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
         Transfer = transfer;
         Updates = updates;
         DataFolder = Path.GetDirectoryName(database.DatabasePath) ?? string.Empty;
+
+        // The icon's menu can change it too.
+        settings.StartWithWindowsChanged += (_, _) =>
+        {
+            var loading = _loading;
+            _loading = true;
+            StartWithWindows = settings.StartWithWindows;
+            _loading = loading;
+        };
+    }
+
+    /// <summary>Opens the app in the notification area at sign-in, so its icon is there whenever the Sync Agent runs.</summary>
+    [ObservableProperty]
+    private bool _startWithWindows;
+
+    async partial void OnStartWithWindowsChanged(bool value)
+    {
+        if (!_loading && value != _settings.StartWithWindows)
+        {
+            await _settings.SetStartWithWindowsAsync(value);
+        }
     }
 
     /// <summary>For the status of the last alert email.</summary>
@@ -215,6 +236,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
         UpdateSourceText = _settings.UpdateSource ?? UpdateService.BuiltInSource ?? string.Empty;
         UpdateSourceMessage = null;
         CheckForUpdatesAutomatically = _settings.CheckForUpdatesAutomatically;
+        StartWithWindows = _settings.StartWithWindows;
         _loading = false;
     }
 

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Windows.Data;
 using System.Windows.Threading;
 using SqlServerReplicator.App.Services;
+using SqlServerReplicator.App.ViewModels.Wizards;
 using SqlServerReplicator.Core.Scripting;
 using SqlServerReplicator.Core.Sync;
 using SqlServerReplicator.SqlServer;
@@ -381,6 +382,13 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
         }
 
         var paused = !row.IsMemberPaused;
+        if (paused && SyncEditHelpers.OutdatedVersion(row.Agent) is { } version)
+        {
+            _dialogs.ShowMessage($"{SyncEditHelpers.AgentName(row.Agent)} is version {version}",
+                $"Pausing a single destination needs version {SyncGroupRules.MinimumEditAgentVersion} or later. Update it in Settings, or pause the whole group.");
+            return Task.CompletedTask;
+        }
+
         var group = row.Group with { Members = row.Group.Members.Select(m => m.Id == row.Member.Id ? m with { IsPaused = paused } : m).ToList() };
         return CallAgentAsync(row, c => c.SaveGroupAsync(group, []),
             paused ? "Destination paused" : "Destination resumed",

@@ -98,6 +98,9 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
 
     public bool IsRunning => State == SyncAgentState.Running;
 
+    /// <summary>Whether the Windows service is up, whether or not it answers this app.</summary>
+    public bool IsServiceRunning => State is SyncAgentState.Starting or SyncAgentState.Running or SyncAgentState.Unreachable or SyncAgentState.NoAccess;
+
     public bool CanInstall => !IsBusy && State == SyncAgentState.NotInstalled;
 
     public bool CanStart => !IsBusy && State == SyncAgentState.Stopped;

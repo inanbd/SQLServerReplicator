@@ -247,6 +247,12 @@ public sealed class EditSyncGroupWizard : WizardViewModel
             }
         }
 
+        if ((added.Count > 0 || removed.Count > 0 || changed.Count > 0) && SyncEditHelpers.OutdatedVersion(_agent) is { } version)
+        {
+            checks.Add(new PrerequisiteCheck(CheckSeverity.Warning, $"{SyncEditHelpers.AgentName(_agent)} is version {version}",
+                $"After a change to the tables or filters it copies the whole group to every destination again. From version {SyncGroupRules.MinimumEditAgentVersion} it copies only the tables that need it. Update it in Settings first to avoid that."));
+        }
+
         if (added.Count > 0)
         {
             checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "Added tables are copied to each destination on its next run",
@@ -461,6 +467,11 @@ public sealed class EditSyncDestinationWizard : WizardViewModel
         _planned = null;
         await _agent.RefreshAsync();
         var checks = SyncWizardHelpers.AgentChecks(_agent).ToList();
+        if (SyncEditHelpers.OutdatedAgentBlocker(_agent, "A destination's own pause, schedule and row filters") is { } outdated)
+        {
+            checks.Add(outdated);
+        }
+
         var member = _member with
         {
             IsPaused = _settings.IsPaused,
@@ -531,6 +542,19 @@ internal static class SyncEditHelpers
         SyncOptionsStep.IntervalChoices.Any(c => c.Value == current)
             ? SyncOptionsStep.IntervalChoices
             : [.. SyncOptionsStep.IntervalChoices, new Choice<int>(current, SyncOptionsStep.DescribeInterval(current), string.Empty)];
+
+    /// <summary>The agent's version when it's older than <see cref="SyncGroupRules.MinimumEditAgentVersion"/>; null otherwise or unknown.</summary>
+    public static string? OutdatedVersion(ISyncAgentHandle agent) =>
+        agent.Status?.Agent.Version is { } version && SyncAgentService.IsNewer(SyncGroupRules.MinimumEditAgentVersion, version) ? version : null;
+
+    /// <summary>A blocker when the agent is too old to keep a destination's own settings, or to move one.</summary>
+    public static PrerequisiteCheck? OutdatedAgentBlocker(ISyncAgentHandle agent, string what) =>
+        OutdatedVersion(agent) is { } version
+            ? new PrerequisiteCheck(CheckSeverity.Blocker, $"{AgentName(agent)} is version {version}",
+                $"{what} needs version {SyncGroupRules.MinimumEditAgentVersion} or later. Update it in Settings first.")
+            : null;
+
+    public static string AgentName(ISyncAgentHandle agent) => agent.RemoteId is null ? "The Sync Agent" : $"The Sync Agent '{agent.Name}'";
 
     /// <summary>Hands a changed group to the agent that runs it.</summary>
     public static FinalAction Handover(ISyncAgentHandle agent, Func<SyncGroup?> planned) => new(

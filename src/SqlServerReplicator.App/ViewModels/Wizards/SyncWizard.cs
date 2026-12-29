@@ -326,6 +326,11 @@ public sealed class SyncWizard : WizardViewModel
         if (_moving is not null)
         {
             summary.Add(new("Instead of", $"{_movingName} (it keeps its tables and data, but no longer syncs)"));
+            if (SyncEditHelpers.OutdatedAgentBlocker(agent, "Moving a destination") is { } outdated)
+            {
+                checks.Add(outdated);
+            }
+
             if (twoWay)
             {
                 checks.Add(new PrerequisiteCheck(CheckSeverity.Warning, $"Changes made at {_moving.Database} that haven't synced yet don't move",

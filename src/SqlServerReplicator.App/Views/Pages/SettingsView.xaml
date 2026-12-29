@@ -87,6 +87,17 @@
                 </StackPanel>
             </ui:CardExpander>
 
+            <ui:CardControl Margin="0,8,0,0" Icon="{ui:SymbolIcon WindowApps24}">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock FontWeight="SemiBold" Text="Start with Windows" />
+                        <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                                   Text="Open SQL Server Replicator in the notification area when you sign in. Its icon is there whenever the Sync Agent runs on this computer: click it to open the app, right-click it for more." />
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:ToggleSwitch IsChecked="{Binding StartWithWindows}" />
+            </ui:CardControl>
+
             <Grid Margin="0,20,0,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -222,7 +233,7 @@
                 <ui:CardControl.Header>
                     <StackPanel>
                         <TextBlock FontWeight="SemiBold" Text="Keep watching after the window is closed" />
-                        <TextBlock Style="{StaticResource Hint}" Text="The app stays in the notification area and keeps checking. Click its icon to open it; right-click it to exit." />
+                        <TextBlock Style="{StaticResource Hint}" Text="The app stays in the notification area and keeps checking. While the Sync Agent runs on this computer, it always does. Click its icon to open it; right-click it to exit." />
                     </StackPanel>
                 </ui:CardControl.Header>
                 <ui:ToggleSwitch IsChecked="{Binding KeepRunningInBackground}" />

@@ -272,8 +272,19 @@ keep the noise down:
 them through the person's own mail server with MailKit (`EmailSender`), using STARTTLS or SSL,
 and signing in if a user name is given. The SMTP password is stored with DPAPI like server
 passwords. Problems that already exist when the app starts are shown, but not emailed, because
-the previous run most likely sent them. With *Keep watching when the window is closed*, closing
-the window hides it in the tray, and **Exit** in the tray menu quits.
+the previous run most likely sent them.
+
+**The notification-area icon.** `TrayPresence` decides when the icon shows: whenever the Sync
+Agent service runs on this computer, while desktop alerts or *Keep watching* are on, and while
+the window is hidden. It follows the service with the overview's refresh and checks it itself at
+least every 30 seconds, since that refresh can be turned off. While the agent runs or *Keep
+watching* is on, closing the window only hides it; **Exit** in the icon's menu quits (and says
+that the agent keeps running). The menu also shows the agent's state, opens the Sync page,
+starts a stopped agent and turns *Start with Windows* on or off. *Start with Windows* writes the
+app to the user's own `Run` key with `--tray`, so it starts hidden at sign-in without an
+administrator; it turns itself on once the agent is installed, until the person sets it either
+way, and the uninstaller removes the entry. A named mutex (`Local\SqlServerReplicator.App`)
+keeps one copy per sign-in: starting the app again signals the running copy to show its window.
 
 **From SQL Server.** App alerts need the app to be running. For around-the-clock alerting,
 the *Email alerts from SQL Server* wizard (`ServerAlertScriptBuilder`) has SQL Server Agent send
@@ -447,6 +458,31 @@ table fills the column in again next time. NOT NULL columns that were added allo
 made NOT NULL once no row is left without a value. Each change is reported with the run
 (`SyncRunResult.TableChanges`) and listed in the Sync page's history.
 
+**Editing a group.** An edit never starts a destination over. The destination's record
+(`SyncKnownColumns`) also keeps, per table, the row filter it was copied with (`"r"`), and before
+each run `SyncTableRefresh.Find` compares the group's tables with it: a table with no entry was
+added to the group, one whose filter differs is copied again for its new filter, and one missing
+at the destination is created again. Those tables are copied *inside* the run: the engine stages
+every source row that matches (`SyncSql.CopyQuery`) next to the run's changes, adds the
+destination's rows that aren't among them as deletes (`SyncSql.StageMissingRows`), and applies
+the staging tables like any other changes, in the run's one transaction. Rows that no longer
+match are deleted, the others are updated in place, the group's other tables sync as usual, and
+a failure changes nothing. Their tracking versions aren't checked, since the copy brings
+everything. In a two-way group a copied table comes from the source, nothing is sent back for it
+in that run, its identity range is set up first, and both sides' positions are written so it is
+tracked from there. Tables taken out of a group stay at the destinations with their rows; column
+filter changes go through column changes. An older record without filters copies nothing.
+
+**A destination's own settings.** A member can be paused, run on its own interval and, in
+one-way groups, have row filters of its own, which `SyncGroup.TablesFor` combines with the
+group's: `(group filter) AND (own filter)`. They are part of the group's definition, so they
+reach agents on other servers with the group, and `SyncGroupRules` validates them with it. A
+destination moved to another database keeps its id and settings but gets a new record and a
+first copy there; the old database is left as it is. Saving a changed group makes every
+destination due at once. Agents older than 0.6 don't know these settings, so the app blocks
+destination edits and moves for them and warns that they copy the whole group again after a
+table change.
+
 **Two-way groups** are a hub: the source and each destination sync with each other, and the
 source passes changes on to the other destinations. Every write carries a
 Change Tracking context (`SyncContext`), so the engine can tell its own writes from everyone
@@ -537,8 +573,8 @@ instead, since it can't accept the agent's sign-in at all.
   system and the administrators. The agent keeps its own copy of each server's password,
   encrypted with DPAPI for its own account, because it can't read the app's. The app sends a
   server again when you edit it.
-- **Scheduling**: each destination runs on its group's interval, counted from the end of one run
-  to the start of the next. Destinations of one group run one after another, so two runs never
+- **Scheduling**: each destination runs on its group's interval, or on its own, counted from the
+  end of one run to the start of the next. Paused groups and paused destinations don't run. Destinations of one group run one after another, so two runs never
   write to the same source at once; different groups run side by side. *Sync now* skips the wait.
 - **Protocol**: a local named pipe (`SQLServerReplicator.Agent.v1`), one request per connection,
   one line of JSON each way. The pipe admits the system, the administrators and the user who

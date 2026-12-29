@@ -21,10 +21,15 @@ public sealed class AppSettings(ISettingsStore store, ICredentialProtector prote
     private const string EmailPasswordKey = "alerts.email.password";
     private const string UpdateSourceKey = "updates.source";
     private const string UpdateCheckKey = "updates.checkAutomatically";
+    private const string StartWithWindowsKey = "app.startWithWindows";
+    private const string TrayHintKey = "app.trayHintShown";
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
 
     /// <summary>Raised after the alert preferences are saved.</summary>
     public event EventHandler? AlertsChanged;
+
+    /// <summary>Raised after "Start with Windows" is turned on or off.</summary>
+    public event EventHandler? StartWithWindowsChanged;
 
     public AlertPreferences Alerts { get; private set; } = new();
 
@@ -36,6 +41,21 @@ public sealed class AppSettings(ISettingsStore store, ICredentialProtector prote
 
     /// <summary>Whether the app looks for updates by itself: soon after it starts, then twice a day.</summary>
     public bool CheckForUpdatesAutomatically { get; private set; } = true;
+
+    /// <summary>
+    /// Whether the app opens in the notification area when the person signs in to Windows, so its icon
+    /// is there whenever the Sync Agent runs.
+    /// </summary>
+    public bool StartWithWindows { get; private set; }
+
+    /// <summary>
+    /// Whether "Start with Windows" was ever set. Until it is, the app turns it on by itself once the
+    /// Sync Agent is installed on this computer.
+    /// </summary>
+    public bool StartWithWindowsChosen { get; private set; }
+
+    /// <summary>Whether the app already explained, once, that closing its window leaves it in the notification area.</summary>
+    public bool TrayHintShown { get; private set; }
 
     public async Task LoadAsync()
     {
@@ -52,6 +72,10 @@ public sealed class AppSettings(ISettingsStore store, ICredentialProtector prote
         Alerts = await LoadAlertsAsync();
         UpdateSource = await store.GetAsync(UpdateSourceKey) is { Length: > 0 } source ? source : null;
         CheckForUpdatesAutomatically = await store.GetAsync(UpdateCheckKey) is not "false";
+        var startWithWindows = await store.GetAsync(StartWithWindowsKey);
+        StartWithWindowsChosen = startWithWindows is "true" or "false";
+        StartWithWindows = startWithWindows is "true";
+        TrayHintShown = await store.GetAsync(TrayHintKey) is "true";
     }
 
     private async Task<AlertPreferences> LoadAlertsAsync()
@@ -107,6 +131,20 @@ public sealed class AppSettings(ISettingsStore store, ICredentialProtector prote
     {
         CheckForUpdatesAutomatically = check;
         await store.SetAsync(UpdateCheckKey, check ? "true" : "false");
+    }
+
+    public async Task SetStartWithWindowsAsync(bool start)
+    {
+        StartWithWindows = start;
+        StartWithWindowsChosen = true;
+        await store.SetAsync(StartWithWindowsKey, start ? "true" : "false");
+        StartWithWindowsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public async Task SetTrayHintShownAsync()
+    {
+        TrayHintShown = true;
+        await store.SetAsync(TrayHintKey, "true");
     }
 
     public async Task SetRefreshSecondsAsync(int seconds)

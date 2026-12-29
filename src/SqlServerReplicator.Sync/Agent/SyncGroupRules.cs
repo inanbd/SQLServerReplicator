@@ -19,6 +19,12 @@ public static class SyncGroupRules
     /// <summary>The longest row filter a destination can have.</summary>
     public const int MaxRowFilterLength = 4_000;
 
+    /// <summary>
+    /// The first agent version that knows a destination's own pause, schedule and row filters, follows a
+    /// destination moved to another database, and copies only the tables an edit needs.
+    /// </summary>
+    public const string MinimumEditAgentVersion = "0.6.0";
+
     private static bool IsName(string? name) => !string.IsNullOrWhiteSpace(name) && name.Length <= 128;
 
     public static void Validate(SyncGroup group, int minIntervalSeconds = MinIntervalSeconds)
