@@ -64,6 +64,30 @@ public class AlertMonitorTests
     }
 
     [Fact]
+    public void A_failed_backup_and_its_recovery_are_reported()
+    {
+        var monitor = new AlertMonitor();
+        var options = new AlertOptions();
+        var (plan, target) = (Guid.NewGuid(), Guid.NewGuid());
+        ReplicationOverview Backup(HealthLevel health, string? message = null) => new([], [], [], Start)
+        {
+            Backups = [new DatabaseBackupStatus(plan, target, "Nightly", "SQL01", "Shop", health, "Backed up", message)],
+        };
+
+        Assert.Empty(monitor.Process(Backup(HealthLevel.Unknown), options, Start));
+        var failed = Assert.Single(monitor.Process(Backup(HealthLevel.Error, "The disk is full."), options, Start.AddMinutes(1)));
+        Assert.Equal("Shop on SQL01 couldn't be backed up", failed.Title);
+        Assert.Equal("The disk is full.", failed.Message);
+        var email = AlertText.ForEmail([failed], "PC1");
+        Assert.Equal("Backups: Shop on SQL01 couldn't be backed up", email.Subject);
+        Assert.StartsWith("SQL Server Replicator noticed a change in backups:", email.Body);
+
+        var recovered = Assert.Single(monitor.Process(Backup(HealthLevel.Healthy), options, Start.AddMinutes(2)));
+        Assert.Equal("Shop on SQL01 is backed up again", recovered.Title);
+        Assert.Equal(1, Backup(HealthLevel.Error).Summarize().Errors);
+    }
+
+    [Fact]
     public void Pausing_a_failing_destination_doesnt_say_it_works_again()
     {
         var monitor = new AlertMonitor();

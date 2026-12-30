@@ -65,7 +65,7 @@ public sealed partial class OverviewState : ObservableObject
             var replication = Task.Run(() => _service.GetOverviewAsync(servers, _refreshCts.Token));
             await _agents.RefreshAsync(_refreshCts.Token);
             var (syncs, local, remote) = _agents.Health();
-            Current = await replication with { Syncs = syncs, SyncAgent = local, RemoteAgents = remote };
+            Current = await replication with { Syncs = syncs, Backups = _agents.Local.Backups, SyncAgent = local, RemoteAgents = remote };
         }
         catch (OperationCanceledException)
         {

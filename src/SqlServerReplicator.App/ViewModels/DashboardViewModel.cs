@@ -48,6 +48,10 @@ public sealed partial class DashboardViewModel : ObservableObject, IPageViewMode
     [ObservableProperty]
     private int _syncCount;
 
+    /// <summary>Databases in backup plans.</summary>
+    [ObservableProperty]
+    private int _backupCount;
+
     [ObservableProperty]
     private int _healthyCount;
 
@@ -108,6 +112,7 @@ public sealed partial class DashboardViewModel : ObservableObject, IPageViewMode
         PublicationCount = overview.Publications.Count;
         SubscriptionCount = overview.Subscriptions.Count;
         SyncCount = overview.Syncs.Count;
+        BackupCount = overview.Backups.Count;
 
         var summary = overview.Summarize();
         HealthyCount = summary.Healthy;
@@ -150,6 +155,11 @@ public sealed partial class DashboardViewModel : ObservableObject, IPageViewMode
             Attention.Add(new AttentionItem(sync.Health, $"Sync '{sync.GroupName}' to {sync.Destination}{on}", sync.Error ?? sync.StateText, PageKind.Sync));
         }
 
+        foreach (var backup in overview.Backups.Where(b => b.Health is HealthLevel.Error or HealthLevel.Warning))
+        {
+            Attention.Add(new AttentionItem(backup.Health, $"Backup of {backup.Name}", backup.Message ?? backup.StateText, PageKind.Backups));
+        }
+
         Subscriptions.Clear();
         foreach (var row in overview.Subscriptions
                      .Select(s => new SubscriptionRow(s))
@@ -190,6 +200,9 @@ public sealed partial class DashboardViewModel : ObservableObject, IPageViewMode
 
     [RelayCommand]
     private Task NewSyncGroupAsync() => _launcher.NewSyncGroupAsync();
+
+    [RelayCommand]
+    private Task NewBackupPlanAsync() => _launcher.NewBackupPlanAsync();
 
     [RelayCommand]
     private void Open(AttentionItem? item) => _navigation.NavigateTo(item?.Page ?? PageKind.Subscriptions);

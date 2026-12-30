@@ -36,11 +36,11 @@ built that way.
 
 | Project | Responsibility |
 | --- | --- |
-| **Core** | Models (servers, publications, tables, monitoring); capability rules (what each edition and version can do); table eligibility; prerequisite checks; the setup file format (`SetupFile`, `SetupImportPlan`); update location rules; and the **script builders**, which turn a request ("publish these tables to those servers") into an ordered list of T-SQL steps; and the Sync Engine's planning, including `SyncObjectPlanner`, which reads T-SQL with Microsoft's parser (ScriptDom). Pure .NET with no I/O, so all of it is unit-tested. |
-| **SqlServer** | Everything that talks to SQL Server. `ServerInspector` reads a server's version, edition, Agent state, distribution role, databases and tables. `ScriptRunner` executes scripts. `ReplicationMonitor` and `ReplicationOverviewService` read replication health, `ReplicationDetailsReader` reads the details of one publication or subscription, and `MergeConflictReader` reads merge conflicts. `SqlErrorTranslator` turns errors into plain language. |
+| **Core** | Models (servers, publications, tables, monitoring); capability rules (what each edition and version can do); table eligibility; prerequisite checks; the setup file format (`SetupFile`, `SetupImportPlan`); update location rules; and the **script builders**, which turn a request ("publish these tables to those servers") into an ordered list of T-SQL steps; the Sync Engine's planning, including `SyncObjectPlanner`, which reads T-SQL with Microsoft's parser (ScriptDom); and, under `Backup`, the plans, schedules, retention rules and T-SQL of backups. Pure .NET with no I/O, so all of it is unit-tested. |
+| **SqlServer** | Everything that talks to SQL Server. `ServerInspector` reads a server's version, edition, Agent state, distribution role, databases and tables. `ScriptRunner` executes scripts. `ReplicationMonitor` and `ReplicationOverviewService` read replication health, `ReplicationDetailsReader` reads the details of one publication or subscription, and `MergeConflictReader` reads merge conflicts. `BackupRunner` backs up one database, and `BackupReader` reads databases and backup files for the wizards. `SqlErrorTranslator` turns errors into plain language. |
 | **Storage** | The local store in `%LOCALAPPDATA%\SQLServerReplicator\replicator.db`: registered servers, the activity log and settings. Passwords are encrypted with DPAPI before they are written. |
 | **Sync** | `SyncEngine`, which copies data and changes for one destination of a sync group (and `SyncObjectPass` for its procedures, views and other objects), and `AgentClient` with the protocol the app and the agent share. `AgentStatusText` turns the agent's reports into health and plain words. Under `Control`: `ControlDatabase`, `ControlAgentClient`, `AgentKey` and `AgentPackage`, for agents on other servers. |
-| **Agent** | The Sync Agent: a .NET generic host run as a Windows service. `SyncAgent` schedules the runs, `AgentStore` keeps the groups in SQLite, `AgentPipeServer` answers the app, `ControlLink` connects an agent on another server to its control database, and `ServiceInstaller` installs, starts and removes the service. |
+| **Agent** | The Sync Agent: a .NET generic host run as a Windows service. `SyncAgent` schedules the runs, `BackupAgent` the backups, `AgentStore` keeps the groups in SQLite, `AgentPipeServer` answers the app, `ControlLink` connects an agent on another server to its control database, and `ServiceInstaller` installs, starts and removes the service. |
 | **App** | The WPF shell, pages, wizards and services that glue it together. |
 
 ## Why T-SQL procedures instead of RMO
@@ -670,6 +670,46 @@ instead, since it can't accept the agent's sign-in at all.
   same objects from one refresh to the next, so what is open and selected does too; the list is
   only filled again when rows come, go or move.
 
+## Backups
+
+The Sync Agent also makes backups, because it runs while the app is closed and SQL Server Agent isn't
+part of Express. SQL Server writes the files itself (`BACKUP DATABASE … TO DISK` or `TO URL`), so nothing
+passes through this computer, and a plan's place is one the *servers* can reach.
+
+- **A plan** (`BackupPlan`) has databases on any number of servers, one place, a schedule and how long to keep
+  the files. A database can be in one plan only: each full backup starts a new series of
+  differential ones, so two plans would keep breaking each other's.
+- **Schedule** (`BackupSchedule`): full backups on chosen days at a set time, and differential ones every
+  few hours counted from that time, on the clock of the agent's computer. What was missed while the computer was off is
+  made up for once, right after it's back on. A failed backup is tried again after 10 minutes, then 20, up to
+  every 4 hours.
+- **Which kind** (`BackupRules.Choose`): a differential backup is only made when the full one it builds on
+  is the agent's own and its file is still there. `differential_base_guid` in `sys.database_files` says
+  which full backup SQL Server would use; when another tool made one since, the agent makes a full backup instead and
+  says why.
+- **The log**: a database in the full or bulk-logged recovery model keeps its log from its first full backup on, until
+  the log is backed up. So the agent backs it up along with the data, unless
+  another tool did so in the last week: two tools would each have only a part. These log backups keep the log
+  file small; restoring to a moment between two backups isn't built.
+- **Checking**: every backup is written with `CHECKSUM` and read back with `RESTORE VERIFYONLY`. One that can't
+  be read is deleted and counts as failed.
+- **Deleting** (`BackupRetention`): a full backup goes together with everything that builds on it, once the
+  last of those is older than the plan keeps. The newest full backup and what belongs to it always stay.
+  `xp_delete_file` only deletes real backups; where the agent isn't a sysadmin it deletes the file itself if it can
+  reach it, after looking at how it starts. SQL Server can't delete from cloud storage, so the wizard says how many days
+  a rule there has to keep files.
+- **Load**: one server backs up one database at a time, and a few servers do so side by side.
+- **Cloud keys** become a credential on each server (`CREATE CREDENTIAL`, named after the container or
+  bucket), made by the wizard's script. They're masked like passwords, and neither the app nor the agent keeps them.
+- **Setting up** (`BackupSetup`): the script makes the folders, writes a small test backup of `model` (copy-only,
+  deleted right away) so that a folder SQL Server can't write to shows before the plan exists, and lets the agent's
+  Windows account in with `db_backupoperator`.
+- **Restoring** (`BackupSql.Restore`) always makes a new database. `RESTORE FILELISTONLY` gives the files,
+  each gets a new name in the server's own data and log folders, and the script stops when the name is taken. The new database gets
+  `sa`'s login as its owner, as a restored one would otherwise belong to whoever restored it.
+- **Compatibility**: agents before 0.8 leave `Backups` out of their status. The page then says that the agent has
+  to be updated, instead of showing an empty list.
+
 ## Sync Agents on other servers
 
 A sync group should keep running when the app's computer is off, so the Sync Agent can also run
@@ -813,7 +853,7 @@ last. `vpk` is pinned in `.config/dotnet-tools.json` to the library's version.
 
 - **Unit tests** cover capabilities, naming rules, schedules, every script builder, script
   output (masking, SQLCMD export, error handling), storage (with a fake protector), error
-  translation, the agent's protocol and pipe, control documents and keys, agent packages, setup
+  translation, backup schedules, retention, scripts and the agent's handling of plans, the agent's protocol and pipe, control documents and keys, agent packages, setup
   files and import plans, update locations, scheduling with a test clock, merging of edits, replacing
   the agent's files, who may own its data folder, and that the installer stays out of the app's data
   folder.
@@ -844,6 +884,9 @@ last. `vpk` is pinned in `.config/dotnet-tools.json` to the library's version.
     reaching the others, on the second server when there is one), conflicts under each policy
     with the conflict log read and dismissed, and the Sync Agent running groups in the test
     process;
+  - backups: full, differential and log backups that are restored as new databases, another tool's backup in
+    between, a file that is gone, places SQL Server can't write to, deleting old files, stopping
+    halfway, and a sign-in with only the rights the wizard grants;
   - groups moved to another agent, one-way and two-way, which carry on where they stopped and
     keep the changes made on both sides in the meantime;
   - an agent managed through a control database: the database probed before and after setup,

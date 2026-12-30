@@ -99,8 +99,11 @@ public static class AgentHost
         builder.Services.AddSingleton(new AgentStore(options.DatabasePath, protector));
         builder.Services.AddSingleton<ISqlConnectionFactory, SqlConnectionFactory>();
         builder.Services.AddSingleton<SyncAgent>();
+        builder.Services.AddSingleton<IBackupRunner, BackupRunner>();
+        builder.Services.AddSingleton<BackupAgent>();
         builder.Services.AddSingleton<IEmailSender, EmailSender>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SyncAgent>());
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<BackupAgent>());
         builder.Services.AddHostedService<AgentPipeServer>();
         if (options.Control is not null)
         {

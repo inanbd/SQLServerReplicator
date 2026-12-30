@@ -35,6 +35,12 @@ public sealed record AgentOptions
     /// <summary>How often a managed agent tells the control database it's alive, even when nothing changed.</summary>
     public TimeSpan HeartbeatInterval { get; init; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>How many databases are backed up at the same time. On one server it's always one after another.</summary>
+    public int MaxParallelBackups { get; init; } = 3;
+
+    /// <summary>How often the agent looks whether it's time for a backup.</summary>
+    public TimeSpan BackupPollInterval { get; init; } = TimeSpan.FromSeconds(10);
+
     /// <summary>How long a managed agent may lose its control database before it emails about it.</summary>
     public TimeSpan ControlOutageAlertAfter { get; init; } = TimeSpan.FromMinutes(2);
 
@@ -61,7 +67,7 @@ public sealed class SyncAgent : BackgroundService
     private readonly TimeProvider _time;
 
     // Serializes changes to the definitions (groups, servers) so they reach the store in order.
-    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly SemaphoreSlim _gate;
 
     // Guards everything below.
     private readonly Lock _lock = new();
@@ -94,6 +100,7 @@ public sealed class SyncAgent : BackgroundService
     public SyncAgent(AgentStore store, ISqlConnectionFactory connections, AgentOptions options, ILogger<SyncAgent> logger, TimeProvider? time = null)
     {
         _store = store;
+        _gate = store.Definitions;
         _engine = new SyncEngine(connections);
         _options = options;
         _logger = logger;
@@ -290,7 +297,7 @@ public sealed class SyncAgent : BackgroundService
                 await _store.DeleteMemberAsync(group.Id, memberId, cancellationToken);
             }
 
-            await DeleteUnusedServersAsync(cancellationToken);
+            await _store.DeleteUnusedServersAsync(cancellationToken);
             _logger.LogInformation("Sync group {Group} saved with {Members} destination(s).", group.Name, group.Members.Count);
             _wake.Release();
             lock (_lock)
@@ -327,7 +334,7 @@ public sealed class SyncAgent : BackgroundService
             }
 
             await _store.DeleteGroupAsync(groupId, cancellationToken);
-            await DeleteUnusedServersAsync(cancellationToken);
+            await _store.DeleteUnusedServersAsync(cancellationToken);
             _logger.LogInformation("Sync group {Group} deleted.", group.Name);
         }
         finally
@@ -449,7 +456,7 @@ public sealed class SyncAgent : BackgroundService
             var known = await _store.GetServersAsync(includePasswords: false, cancellationToken);
             if (!known.ContainsKey(server.Id))
             {
-                throw new AgentRequestException("No sync group uses that server.");
+                throw new AgentRequestException("No sync group or backup plan uses that server.");
             }
 
             await _store.SaveServerAsync(server, cancellationToken);
@@ -869,17 +876,6 @@ public sealed class SyncAgent : BackgroundService
         {
             _logger.LogWarning(ex, "Couldn't remove old sync history.");
         }
-    }
-
-    private async Task DeleteUnusedServersAsync(CancellationToken cancellationToken)
-    {
-        HashSet<Guid> used;
-        lock (_lock)
-        {
-            used = _groups.Values.SelectMany(g => g.Members.Select(m => m.ServerId).Append(g.SourceServerId)).ToHashSet();
-        }
-
-        await _store.DeleteServersExceptAsync(used, cancellationToken);
     }
 
     private void Forget((Guid Group, Guid Member) key)

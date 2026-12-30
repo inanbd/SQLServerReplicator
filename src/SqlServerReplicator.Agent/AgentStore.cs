@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SqlServerReplicator.Core.Abstractions;
+using SqlServerReplicator.Core.Backup;
 using SqlServerReplicator.Core.Models;
 using SqlServerReplicator.Core.Sync;
 using SqlServerReplicator.Sync;
@@ -37,7 +38,7 @@ public sealed record MemberRecord
 /// </summary>
 public sealed class AgentStore(string databasePath, ICredentialProtector protector)
 {
-    private const int SchemaVersion = 2;
+    private const int SchemaVersion = 3;
 
     private readonly string _connectionString = new SqliteConnectionStringBuilder
     {
@@ -46,6 +47,12 @@ public sealed class AgentStore(string databasePath, ICredentialProtector protect
     }.ToString();
 
     public string DatabasePath { get; } = databasePath;
+
+    /// <summary>
+    /// Held while sync groups, backup plans or servers change, so the changes reach the store in order and no server is
+    /// forgotten between saving it and saving what uses it.
+    /// </summary>
+    public SemaphoreSlim Definitions { get; } = new(1, 1);
 
     public async Task InitializeAsync(CancellationToken cancellationToken)
     {
@@ -86,6 +93,33 @@ public sealed class AgentStore(string databasePath, ICredentialProtector protect
                 """
                 CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
                 PRAGMA user_version = 2;
+                """, null, cancellationToken);
+        }
+
+        if (version < 3)
+        {
+            await ExecAsync(connection,
+                """
+                CREATE TABLE IF NOT EXISTS backup_plans (id TEXT PRIMARY KEY, json TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS backup_targets (
+                    plan_id TEXT NOT NULL,
+                    target_id TEXT NOT NULL,
+                    json TEXT NOT NULL,
+                    PRIMARY KEY (plan_id, target_id));
+                CREATE TABLE IF NOT EXISTS backup_files (
+                    id TEXT PRIMARY KEY,
+                    plan_id TEXT NOT NULL,
+                    target_id TEXT NOT NULL,
+                    json TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS ix_backup_files_target ON backup_files (plan_id, target_id);
+                CREATE TABLE IF NOT EXISTS backup_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    plan_id TEXT NOT NULL,
+                    target_id TEXT NOT NULL,
+                    finished_utc TEXT NOT NULL,
+                    json TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS ix_backup_runs_target ON backup_runs (plan_id, target_id, id);
+                PRAGMA user_version = 3;
                 """, null, cancellationToken);
         }
     }
@@ -154,9 +188,12 @@ public sealed class AgentStore(string databasePath, ICredentialProtector protect
         return servers;
     }
 
-    /// <summary>Forgets servers no group uses any more, with their passwords.</summary>
-    public async Task DeleteServersExceptAsync(IReadOnlySet<Guid> used, CancellationToken cancellationToken)
+    /// <summary>Forgets servers that no sync group and no backup plan uses any more, with their passwords.</summary>
+    public async Task DeleteUnusedServersAsync(CancellationToken cancellationToken)
     {
+        var used = (await GetGroupsAsync(cancellationToken)).SelectMany(g => g.Members.Select(m => m.ServerId).Append(g.SourceServerId))
+            .Concat((await GetBackupPlansAsync(cancellationToken)).SelectMany(p => p.Databases.Select(d => d.ServerId)))
+            .ToHashSet();
         await using var connection = await OpenAsync(cancellationToken);
         var ids = new List<string>();
         await using (var command = Command(connection, "SELECT id FROM servers;", null))
@@ -307,6 +344,124 @@ public sealed class AgentStore(string databasePath, ICredentialProtector protect
         await using var connection = await OpenAsync(cancellationToken);
         await ExecAsync(connection, "DELETE FROM runs WHERE finished_utc < $before;",
             [("$before", before.UtcDateTime.ToString("O", CultureInfo.InvariantCulture))], cancellationToken);
+    }
+
+    public async Task SaveBackupPlanAsync(BackupPlan plan, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await ExecAsync(connection,
+            "INSERT INTO backup_plans (id, json) VALUES ($id, $json) ON CONFLICT (id) DO UPDATE SET json = excluded.json;",
+            [("$id", plan.Id.ToString()), ("$json", JsonSerializer.Serialize(plan, AgentProtocol.Json))], cancellationToken);
+    }
+
+    public Task<IReadOnlyList<BackupPlan>> GetBackupPlansAsync(CancellationToken cancellationToken) =>
+        ListAsync<BackupPlan>("SELECT json FROM backup_plans;", null, cancellationToken);
+
+    /// <summary>Forgets a plan, or with <paramref name="targetId"/> one of its databases: where it stood, its history and its files' names.</summary>
+    public async Task DeleteBackupsAsync(Guid planId, Guid? targetId, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        foreach (var table in new[] { "backup_runs", "backup_files", "backup_targets" })
+        {
+            await ExecAsync(connection, $"DELETE FROM {table} WHERE plan_id = $plan{(targetId is null ? string.Empty : " AND target_id = $target")};",
+                [("$plan", planId.ToString()), ("$target", targetId?.ToString() ?? string.Empty)], cancellationToken, transaction);
+        }
+
+        if (targetId is null)
+        {
+            await ExecAsync(connection, "DELETE FROM backup_plans WHERE id = $plan;", [("$plan", planId.ToString())], cancellationToken, transaction);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task SaveBackupTargetAsync(BackupTargetRecord record, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await ExecAsync(connection,
+            """
+            INSERT INTO backup_targets (plan_id, target_id, json) VALUES ($plan, $target, $json)
+            ON CONFLICT (plan_id, target_id) DO UPDATE SET json = excluded.json;
+            """,
+            [("$plan", record.PlanId.ToString()), ("$target", record.TargetId.ToString()), ("$json", JsonSerializer.Serialize(record, AgentProtocol.Json))],
+            cancellationToken);
+    }
+
+    public Task<IReadOnlyList<BackupTargetRecord>> GetBackupTargetsAsync(CancellationToken cancellationToken) =>
+        ListAsync<BackupTargetRecord>("SELECT json FROM backup_targets;", null, cancellationToken);
+
+    /// <summary>
+    /// Adds what a run did, with the files it made. In one go: a file the agent doesn't know of would never be deleted, and
+    /// one it doesn't have would be offered for a restore.
+    /// </summary>
+    public async Task AddBackupRunAsync(BackupRun run, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        foreach (var file in run.Files)
+        {
+            await SaveBackupFileAsync(connection, file, transaction, cancellationToken);
+        }
+
+        await ExecAsync(connection,
+            "INSERT INTO backup_runs (plan_id, target_id, finished_utc, json) VALUES ($plan, $target, $finished, $json);",
+            [
+                ("$plan", run.PlanId.ToString()), ("$target", run.TargetId.ToString()),
+                ("$finished", run.FinishedUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture)),
+                ("$json", JsonSerializer.Serialize(run, AgentProtocol.Json)),
+            ],
+            cancellationToken, transaction);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    /// <summary>A database's latest runs, newest first.</summary>
+    public Task<IReadOnlyList<BackupRun>> GetBackupRunsAsync(Guid planId, Guid targetId, int count, CancellationToken cancellationToken) =>
+        ListAsync<BackupRun>("SELECT json FROM backup_runs WHERE plan_id = $plan AND target_id = $target ORDER BY id DESC LIMIT $count;",
+            [("$plan", planId.ToString()), ("$target", targetId.ToString()), ("$count", Math.Clamp(count, 1, 1000))], cancellationToken);
+
+    /// <summary>The backup files there are, of one database or of all.</summary>
+    public Task<IReadOnlyList<BackupFile>> GetBackupFilesAsync((Guid Plan, Guid Target)? target, CancellationToken cancellationToken) =>
+        target is { } t
+            ? ListAsync<BackupFile>("SELECT json FROM backup_files WHERE plan_id = $plan AND target_id = $target;",
+                [("$plan", t.Plan.ToString()), ("$target", t.Target.ToString())], cancellationToken)
+            : ListAsync<BackupFile>("SELECT json FROM backup_files;", null, cancellationToken);
+
+    /// <summary>Takes a file that was deleted, or is no longer needed, off the list.</summary>
+    public async Task DeleteBackupFileAsync(Guid fileId, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await ExecAsync(connection, "DELETE FROM backup_files WHERE id = $id;", [("$id", fileId.ToString())], cancellationToken);
+    }
+
+    /// <summary>Deletes what's in the history from before <paramref name="before"/>.</summary>
+    public async Task PruneBackupRunsAsync(DateTimeOffset before, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await ExecAsync(connection, "DELETE FROM backup_runs WHERE finished_utc < $before;",
+            [("$before", before.UtcDateTime.ToString("O", CultureInfo.InvariantCulture))], cancellationToken);
+    }
+
+    private static Task SaveBackupFileAsync(SqliteConnection connection, BackupFile file, SqliteTransaction transaction, CancellationToken cancellationToken) =>
+        ExecAsync(connection, "INSERT INTO backup_files (id, plan_id, target_id, json) VALUES ($id, $plan, $target, $json);",
+            [
+                ("$id", file.Id.ToString()), ("$plan", file.PlanId.ToString()), ("$target", file.TargetId.ToString()),
+                ("$json", JsonSerializer.Serialize(file, AgentProtocol.Json)),
+            ],
+            cancellationToken, transaction);
+
+    private async Task<IReadOnlyList<T>> ListAsync<T>(string sql, (string Name, object Value)[]? parameters, CancellationToken cancellationToken)
+    {
+        var items = new List<T>();
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = Command(connection, sql, parameters);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            items.Add(JsonSerializer.Deserialize<T>(reader.GetString(0), AgentProtocol.Json)!);
+        }
+
+        return items;
     }
 
     private async Task<SqliteConnection> OpenAsync(CancellationToken cancellationToken)

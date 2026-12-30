@@ -214,7 +214,22 @@ public sealed record SyncDestinationStatus(
     public bool EmailedByAgent { get; init; }
 }
 
-/// <summary>The Sync Agent itself, when sync groups are set up on this computer.</summary>
+/// <summary>One database's backups, as the Sync Agent on this computer reports them.</summary>
+public sealed record DatabaseBackupStatus(
+    Guid PlanId,
+    Guid TargetId,
+    string PlanName,
+    string ServerName,
+    string Database,
+    HealthLevel Health,
+    string StateText,
+    string? Message)
+{
+    /// <summary>"Orders on SQL1".</summary>
+    public string Name => $"{Database} on {ServerName}";
+}
+
+/// <summary>The Sync Agent itself, when sync groups or backups are set up on this computer.</summary>
 public sealed record SyncAgentHealth(HealthLevel Health, string Message);
 
 /// <summary>A Sync Agent on another server, as its reports in the control database show it.</summary>
@@ -231,6 +246,9 @@ public sealed record ReplicationOverview(
     /// <summary>The destinations of the Sync Agent's groups.</summary>
     public IReadOnlyList<SyncDestinationStatus> Syncs { get; init; } = [];
 
+    /// <summary>The databases the Sync Agent on this computer backs up.</summary>
+    public IReadOnlyList<DatabaseBackupStatus> Backups { get; init; } = [];
+
     /// <summary>The Sync Agent; null when it isn't installed on this computer.</summary>
     public SyncAgentHealth? SyncAgent { get; init; }
 
@@ -243,6 +261,7 @@ public sealed record ReplicationOverview(
         var items = Publications.Select(p => p.Health)
             .Concat(Subscriptions.Select(s => s.Health))
             .Concat(Syncs.Select(s => s.Health))
+            .Concat(Backups.Select(b => b.Health))
             .ToList();
         var agents = RemoteAgents.Select(a => a.Health).Append(SyncAgent?.Health ?? HealthLevel.Unknown).ToList();
         int Count(HealthLevel level) => items.Count(h => h == level);
@@ -255,7 +274,7 @@ public sealed record ReplicationOverview(
         {
             ( > 0, _, _, _) => (HealthLevel.Error, errors == 1 ? "1 problem needs your attention" : $"{errors} problems need your attention"),
             (_, > 0, _, _) => (HealthLevel.Warning, warnings == 1 ? "Running, with 1 warning" : $"Running, with {warnings} warnings"),
-            (_, _, > 0, _) => (HealthLevel.Paused, healthy == 0 ? "Replication is paused" : $"Running, with {paused} paused"),
+            (_, _, > 0, _) => (HealthLevel.Paused, healthy == 0 ? "Everything is paused" : $"Running, with {paused} paused"),
             (_, _, _, > 0) => (HealthLevel.Healthy, "Everything is running smoothly"),
             _ => (HealthLevel.Unknown, "No replication yet"),
         };

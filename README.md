@@ -9,10 +9,11 @@ cryptic agent error. SQL Server Replicator turns that into short guided wizards.
 servers before anything runs, shows you the exact T-SQL it will execute, and then gives you one
 dashboard for everything you have replicated.
 
-> **Status: version 0.6.** Transactional, snapshot, merge and peer-to-peer
+> **Status: version 0.8.** Transactional, snapshot, merge and peer-to-peer
 > replication on native SQL Server replication, with remote distributors, detailed monitoring
 > and alerts, plus the **Sync Engine**: one-way and two-way sync built on Change Tracking, which
-> also works for Express and Azure SQL Database sources. Sync Agents can now run on other
+> also works for Express and Azure SQL Database sources, and scheduled **backups** of databases on
+> any of your servers. Sync Agents can run on other
 > servers and be managed from here, setups can be exported and imported, and the app installs
 > with Setup.exe and keeps itself up to date. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -21,7 +22,7 @@ dashboard for everything you have replicated.
 | Area | What it does |
 | --- | --- |
 | **Servers** | Register any number of SQL Server instances (Windows, SQL login or Microsoft Entra ID sign-in). The app reads each server's version, edition, SQL Server Agent status and replication role, and explains what that server can and can't do. |
-| **Dashboard** | Health of every publication and subscription across all servers on one page, with problems listed first in plain language. Replication that someone stopped shows as paused. It refreshes automatically (every 30 seconds by default). |
+| **Dashboard** | Health of every publication, subscription, sync destination and backup across all servers on one page, with problems listed first in plain language. Replication that someone stopped shows as paused. It refreshes automatically (every 30 seconds by default). |
 | **Set up distribution** | Turns a server into its own distributor, or connects it to a distributor on another server that several publishers share. It suggests a snapshot folder, creates the database master key that SQL Server recommends, and checks the distributor's version and administrative password before anything changes. |
 | **New publication** | Pick a database, a replication type (transactional, snapshot or merge) and the tables, with optional row and column filters. Tables that can't be used are shown with the reason, for example "transactional replication needs a primary key". For merge, choose who wins conflicts and how long subscribers may stay offline. |
 | **Change publication** | Add or remove tables and change row and column filters of a publication that is already running, without recreating it. |
@@ -37,9 +38,11 @@ dashboard for everything you have replicated.
 | **Move your setup** | Export your servers, the Sync Agents on other servers, this computer's sync groups and the alert settings to one file, with the passwords encrypted under a passphrase. Import it on another computer and choose what to take. Sync groups moved this way carry on where they stopped. |
 | **Updates** | Install with `Setup.exe`, for your Windows account and without an administrator. New versions come from a web address or file share you choose: the app checks by itself, downloads only what changed and updates when you restart it from Settings → Updates, or open it after exiting it. The Sync Agent on this computer is updated right after the app: Windows asks for administrator permission once. If you say no, *Finish update* in the same place does it later. |
 | **Sync page** | Every database that is kept up to date, listed by source server, with the engine that does it: the Sync Engine or SQL Server replication. Servers fold to one line with their number of errors; those with problems come first and start open, and the list can be searched or narrowed to what needs attention or is paused. A server's menu syncs, pauses or resumes everything the Sync Engine takes from it. For each sync destination: its state, the next run, rows copied, where its objects stand and the last error. Sync now, pause a group or one destination, edit a group or a destination, move a destination, copy one again, add or remove destinations, choose the objects a group copies, and review the rows that lost a two-way conflict. |
+| **Backups** | Back up databases on a schedule, on one or many servers, Express included: full backups on the days you choose and small differential ones every few hours in between (weekly and every 4 hours unless you change it). SQL Server saves the files to a folder on the server, a shared network folder, Azure Blob Storage or Amazon S3. The Sync Agent makes the backups, also while the app is closed, has SQL Server read each one back to check it, backs up the log of databases that keep one, tries again after a failure, and deletes files that are no longer needed. The page lists the databases by server, with the last and the next backup and what went wrong; *Back up now* works for one database, a server or a whole plan. |
+| **Restore** | Turns a backup into a **new database** next to the original, so nothing is overwritten: pick a moment from the list of backups, or enter the path of any SQL Server backup file, whichever tool made it. |
 | **Monitoring** | For each publication and subscription: the agent's recent history, changes waiting at the distributor, a chart of the delivery delay, merge sessions, and **Measure delay now**, which times each leg of a change's trip with a tracer token. |
 | **Conflicts** | For merge: each conflict's winning and losing versions side by side. Keep the winner, or swap in the losing version everywhere. For two-way sync groups: every losing change, with its values, until you dismiss it. |
-| **Alerts** | Windows notifications when something starts failing and when it works again, and optional emails through your own mail server. With *Keep watching*, the app checks from the notification area when its window is closed. For alerts that don't need the app at all, a wizard sets up SQL Server Agent and Database Mail to email you on several servers at once. |
+| **Alerts** | Windows notifications when something starts failing, a backup included, and when it works again, and optional emails through your own mail server. With *Keep watching*, the app checks from the notification area when its window is closed. For alerts that don't need the app at all, a wizard sets up SQL Server Agent and Database Mail to email you on several servers at once. |
 | **Day-to-day actions** | Start or pause synchronization, start or stop the Log Reader Agent, generate a new snapshot, reinitialize a subscriber, and remove subscriptions or publications cleanly. |
 | **Activity** | Every action the app ran, with its full log, kept on this computer. |
 
@@ -105,6 +108,13 @@ another server.
 - For the Sync Engine, the account you connect with needs permission to turn on Change Tracking
   and snapshot isolation at the source (`db_owner` is enough), and to create tables at the
   destinations.
+- For backups, the Sync Agent's sign-in needs the `db_backupoperator` role in each database, and
+  `CREATE ANY DATABASE` on the server to check backups (SQL Server asks for it, although nothing is
+  created). The wizard's script grants both to the agent's Windows account. Making folders and deleting old files on
+  another computer needs `sysadmin`; without it, make the folder yourself. SQL Server writes the files, so
+  the account its service runs as needs to be allowed to change files in that folder. Azure Blob Storage
+  needs SQL Server 2016 or later; S3 needs 2022 or later and not Express. Backup plans are for SQL Server on your own
+  or virtual machines: Azure SQL Database and managed instances make their own backups.
 - To copy procedures, views and other objects, the Sync Agent's sign-in needs `VIEW DEFINITION` on the
   source database to see their T-SQL (without it the copies stay as they are, and the Sync page says
   so), and to create and change them at the destinations (`db_owner`,
@@ -147,7 +157,7 @@ servers.
 updates, an https address or a file share:
 
 ```powershell
-./build/pack.ps1 -Version 0.7.0 -UpdateSource \\fileserver\share\Replicator -Upload
+./build/pack.ps1 -Version 0.8.0 -UpdateSource \\fileserver\share\Replicator -Upload
 ```
 
 It fetches the latest release from that location, so the new one gets a small delta package,
@@ -206,7 +216,8 @@ Windows account, so the file is useless on another machine or account.
 **Settings → Open data folder** takes you there.
 
 The Sync Agent keeps its own store in `%ProgramData%\SQL Server Replicator\Agent\agent.db`: the
-sync groups, the servers they use, where each destination stands and the recent runs. Its copies
+sync groups and backup plans, the servers they use, where each destination and each database's backups stand and
+the recent runs. Its copies
 of the passwords are encrypted with DPAPI for the system account, and only the system and the
 administrators can open the folder. If the folder belongs to somebody else, the agent doesn't start
 and tells you what to do. In the databases, the Sync Engine adds a `replicator` schema:
@@ -229,7 +240,11 @@ own `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` key; uninstalling remov
 leaves the Sync Agent on this computer in place: remove it first in Settings if you don't need it
 any more.
 
-An exported setup (`.replicator.json`) is plain JSON. With passwords included, they are encrypted
+Backup files are wherever the plan puts them, and stay there when a plan is deleted or the app is
+uninstalled. The key of cloud storage is kept by the SQL Servers themselves, as a credential; the app and the agent
+don't store it.
+
+An exported setup (`.replicator.json`) is plain JSON. Backup plans aren't in it. With passwords included, they are encrypted
 with AES-256-GCM under a key made from your passphrase (PBKDF2-SHA256, 600,000 rounds); the rest,
 such as server names, can be read by anyone with the file.
 

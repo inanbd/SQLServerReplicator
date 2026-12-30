@@ -108,6 +108,7 @@ public partial class App : Application
         services.AddSingleton<ReplicationOverviewService>();
         services.AddSingleton<MergeConflictReader>();
         services.AddSingleton<SyncConflictReader>();
+        services.AddSingleton<BackupReader>();
 
         // App services
         services.AddSingleton<AppSettings>();
@@ -138,6 +139,7 @@ public partial class App : Application
         services.AddSingleton<PublicationsViewModel>();
         services.AddSingleton<SubscriptionsViewModel>();
         services.AddSingleton<SyncViewModel>();
+        services.AddSingleton<BackupsViewModel>();
         services.AddSingleton<ActivityViewModel>();
         services.AddSingleton<SetupExportViewModel>();
         services.AddSingleton<SettingsViewModel>();

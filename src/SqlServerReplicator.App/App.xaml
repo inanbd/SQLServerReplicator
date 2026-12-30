@@ -12,6 +12,7 @@
                 <ResourceDictionary Source="/Resources/Styles.xaml" />
                 <ResourceDictionary Source="/Resources/Templates.xaml" />
                 <ResourceDictionary Source="/Views/Wizards/WizardTemplates.xaml" />
+                <ResourceDictionary Source="/Views/Wizards/BackupTemplates.xaml" />
             </ResourceDictionary.MergedDictionaries>
 
             <!--

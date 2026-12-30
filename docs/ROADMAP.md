@@ -145,6 +145,32 @@ run. Running it on Windows 11 with SQL Server 2025 Standard found, and 0.4.1 fix
 - The installer, an update from 0.4.0 to 0.4.1 (a 567 KB delta), the agent's update and the
   uninstall were all tried for real; the uninstall keeps your data.
 
+## Version 0.8: backups
+
+- **Backup plans**: databases on one or many servers, Express included, are backed up on a schedule. Full
+  backups on chosen days and differential ones every 1 to 24 hours in between; a week and 4 hours to start with.
+- **Four places**: a folder on each server, a shared network folder, Azure Blob Storage, or Amazon S3 and
+  storage that works like it.
+- **Run by the Sync Agent**, also while the app is closed. Each backup is checked, failed ones are tried again,
+  the log is kept short, and old files are deleted without breaking a backup that still needs them.
+- **Restore as a new database**, from the list of backups or from any backup file. Nothing is overwritten.
+- **A Backups page** by server, like the Sync page, with *Back up now* for a database, a server or a plan.
+  The dashboard, the tray icon and the alerts include backups.
+- **The dashboard fits narrow windows**: its headline and numbers were cut off there.
+
+### Known limits of 0.8
+
+- You can restore to the moment of a full or differential backup, not to a moment in between. The log
+  backups keep the log file small.
+- System databases (`master`, `msdb`) aren't included, so logins and jobs aren't either.
+- Only the Sync Agent on the app's computer makes backups, not agents on other servers. That computer has to be on;
+  backups it missed are made up for when it's back.
+- Files in the cloud aren't deleted by the app: give the storage a rule for that. The wizard says after how many days.
+- A backup in the cloud is one file of up to about 195 GB, compressed.
+- Azure Blob Storage and S3 were built from Microsoft's documentation and haven't been tried with a real account
+  yet. Neither have servers on Linux.
+- Exported setups don't contain backup plans.
+
 ## Version 0.7: the Sync page by server, one update, and objects for one destination
 
 - **The Sync page lists databases by source server.** Each server folds to one line that says how its
@@ -317,6 +343,8 @@ No new features: the whole app was tested against SQL Server 2025, and what went
 
 - **Change Data Capture** as a second change source for the Sync Engine, where column history is
   needed.
+- **Point-in-time restore**: log backups every few minutes, and restoring to any moment.
+- **Backups by agents on other servers**, so the app's computer needn't be on.
 - **Alerts to Microsoft Teams** and other chat tools, next to the Windows notifications and
   emails.
 - **Updating agents on other servers from the app**, without installing their package again.

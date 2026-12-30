@@ -100,6 +100,9 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
     [ObservableProperty]
     private string? _actionMessage;
 
+    /// <summary>The databases it backs up and how that goes, for the dashboard and alerts.</summary>
+    public IReadOnlyList<DatabaseBackupStatus> Backups => Status is { } status ? BackupStatusText.Databases(status) : [];
+
     /// <summary>Raised after each check, on the UI thread.</summary>
     public event EventHandler? Refreshed;
 
@@ -135,8 +138,8 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
     public string Headline => State switch
     {
         SyncAgentState.NotBundled => "Not included in this copy of the app. Reinstall the app to get it.",
-        SyncAgentState.NotInstalled => "Not installed. Install it to keep sync groups running, even when this app is closed.",
-        SyncAgentState.Stopped => "Installed, but stopped. Sync groups don't run until it starts.",
+        SyncAgentState.NotInstalled => "Not installed. Install it to keep sync groups and backups running, even when this app is closed.",
+        SyncAgentState.Stopped => "Installed, but stopped. Sync groups and backups don't run until it starts.",
         SyncAgentState.Starting => "Starting…",
         SyncAgentState.Running when Info is { ManagedBy: { } managedBy } =>
             $"Running · version {Info.Version} · managed through {managedBy}, so its sync groups are changed in the app that manages it",
@@ -227,7 +230,7 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
                     ? "The Sync Agent is older than this app. Finish the update in Settings."
                     : "The Sync Agent is newer than this app. Update the app in Settings."),
             SyncAgentState.Running => new(HealthLevel.Healthy, "The Sync Agent is running."),
-            SyncAgentState.Stopped => new(HealthLevel.Error, "The Sync Agent service is stopped, so sync groups don't run. Start it in Settings."),
+            SyncAgentState.Stopped => new(HealthLevel.Error, "The Sync Agent service is stopped, so sync groups and backups don't run. Start it in Settings."),
             SyncAgentState.Unreachable => new(HealthLevel.Error, Problem ?? "The Sync Agent doesn't answer."),
             SyncAgentState.NoAccess => new(HealthLevel.Warning, Problem ?? "This Windows account can't use the Sync Agent."),
             _ => null,

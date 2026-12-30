@@ -15,7 +15,7 @@ namespace SqlServerReplicator.Agent;
 /// Answers the app on a local named pipe. On Windows the pipe admits the system, the administrators,
 /// the agent's own account and the users the installer allowed, and refuses clients from the network.
 /// </summary>
-public sealed class AgentPipeServer(SyncAgent agent, AgentOptions options, ILogger<AgentPipeServer> logger) : BackgroundService
+public sealed class AgentPipeServer(SyncAgent agent, BackupAgent backups, AgentOptions options, ILogger<AgentPipeServer> logger) : BackgroundService
 {
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromMinutes(2);
 
@@ -151,17 +151,27 @@ public sealed class AgentPipeServer(SyncAgent agent, AgentOptions options, ILogg
                     $"This agent is managed through the control database {control.Description}. Change its sync groups in the app that manages it.");
             }
 
+            if (options.Control is not null && request.Operation == Ops.SaveBackupPlan)
+            {
+                throw new AgentRequestException("This agent is managed through a control database, which doesn't carry backup plans. Make them on a computer whose agent is managed by the app there.");
+            }
+
             object? result = request.Operation switch
             {
                 Ops.Hello => agent.Info,
-                Ops.Status => await agent.GetStatusAsync(cancellationToken),
+                Ops.Status => await agent.GetStatusAsync(cancellationToken) with { Backups = await backups.GetStatusAsync(cancellationToken) },
                 Ops.SaveGroup => await agent.SaveGroupAsync(Payload<SaveGroupRequest>(request), cancellationToken),
                 Ops.DeleteGroup => await Done(agent.DeleteGroupAsync(Payload<GroupRequest>(request).GroupId, cancellationToken)),
                 Ops.SyncNow => await Done(agent.SyncNowAsync(Payload<SyncNowRequest>(request), cancellationToken)),
                 Ops.Reinitialize => await Done(agent.ReinitializeAsync(Payload<ReinitializeRequest>(request), cancellationToken)),
                 Ops.SetPaused => await Done(agent.SetPausedAsync(Payload<SetPausedRequest>(request), cancellationToken)),
                 Ops.History => await agent.GetHistoryAsync(Payload<HistoryRequest>(request), cancellationToken),
-                Ops.UpdateServer => await Done(agent.UpdateServerAsync(Payload<ServerRegistration>(request), cancellationToken)),
+                Ops.UpdateServer => await Done(UpdateServerAsync(Payload<ServerRegistration>(request), cancellationToken)),
+                Ops.SaveBackupPlan => await backups.SavePlanAsync(Payload<SaveBackupPlanRequest>(request), cancellationToken),
+                Ops.DeleteBackupPlan => await Done(backups.DeletePlanAsync(Payload<BackupPlanRequest>(request).PlanId, cancellationToken)),
+                Ops.SetBackupPaused => await Done(backups.SetPausedAsync(Payload<SetBackupPausedRequest>(request), cancellationToken)),
+                Ops.BackUpNow => await Done(backups.BackUpNowAsync(Payload<BackUpNowRequest>(request), cancellationToken)),
+                Ops.BackupDetails => await backups.GetDetailsAsync(Payload<BackupDetailsRequest>(request), cancellationToken),
                 _ => throw new AgentRequestException($"The agent doesn't know the request \"{request.Operation}\". Update the agent to the app's version."),
             };
             return new AgentResponse(true, null, JsonSerializer.SerializeToElement(result, AgentProtocol.Json));
@@ -175,6 +185,12 @@ public sealed class AgentPipeServer(SyncAgent agent, AgentOptions options, ILogg
             logger.LogError(ex, "The Sync Agent failed to answer a {Operation} request.", request.Operation);
             return new AgentResponse(false, $"The Sync Agent couldn't do that: {ex.Message}");
         }
+    }
+
+    private async Task UpdateServerAsync(ServerRegistration server, CancellationToken cancellationToken)
+    {
+        await agent.UpdateServerAsync(server, cancellationToken);
+        await backups.RetryAsync(server.Id, cancellationToken);
     }
 
     private static async Task<object?> Done(Task task)

@@ -7,6 +7,7 @@ public enum PageKind
     Publications,
     Subscriptions,
     Sync,
+    Backups,
     Activity,
     Settings,
 }

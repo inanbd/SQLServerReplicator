@@ -132,7 +132,7 @@ public sealed class SyncAgentTests : IAsyncLifetime
         Assert.Equal("secret", (await store.GetServersAsync(includePasswords: true, TestContext.Current.CancellationToken))[server.Id].Password);
         Assert.Null((await store.GetServersAsync(includePasswords: false, TestContext.Current.CancellationToken))[server.Id].Password);
 
-        await store.DeleteServersExceptAsync(new HashSet<Guid>(), TestContext.Current.CancellationToken);
+        await store.DeleteUnusedServersAsync(TestContext.Current.CancellationToken);
         Assert.Empty(await store.GetServersAsync(includePasswords: false, TestContext.Current.CancellationToken));
     }
 

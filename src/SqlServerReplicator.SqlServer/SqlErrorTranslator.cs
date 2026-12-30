@@ -72,7 +72,43 @@ public static class SqlErrorTranslator
             14013 or 14012 => "This database isn't enabled for publishing.",
             14016 => "A publication with this name already exists in the database. Choose another name.",
             14058 => "This subscription already exists.",
+            3201 or 3202 or 3203 or 3271 or 3078 or 22048 or 22049 => BackupHint(sql.Message),
             21010 => "Replication can't connect because the server name doesn't match @@SERVERNAME. Register the server with its real name (not an IP address or alias).",
+            _ => null,
+        };
+    }
+
+    /// <summary>Why SQL Server couldn't write or read a backup file: the reason is in the Windows error that comes with it.</summary>
+    internal static string? BackupHint(string message)
+    {
+        // "Operating system error 5(Access is denied.)" from BACKUP, "returned error 5, 'Access is denied.'" from the folder procedures.
+        bool Has(string text) => message.Contains(text, StringComparison.OrdinalIgnoreCase);
+        bool Code(params ReadOnlySpan<int> codes)
+        {
+            foreach (var code in codes)
+            {
+                if (Has($"error {code}(") || Has($"error {code},"))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return true switch
+        {
+            _ when Code(5, 65, 1326) =>
+                @"SQL Server isn't allowed to use this folder. It's SQL Server's own Windows account that needs to read and write there, not yours: usually NT SERVICE\MSSQLSERVER for a folder on the server, and the server's computer account (DOMAIN\SERVER$) for a network folder.",
+            _ when Code(51, 53, 64, 67) =>
+                "The server can't reach the network folder. Check its name, and that the other computer is on and reachable from the server.",
+            _ when Code(3, 21) => "The folder doesn't exist on the server.",
+            _ when Code(161) => "The folder's name isn't valid.",
+            _ when Code(2) => "The backup file isn't there any more.",
+            _ when Code(112) => "The disk with the backup folder is full. Free some space, or keep backups for fewer days.",
+            _ when Code(86) || Has("(403)") || Has("credential") =>
+                "The cloud storage didn't accept the key the server has for it. It may be missing, expired or without permission to write. Save a new key by editing the backup plan.",
+            _ when Has("(404)") => "The container, bucket or file isn't there.",
             _ => null,
         };
     }

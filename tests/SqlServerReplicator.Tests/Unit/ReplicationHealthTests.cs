@@ -165,7 +165,7 @@ public class ReplicationHealthTests
         Assert.Equal("Running, with 1 paused", some.Headline);
         Assert.Equal((1, 0, 0, 1), (some.Healthy, some.Warnings, some.Errors, some.Paused));
 
-        Assert.Equal("Replication is paused", Overview([], [paused]).Summarize().Headline);
+        Assert.Equal("Everything is paused", Overview([], [paused]).Summarize().Headline);
         Assert.Equal("Running, with 1 warning", Overview([], [paused, Subscription(AgentRunState.Idle, warnings: 2)]).Summarize().Headline);
         Assert.Equal("2 problems need your attention", (Overview([], [paused, Subscription(AgentRunState.Failed)]) with
         {

@@ -2,6 +2,7 @@ using System.IO;
 using Microsoft.Extensions.DependencyInjection;
 using SqlServerReplicator.App.ViewModels;
 using SqlServerReplicator.App.ViewModels.Wizards;
+using SqlServerReplicator.Core.Backup;
 using SqlServerReplicator.Core.Setup;
 using SqlServerReplicator.Core.Sync;
 using SqlServerReplicator.SqlServer;
@@ -164,6 +165,42 @@ public sealed class WizardLauncher(IServiceProvider services)
         return Task.CompletedTask;
     }
 
+    /// <summary>A new backup plan, with <paramref name="server"/> on top when one is given.</summary>
+    public Task<bool> NewBackupPlanAsync(ServerRegistration? server = null) => ShowAsync(BackupPlan(server, null));
+
+    public Task<bool> EditBackupPlanAsync(BackupPlan plan) => ShowAsync(BackupPlan(null, plan));
+
+    private BackupPlanWizard BackupPlan(ServerRegistration? server, BackupPlan? existing) =>
+        new(Context, services.GetRequiredService<SyncAgentService>(), services.GetRequiredService<BackupReader>(), server, existing) { ShowBackupsPage = ShowBackupsPageAsync };
+
+    /// <summary>Restores one of the backups a plan made of a database, as a new database.</summary>
+    public Task<bool> RestoreBackupAsync(BackupPlan plan, BackupTarget target)
+    {
+        if (services.GetRequiredService<ServerCatalog>().Find(target.ServerId) is not { } server)
+        {
+            Dialogs.ShowMessage("The server isn't in your server list",
+                "It was taken off the Servers page, and this app restores with the sign-in there. Add it again, copy the paths of the files from this database's history, and use “Restore from a file”.", MessageKind.Warning);
+            return Task.FromResult(false);
+        }
+
+        var reader = services.GetRequiredService<BackupReader>();
+        return ShowAsync(new RestoreBackupWizard(Context, reader,
+            new RestorePointStep(services.GetRequiredService<SyncAgentService>(), server, plan, target), $"Restore {target.Database}"));
+    }
+
+    /// <summary>Restores a backup file by its path.</summary>
+    public Task<bool> RestoreBackupFileAsync()
+    {
+        var (context, reader) = (Context, services.GetRequiredService<BackupReader>());
+        return ShowAsync(new RestoreBackupWizard(context, reader, new RestoreFileStep(context, reader, OrOnly(null)), "Restore from a file"));
+    }
+
+    private Task ShowBackupsPageAsync()
+    {
+        services.GetRequiredService<NavigationService>().NavigateTo(PageKind.Backups);
+        return Task.CompletedTask;
+    }
+
     /// <summary>Opens the conflict viewer of a merge publication.</summary>
     public void ShowConflicts(ServerRegistration publisher, string database, string publication) =>
         Dialogs.ShowConflicts(new ConflictsViewModel(
@@ -175,7 +212,7 @@ public sealed class WizardLauncher(IServiceProvider services)
     {
         if (needsServers && services.GetRequiredService<ServerCatalog>().Servers.Count == 0)
         {
-            Dialogs.ShowMessage("Add a server first", "Register at least one SQL Server instance on the Servers page before setting up replication.");
+            Dialogs.ShowMessage("Add a server first", "Register at least one SQL Server instance on the Servers page before setting anything up.");
             return false;
         }
 

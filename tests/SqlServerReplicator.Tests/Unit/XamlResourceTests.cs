@@ -76,6 +76,24 @@ public partial class XamlResourceTests
     private static partial Regex NameAsContentPattern();
 
     /// <summary>
+    /// A wizard step checks itself again whenever one of its properties changes. Raising a change during that check goes
+    /// round until the stack is full, and the app is gone without a word.
+    /// </summary>
+    [Fact]
+    public void A_steps_check_raises_no_changes()
+    {
+        var checks = Directory.EnumerateFiles(Repository.PathOf("src", "SqlServerReplicator.App", "ViewModels"), "*.cs", SearchOption.AllDirectories)
+            .SelectMany(file => StepCheckPattern().Matches(File.ReadAllText(file)).Select(m => (File: Path.GetFileName(file), Code: m.Value)))
+            .ToList();
+
+        Assert.NotEmpty(checks);
+        Assert.DoesNotContain(checks, c => c.Code.Contains("OnPropertyChanged", StringComparison.Ordinal));
+    }
+
+    [GeneratedRegex(@"override string\? GetProblem\(\)\s*(=>.*?;\s*$|\{.*?^    \})", RegexOptions.Multiline | RegexOptions.Singleline)]
+    private static partial Regex StepCheckPattern();
+
+    /// <summary>
     /// In a plain list, screen readers hear an item's ToString(): without one of its own, that's the name of its class,
     /// or everything a record holds.
     /// </summary>

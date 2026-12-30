@@ -26,7 +26,7 @@ public static class AlertText
         var shown = alerts.OrderByDescending(a => a.Level).Take(max).Select(a => "• " + a.Title);
         return
         [
-            new AlertNotification(alerts.Max(a => a.Level), "Replication: " + Headline(alerts),
+            new AlertNotification(alerts.Max(a => a.Level), $"{Subject(alerts)}: {Headline(alerts)}",
                 string.Join("\n", shown) + $"\n…and {alerts.Count - max} more. Open SQL Server Replicator for details."),
         ];
     }
@@ -57,9 +57,10 @@ public static class AlertText
             throw new ArgumentException("There is nothing to send.", nameof(alerts));
         }
 
-        var subject = alerts.Count == 1 ? $"Replication: {alerts[0].Title}" : $"Replication: {Headline(alerts)}";
+        var about = Subject(alerts);
+        var subject = $"{about}: {(alerts.Count == 1 ? alerts[0].Title : Headline(alerts))}";
         var body = new StringBuilder();
-        body.AppendLine(alerts.Count == 1 ? "SQL Server Replicator noticed a change in replication:" : "SQL Server Replicator noticed these changes in replication:");
+        body.AppendLine($"SQL Server Replicator noticed {(alerts.Count == 1 ? "a change" : "these changes")} in {about.ToLowerInvariant()}:");
         foreach (var alert in alerts.OrderByDescending(a => a.Level).ThenBy(a => a.Time))
         {
             body.AppendLine();
@@ -75,6 +76,13 @@ public static class AlertText
         body.AppendLine();
         body.AppendLine(footer ?? $"Open SQL Server Replicator on {computerName} for details and actions.");
         return new AlertEmail(subject, body.ToString());
+    }
+
+    /// <summary>What the alerts are about, together.</summary>
+    private static string Subject(IReadOnlyList<ReplicationAlert> alerts)
+    {
+        var backups = alerts.Count(a => AlertMonitor.IsBackup(a.Key));
+        return backups == 0 ? "Replication" : backups == alerts.Count ? "Backups" : "Replication and backups";
     }
 
     /// <summary>The email "Send test email" sends.</summary>

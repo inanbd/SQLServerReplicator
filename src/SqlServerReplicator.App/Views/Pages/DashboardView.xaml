@@ -16,7 +16,7 @@
             <Grid>
                 <StackPanel>
                     <TextBlock Style="{StaticResource PageTitle}" Text="Dashboard" />
-                    <TextBlock Style="{StaticResource PageSubtitle}" Text="Replication health across all your servers, in one place." />
+                    <TextBlock Style="{StaticResource PageSubtitle}" Text="Replication and backups across all your servers, in one place." />
                 </StackPanel>
                 <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top" Orientation="Horizontal" Visibility="{Binding ShowOverview, Converter={StaticResource BoolToVisibility}}">
                     <ui:ProgressRing Width="18" Height="18" Margin="0,0,10,0" IsIndeterminate="True"
@@ -66,76 +66,75 @@
 
                 <!--  Health headline and main actions  -->
                 <Border Margin="0,24,0,0" Style="{StaticResource Panel}">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel VerticalAlignment="Center">
-                            <ContentControl Margin="0,0,0,8" HorizontalAlignment="Left" Content="{Binding OverallHealth}" Focusable="False"
-                                            Visibility="{Binding IsChecked, Converter={StaticResource BoolToVisibility}}" />
-                            <TextBlock FontSize="22" FontWeight="SemiBold" Text="{Binding HealthHeadline}" />
-                        </StackPanel>
-                        <WrapPanel Grid.Column="1" VerticalAlignment="Center">
-                            <ui:Button Margin="0,0,8,0" Padding="16,8" Appearance="Primary" Command="{Binding ReplicateDatabasesCommand}"
+                    <StackPanel>
+                        <ContentControl Margin="0,0,0,8" HorizontalAlignment="Left" Content="{Binding OverallHealth}" Focusable="False"
+                                        Visibility="{Binding IsChecked, Converter={StaticResource BoolToVisibility}}" />
+                        <TextBlock FontSize="22" FontWeight="SemiBold" Text="{Binding HealthHeadline}" TextWrapping="Wrap" />
+                        <WrapPanel Margin="0,8,0,0">
+                            <ui:Button Margin="0,8,8,0" Padding="16,8" Appearance="Primary" Command="{Binding ReplicateDatabasesCommand}"
                                        Content="Replicate databases" Icon="{ui:SymbolIcon DatabaseArrowRight24}"
                                        ToolTip="Copy one or many databases to other servers in one guided step" />
-                            <ui:Button Margin="0,0,8,0" Padding="12,8" Command="{Binding NewPublicationCommand}" Content="New publication"
+                            <ui:Button Margin="0,8,8,0" Padding="12,8" Command="{Binding NewPublicationCommand}" Content="New publication"
                                        ToolTip="Choose exactly which tables of one database to share" />
-                            <ui:Button Margin="0,0,8,0" Padding="12,8" Command="{Binding NewSubscriptionCommand}" Content="New subscription"
+                            <ui:Button Margin="0,8,8,0" Padding="12,8" Command="{Binding NewSubscriptionCommand}" Content="New subscription"
                                        ToolTip="Send an existing publication to more servers" />
-                            <ui:Button Padding="12,8" Command="{Binding NewSyncGroupCommand}" Content="New sync group"
+                            <ui:Button Margin="0,8,8,0" Padding="12,8" Command="{Binding NewSyncGroupCommand}" Content="New sync group"
                                        ToolTip="Sync tables with the Sync Engine, one-way or two-way; works with Express and Azure SQL Database" />
+                            <ui:Button Margin="0,8,0,0" Padding="12,8" Command="{Binding NewBackupPlanCommand}" Content="New backup plan"
+                                       ToolTip="Back up databases on a schedule; works with Express too" />
                         </WrapPanel>
-                    </Grid>
+                    </StackPanel>
                 </Border>
 
-                <!--  Numbers  -->
-                <Grid Margin="0,16,0,0">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="1.2*" />
-                    </Grid.ColumnDefinitions>
-                    <Border Margin="0,0,8,0" Style="{StaticResource Panel}">
+                <!--  Numbers: in one row, or in two with less room  -->
+                <UniformGrid x:Name="Numbers" Margin="-4,12,-4,-4" Columns="6" SizeChanged="OnNumbersSizeChanged">
+                    <Border Margin="4" Style="{StaticResource Panel}">
                         <StackPanel>
                             <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Servers" />
                             <TextBlock Style="{StaticResource BigNumber}" Text="{Binding ServerCount}" />
                         </StackPanel>
                     </Border>
-                    <Border Grid.Column="1" Margin="4,0,4,0" Style="{StaticResource Panel}">
+                    <Border Margin="4" Style="{StaticResource Panel}">
                         <StackPanel>
                             <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Publications" />
                             <TextBlock Style="{StaticResource BigNumber}" Text="{Binding PublicationCount}" />
                         </StackPanel>
                     </Border>
-                    <Border Grid.Column="2" Margin="4,0,4,0" Style="{StaticResource Panel}">
+                    <Border Margin="4" Style="{StaticResource Panel}">
                         <StackPanel>
                             <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Subscriptions" />
                             <TextBlock Style="{StaticResource BigNumber}" Text="{Binding SubscriptionCount}" />
                         </StackPanel>
                     </Border>
-                    <Border Grid.Column="3" Margin="4,0,4,0" Style="{StaticResource Panel}">
+                    <Border Margin="4" Style="{StaticResource Panel}">
                         <StackPanel>
                             <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Sync destinations" />
                             <TextBlock Style="{StaticResource BigNumber}" Text="{Binding SyncCount}" />
                         </StackPanel>
                     </Border>
-                    <Border Grid.Column="4" Margin="8,0,0,0" Style="{StaticResource Panel}">
+                    <Border Margin="4" Style="{StaticResource Panel}">
                         <StackPanel>
-                            <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Healthy · warnings · errors" TextWrapping="Wrap" />
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Style="{StaticResource BigNumber}" Foreground="{DynamicResource SystemFillColorSuccessBrush}" Text="{Binding HealthyCount}" />
-                                <TextBlock Margin="8,0" VerticalAlignment="Center" FontSize="24" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Text="·" />
-                                <TextBlock Style="{StaticResource BigNumber}" Foreground="{DynamicResource SystemFillColorCautionBrush}" Text="{Binding WarningCount}" />
-                                <TextBlock Margin="8,0" VerticalAlignment="Center" FontSize="24" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Text="·" />
-                                <TextBlock Style="{StaticResource BigNumber}" Foreground="{DynamicResource SystemFillColorCriticalBrush}" Text="{Binding ErrorCount}" />
-                            </StackPanel>
+                            <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Backups" ToolTip="Databases in a backup plan" />
+                            <TextBlock Style="{StaticResource BigNumber}" Text="{Binding BackupCount}" />
                         </StackPanel>
                     </Border>
-                </Grid>
+                    <Border Margin="4" Style="{StaticResource Panel}">
+                        <StackPanel>
+                            <Viewbox HorizontalAlignment="Left" StretchDirection="DownOnly">
+                                <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="OK · warnings · errors" ToolTip="Healthy, warnings and errors" />
+                            </Viewbox>
+                            <Viewbox HorizontalAlignment="Left" StretchDirection="DownOnly">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Style="{StaticResource BigNumber}" Foreground="{DynamicResource SystemFillColorSuccessBrush}" Text="{Binding HealthyCount}" />
+                                    <TextBlock Margin="8,0" VerticalAlignment="Center" FontSize="24" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Text="·" />
+                                    <TextBlock Style="{StaticResource BigNumber}" Foreground="{DynamicResource SystemFillColorCautionBrush}" Text="{Binding WarningCount}" />
+                                    <TextBlock Margin="8,0" VerticalAlignment="Center" FontSize="24" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Text="·" />
+                                    <TextBlock Style="{StaticResource BigNumber}" Foreground="{DynamicResource SystemFillColorCriticalBrush}" Text="{Binding ErrorCount}" />
+                                </StackPanel>
+                            </Viewbox>
+                        </StackPanel>
+                    </Border>
+                </UniformGrid>
 
                 <!--  Servers registered but nothing replicated yet  -->
                 <Border Margin="0,16,0,0" Padding="28" Style="{StaticResource Panel}" Visibility="{Binding ShowGetStarted, Converter={StaticResource BoolToVisibility}}">

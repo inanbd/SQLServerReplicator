@@ -105,6 +105,7 @@ public sealed partial class AlertService : ObservableObject
         var problems = overview.Publications.Count(p => p.Health == HealthLevel.Error) +
                        overview.Subscriptions.Count(s => s.Health == HealthLevel.Error) +
                        overview.Syncs.Count(s => s.Health == HealthLevel.Error) +
+                       overview.Backups.Count(b => b.Health == HealthLevel.Error) +
                        (overview.SyncAgent?.Health == HealthLevel.Error ? 1 : 0) +
                        overview.RemoteAgents.Count(a => a.Health == HealthLevel.Error) +
                        overview.Problems.Count;

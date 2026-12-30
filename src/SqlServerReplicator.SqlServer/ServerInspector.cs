@@ -277,8 +277,7 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
     {
         await using var connection = connections.Create(server, "master");
         await connection.OpenAsync(cancellationToken);
-        return await TryScalarAsync<string>(connection,
-            "SELECT CAST(SERVERPROPERTY('InstanceDefaultBackupPath') AS nvarchar(4000));", cancellationToken);
+        return await TryScalarAsync<string>(connection, Core.Backup.BackupSql.ReadDefaultFolder + "\nSELECT @folder;", cancellationToken);
     }
 
     /// <summary>The distribution databases a distributor hosts and the publishers it serves.</summary>

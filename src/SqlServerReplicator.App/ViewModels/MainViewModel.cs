@@ -13,6 +13,7 @@ public sealed partial class MainViewModel : ObservableObject
         PublicationsViewModel publications,
         SubscriptionsViewModel subscriptions,
         SyncViewModel sync,
+        BackupsViewModel backups,
         ActivityViewModel activity,
         SettingsViewModel settings,
         NavigationService navigation,
@@ -29,6 +30,7 @@ public sealed partial class MainViewModel : ObservableObject
             new(PageKind.Publications, "Publications", SymbolRegular.DatabaseArrowRight24, publications),
             new(PageKind.Subscriptions, "Subscriptions", SymbolRegular.ArrowSyncCircle24, subscriptions),
             new(PageKind.Sync, "Sync", SymbolRegular.ArrowSync24, sync),
+            new(PageKind.Backups, "Backups", SymbolRegular.DatabaseArrowDown20, backups),
             new(PageKind.Activity, "Activity", SymbolRegular.History24, activity),
         ];
         SettingsItem = new NavItem(PageKind.Settings, "Settings", SymbolRegular.Settings24, settings);

@@ -134,6 +134,13 @@ public sealed class AlertMonitor
     /// <summary>The key of a sync destination's alerts.</summary>
     public static string SyncKey(Guid groupId, Guid memberId) => $"SYNC|{groupId}|{memberId}";
 
+    private const string BackupPrefix = "BACKUP|";
+
+    /// <summary>The key of a database's backup alerts.</summary>
+    public static string BackupKey(Guid planId, Guid targetId) => $"{BackupPrefix}{planId}|{targetId}";
+
+    public static bool IsBackup(string key) => key.StartsWith(BackupPrefix, StringComparison.Ordinal);
+
     /// <summary>The key of a remote Sync Agent's alerts.</summary>
     public static string AgentKey(Guid agentId) => $"AGENT|{agentId}";
 
@@ -192,6 +199,12 @@ public sealed class AlertMonitor
             var name = $"Sync '{sync.GroupName}' to {sync.Destination}";
             yield return new Item(SyncKey(sync.GroupId, sync.MemberId), sync.Health, name, $"{name} has a problem", $"{name} needs attention",
                 $"{name} works again", sync.Error ?? sync.StateText);
+        }
+
+        foreach (var backup in overview.Backups)
+        {
+            yield return new Item(BackupKey(backup.PlanId, backup.TargetId), backup.Health, $"Backup of {backup.Name}", $"{backup.Name} couldn't be backed up",
+                $"The backup of {backup.Name} needs attention", $"{backup.Name} is backed up again", backup.Message ?? backup.StateText);
         }
     }
 

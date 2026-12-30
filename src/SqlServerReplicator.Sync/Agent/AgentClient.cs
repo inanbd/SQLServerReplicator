@@ -3,6 +3,7 @@ using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
+using SqlServerReplicator.Core.Backup;
 using SqlServerReplicator.Core.Models;
 using SqlServerReplicator.Core.Sync;
 
@@ -29,7 +30,7 @@ public sealed class AgentUnavailableException(string message, Exception? innerEx
 public sealed class AgentRequestException(string message) : Exception(message);
 
 /// <summary>Talks to the Sync Agent on this computer.</summary>
-public sealed class AgentClient(AgentClientOptions? options = null) : ISyncAgentClient
+public sealed class AgentClient(AgentClientOptions? options = null) : ISyncAgentClient, IBackupClient
 {
     private readonly AgentClientOptions _options = options ?? new AgentClientOptions();
 
@@ -66,6 +67,21 @@ public sealed class AgentClient(AgentClientOptions? options = null) : ISyncAgent
     /// <summary>Updates the sign-in details of a server the agent uses (after the user changed them in the app).</summary>
     public Task UpdateServerAsync(ServerRegistration server, CancellationToken cancellationToken = default) =>
         SendAsync<bool>(AgentProtocol.Operations.UpdateServer, server, cancellationToken);
+
+    public Task<BackupPlan> SaveBackupPlanAsync(BackupPlan plan, IEnumerable<ServerRegistration> servers, bool startNow, CancellationToken cancellationToken = default) =>
+        SendAsync<BackupPlan>(AgentProtocol.Operations.SaveBackupPlan, new SaveBackupPlanRequest(plan, servers.ToList(), startNow), cancellationToken);
+
+    public Task DeleteBackupPlanAsync(Guid planId, CancellationToken cancellationToken = default) =>
+        SendAsync<bool>(AgentProtocol.Operations.DeleteBackupPlan, new BackupPlanRequest(planId), cancellationToken);
+
+    public Task SetBackupPausedAsync(Guid planId, bool paused, CancellationToken cancellationToken = default) =>
+        SendAsync<bool>(AgentProtocol.Operations.SetBackupPaused, new SetBackupPausedRequest(planId, paused), cancellationToken);
+
+    public Task BackUpNowAsync(Guid planId, Guid? targetId = null, bool full = false, CancellationToken cancellationToken = default) =>
+        SendAsync<bool>(AgentProtocol.Operations.BackUpNow, new BackUpNowRequest(planId, targetId, full), cancellationToken);
+
+    public Task<BackupDetails> GetBackupDetailsAsync(Guid planId, Guid targetId, int runs = 50, CancellationToken cancellationToken = default) =>
+        SendAsync<BackupDetails>(AgentProtocol.Operations.BackupDetails, new BackupDetailsRequest(planId, targetId, runs), cancellationToken);
 
     private async Task<T> SendAsync<T>(string operation, object? payload, CancellationToken cancellationToken)
     {

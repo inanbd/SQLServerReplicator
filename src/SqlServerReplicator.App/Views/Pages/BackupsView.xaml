@@ -1,0 +1,412 @@
+<UserControl
+    x:Class="SqlServerReplicator.App.Views.Pages.BackupsView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    xmlns:models="clr-namespace:SqlServerReplicator.Core.Models;assembly=SqlServerReplicator.Core"
+    xmlns:vm="clr-namespace:SqlServerReplicator.App.ViewModels"
+    d:DataContext="{d:DesignInstance Type=vm:BackupsViewModel}"
+    mc:Ignorable="d">
+    <UserControl.Resources>
+        <!--  In a narrow list the databases' names get the room of these columns (see OnListSizeChanged).  -->
+        <GridLength x:Key="LastColumn">112</GridLength>
+        <GridLength x:Key="NextColumn">88</GridLength>
+
+        <!--  A server: one line that opens and folds its databases, with a button to back up all of them  -->
+        <ControlTemplate x:Key="ServerSection" TargetType="Expander">
+            <!--  The margin on the right keeps the scroll bar off the buttons.  -->
+            <StackPanel Margin="0,0,10,4" d:DataContext="{d:DesignInstance Type=vm:BackupServerGroup}">
+                <Grid>
+                    <ToggleButton x:Name="HeaderSite" AutomationProperties.Name="{Binding SpokenName}" Style="{StaticResource ServerHeading}"
+                                  IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="126" />
+                                <ColumnDefinition Width="36" />
+                            </Grid.ColumnDefinitions>
+                            <DockPanel>
+                                <ui:SymbolIcon Margin="0,0,8,0" FontSize="18" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Symbol="Server24" />
+                                <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}">
+                                    <Run FontWeight="SemiBold" Text="{Binding Name, Mode=OneWay}" /><Run Text="   " /><Run FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Summary.CountText, Mode=OneWay}" />
+                                </TextBlock>
+                            </DockPanel>
+                            <ContentControl Grid.Column="1" VerticalAlignment="Center" Content="{Binding Summary.Badge}" Focusable="False" ToolTip="{Binding Summary.Detail}" />
+                        </Grid>
+                    </ToggleButton>
+                    <ui:Button Width="32" Height="32" Margin="0,0,4,0" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center" Appearance="Transparent" BorderBrush="Transparent"
+                               AutomationProperties.Name="{Binding Name, StringFormat='Back up all databases of {0} now'}" Command="{Binding BackUpAllCommand}" Icon="{ui:SymbolIcon Play24}"
+                               ToolTip="Back up all of this server's databases now" />
+                </Grid>
+                <ContentPresenter x:Name="ExpandSite" Margin="0,2,0,8" Visibility="Collapsed" />
+            </StackPanel>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsExpanded" Value="True">
+                    <Setter TargetName="ExpandSite" Property="Visibility" Value="Visible" />
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate>
+    </UserControl.Resources>
+    <Grid Margin="32,24,32,24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <Grid Margin="0,0,0,20">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock Style="{StaticResource PageTitle}" Text="Backups" />
+                <TextBlock Style="{StaticResource PageSubtitle}"
+                           Text="Databases that are backed up on a schedule, by the Sync Agent. It works without SQL Server Agent, so Express works too." />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Top" Orientation="Horizontal">
+                <ui:Button Margin="0,0,8,0" Command="{Binding RefreshCommand}" Content="Refresh" Icon="{ui:SymbolIcon ArrowClockwise24}" />
+                <ui:Button Margin="0,0,8,0" Command="{Binding RestoreFileCommand}" Content="Restore from a file…" Icon="{ui:SymbolIcon ArrowReset24}"
+                           ToolTip="Restore any SQL Server backup file as a new database, also one that isn't in this list." />
+                <ui:Button Appearance="Primary" Command="{Binding NewPlanCommand}" Content="New backup plan" Icon="{ui:SymbolIcon Add24}" />
+            </StackPanel>
+        </Grid>
+
+        <!--  The agent isn't running: explain, and offer to install or start it.  -->
+        <Border Grid.Row="1" Padding="40" VerticalAlignment="Top" Style="{StaticResource Panel}"
+                Visibility="{Binding ShowAgentPanel, Converter={StaticResource BoolToVisibility}}">
+            <StackPanel MaxWidth="560" HorizontalAlignment="Center">
+                <ui:SymbolIcon HorizontalAlignment="Center" FontSize="48" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Symbol="ArrowSyncCircle24" />
+                <TextBlock Margin="0,12,0,0" HorizontalAlignment="Center" FontSize="18" FontWeight="SemiBold" Text="The Sync Agent makes the backups" />
+                <TextBlock HorizontalAlignment="Center" Style="{StaticResource Hint}" Text="{Binding Agent.Headline}" TextAlignment="Center" />
+                <TextBlock Margin="0,8,0,0" HorizontalAlignment="Center" Style="{StaticResource Hint}" TextAlignment="Center"
+                           Text="It's a Windows service on this computer, so backups go on when this app is closed. Windows asks for administrator permission to install or start it." />
+                <StackPanel Margin="0,16,0,0" HorizontalAlignment="Center" Orientation="Horizontal">
+                    <ui:Button Margin="0,0,8,0" Appearance="Primary" Command="{Binding InstallAgentCommand}" Content="Install the Sync Agent" Icon="{ui:SymbolIcon ArrowDownload24}"
+                               Visibility="{Binding Agent.CanInstall, Converter={StaticResource BoolToVisibility}}" />
+                    <ui:Button Margin="0,0,8,0" Appearance="Primary" Command="{Binding StartAgentCommand}" Content="Start the Sync Agent" Icon="{ui:SymbolIcon Play24}"
+                               Visibility="{Binding Agent.CanStart, Converter={StaticResource BoolToVisibility}}" />
+                    <ui:Button Command="{Binding OpenSettingsCommand}" Content="Settings" Icon="{ui:SymbolIcon Settings24}" />
+                </StackPanel>
+                <ui:ProgressRing Width="20" Height="20" Margin="0,12,0,0" IsIndeterminate="True" Visibility="{Binding Agent.IsBusy, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Margin="0,8,0,0" HorizontalAlignment="Center" Text="{Binding Agent.ActionMessage}" TextAlignment="Center" TextWrapping="Wrap"
+                           Visibility="{Binding Agent.ActionMessage, Converter={StaticResource EmptyToCollapsed}}" />
+            </StackPanel>
+        </Border>
+
+        <!--  The agent runs but can't make backups.  -->
+        <Border Grid.Row="1" Padding="40" VerticalAlignment="Top" Style="{StaticResource Panel}" Visibility="{Binding CannotText, Converter={StaticResource EmptyToCollapsed}}">
+            <StackPanel MaxWidth="560" HorizontalAlignment="Center">
+                <ui:SymbolIcon HorizontalAlignment="Center" FontSize="48" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Symbol="ArrowSyncCircle24" />
+                <TextBlock Margin="0,12,0,0" HorizontalAlignment="Center" FontSize="18" FontWeight="SemiBold" Text="This Sync Agent can't make backups yet" />
+                <TextBlock HorizontalAlignment="Center" Style="{StaticResource Hint}" Text="{Binding CannotText}" TextAlignment="Center" />
+                <ui:Button Margin="0,16,0,0" HorizontalAlignment="Center" Appearance="Primary" Command="{Binding OpenSettingsCommand}" Content="Open Settings" Icon="{ui:SymbolIcon Settings24}" />
+            </StackPanel>
+        </Border>
+
+        <!--  No plan yet.  -->
+        <Border Grid.Row="1" Padding="40" VerticalAlignment="Top" Style="{StaticResource Panel}"
+                Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}">
+            <StackPanel HorizontalAlignment="Center">
+                <ui:SymbolIcon HorizontalAlignment="Center" FontSize="48" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Symbol="DatabaseArrowDown20" />
+                <TextBlock Margin="0,12,0,0" HorizontalAlignment="Center" FontSize="18" FontWeight="SemiBold" Text="No backup plans yet" />
+                <TextBlock MaxWidth="520" HorizontalAlignment="Center" Style="{StaticResource Hint}" TextAlignment="Center"
+                           Text="A backup plan says which databases are backed up, when, and where the files go: a folder on each server, a network folder, or Azure or S3 storage. One plan can cover databases on many servers." />
+                <ui:Button Margin="0,16,0,0" HorizontalAlignment="Center" Appearance="Primary" Command="{Binding NewPlanCommand}"
+                           Content="New backup plan" Icon="{ui:SymbolIcon Add24}" />
+            </StackPanel>
+        </Border>
+
+        <Grid Grid.Row="1" Visibility="{Binding HasItems, Converter={StaticResource BoolToVisibility}}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.7*" MinWidth="420" />
+                <ColumnDefinition Width="16" />
+                <ColumnDefinition Width="*" MaxWidth="420" />
+            </Grid.ColumnDefinitions>
+
+            <Border Padding="8" SizeChanged="OnListSizeChanged" Style="{StaticResource Panel}">
+                <DockPanel>
+                    <DockPanel Margin="4,4,4,8" DockPanel.Dock="Top">
+                        <ui:Button Margin="8,0,0,0" Command="{Binding ToggleAllCommand}" DockPanel.Dock="Right"
+                                   Visibility="{Binding CanToggleAll, Converter={StaticResource BoolToVisibility}}">
+                            <ui:Button.Style>
+                                <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
+                                    <Setter Property="Content" Value="Expand all" />
+                                    <Setter Property="Icon" Value="{ui:SymbolIcon ArrowMaximizeVertical24}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsAllExpanded}" Value="True">
+                                            <Setter Property="Content" Value="Collapse all" />
+                                            <Setter Property="Icon" Value="{ui:SymbolIcon ArrowMinimizeVertical24}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </ui:Button.Style>
+                        </ui:Button>
+                        <ui:TextBox Icon="{ui:SymbolIcon Search24}" PlaceholderText="Search servers, databases and plans"
+                                    Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" />
+                    </DockPanel>
+                    <WrapPanel Margin="4,0,4,8" DockPanel.Dock="Top">
+                        <RadioButton AutomationProperties.Name="{Binding Items.Count, StringFormat='All, {0}'}" Style="{StaticResource FilterPill}"
+                                     IsChecked="{Binding Filter, Converter={StaticResource EnumEquals}, ConverterParameter=All}">
+                            <TextBlock><Run Text="All" /> <Run Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Items.Count, Mode=OneWay}" /></TextBlock>
+                        </RadioButton>
+                        <RadioButton AutomationProperties.Name="{Binding AttentionCount, StringFormat='Needs attention, {0}'}" Style="{StaticResource FilterPill}"
+                                     IsChecked="{Binding Filter, Converter={StaticResource EnumEquals}, ConverterParameter=NeedsAttention}">
+                            <TextBlock>
+                                <Run Text="Needs attention" />
+                                <Run Text="{Binding AttentionCount, Mode=OneWay}">
+                                    <Run.Style>
+                                        <Style TargetType="Run">
+                                            <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding AttentionCount}" Value="0">
+                                                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+                                                    <Setter Property="FontWeight" Value="Normal" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Run.Style>
+                                </Run>
+                            </TextBlock>
+                        </RadioButton>
+                        <RadioButton AutomationProperties.Name="{Binding PausedCount, StringFormat='Paused, {0}'}" Style="{StaticResource FilterPill}"
+                                     IsChecked="{Binding Filter, Converter={StaticResource EnumEquals}, ConverterParameter=Paused}">
+                            <TextBlock><Run Text="Paused" /> <Run Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding PausedCount, Mode=OneWay}" /></TextBlock>
+                        </RadioButton>
+                    </WrapPanel>
+                    <Grid Margin="12,0,10,6" DockPanel.Dock="Top" Visibility="{Binding NothingText, Converter={StaticResource EmptyToCollapsed}, ConverterParameter=invert}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="{DynamicResource LastColumn}" />
+                            <ColumnDefinition Width="{DynamicResource NextColumn}" />
+                            <ColumnDefinition Width="162" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Text="Server and database" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Grid.Column="1" FontSize="12" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Text="Last backup" />
+                        <TextBlock Grid.Column="2" FontSize="12" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Text="Next" />
+                        <TextBlock Grid.Column="3" FontSize="12" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Text="Status" />
+                    </Grid>
+                    <StackPanel Margin="0,40,0,0" DockPanel.Dock="Top" Visibility="{Binding NothingText, Converter={StaticResource EmptyToCollapsed}}">
+                        <TextBlock HorizontalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding NothingText}" />
+                        <ui:Button Margin="0,12,0,0" HorizontalAlignment="Center" Command="{Binding ShowAllCommand}" Content="Show all databases" />
+                    </StackPanel>
+                    <ListBox AutomationProperties.Name="Servers and databases" Background="Transparent" BorderThickness="0" ItemsSource="{Binding View}" SelectedItem="{Binding Selected}"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListBox.GroupStyle>
+                            <GroupStyle>
+                                <GroupStyle.ContainerStyle>
+                                    <Style TargetType="GroupItem">
+                                        <!--  Screen readers get the group in place of its open heading, so it says the same.  -->
+                                        <Setter Property="AutomationProperties.Name" Value="{Binding Name.SpokenName}" />
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="GroupItem">
+                                                    <Expander DataContext="{Binding Name}" IsExpanded="{Binding IsExpanded}" Template="{StaticResource ServerSection}"
+                                                              AutomationProperties.Name="{Binding SpokenName}" Focusable="False">
+                                                        <ItemsPresenter />
+                                                    </Expander>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </GroupStyle.ContainerStyle>
+                            </GroupStyle>
+                        </ListBox.GroupStyle>
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="Margin" Value="0,1" />
+                                <Setter Property="Padding" Value="32,6,0,6" />
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:BackupRow}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="{DynamicResource LastColumn}" />
+                                        <ColumnDefinition Width="{DynamicResource NextColumn}" />
+                                        <ColumnDefinition Width="162" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,8,0">
+                                        <TextBlock FontWeight="SemiBold" Text="{Binding Database}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}">
+                                            <Run Text="{Binding ProblemText, Mode=OneWay}">
+                                                <Run.Style>
+                                                    <Style TargetType="Run">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding Health}" Value="{x:Static models:HealthLevel.Error}">
+                                                                <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Run.Style>
+                                            </Run><Run Text="{Binding PlanText, Mode=OneWay}" />
+                                        </TextBlock>
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{Binding LastShort}" TextTrimming="CharacterEllipsis" ToolTip="{Binding LastTip}" />
+                                    <TextBlock Grid.Column="2" VerticalAlignment="Center" Text="{Binding NextShort}" TextTrimming="CharacterEllipsis" ToolTip="{Binding NextText}" />
+                                    <ContentControl Grid.Column="3" VerticalAlignment="Center" Content="{Binding Health}" Focusable="False" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </DockPanel>
+            </Border>
+
+            <!--  Nothing is selected: say what this side is for.  -->
+            <Border Grid.Column="2" Padding="24,40" VerticalAlignment="Top" Style="{StaticResource Panel}"
+                    Visibility="{Binding HasSelection, Converter={StaticResource InverseBoolToVisibility}}">
+                <StackPanel>
+                    <ui:SymbolIcon HorizontalAlignment="Center" FontSize="32" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Symbol="Database24" />
+                    <TextBlock Margin="0,12,0,0" HorizontalAlignment="Center" Style="{StaticResource Hint}" TextAlignment="Center"
+                               Text="Open a server and select a database to see its backups, back it up now, or restore it." />
+                </StackPanel>
+            </Border>
+
+            <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" Visibility="{Binding HasSelection, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel>
+                    <Border Style="{StaticResource Panel}">
+                        <StackPanel DataContext="{Binding Selected}">
+                            <ContentControl HorizontalAlignment="Left" Content="{Binding Health}" Focusable="False" />
+                            <TextBlock Margin="0,8,0,0" FontSize="20" FontWeight="SemiBold" Text="{Binding Database}" TextWrapping="Wrap" />
+                            <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding ServerName}" TextWrapping="Wrap" />
+                            <Grid Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="130" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <TextBlock Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Status" />
+                                <TextBlock Grid.Column="1" Margin="0,3" Text="{Binding StateText}" TextWrapping="Wrap" />
+                                <TextBlock Grid.Row="1" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Last full" />
+                                <TextBlock Grid.Row="1" Grid.Column="1" Margin="0,3" Text="{Binding Status.LastFullUtc, Converter={StaticResource RelativeTime}}" TextWrapping="Wrap" />
+                                <TextBlock Grid.Row="2" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Last differential" />
+                                <TextBlock Grid.Row="2" Grid.Column="1" Margin="0,3" Text="{Binding Status.LastDifferentialUtc, Converter={StaticResource RelativeTime}}" TextWrapping="Wrap" />
+                                <TextBlock Grid.Row="3" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Last log" Visibility="{Binding LogText, Converter={StaticResource EmptyToCollapsed}}" />
+                                <TextBlock Grid.Row="3" Grid.Column="1" Margin="0,3" Text="{Binding LogText}" TextWrapping="Wrap" Visibility="{Binding LogText, Converter={StaticResource EmptyToCollapsed}}" />
+                                <TextBlock Grid.Row="4" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Next backup" />
+                                <TextBlock Grid.Row="4" Grid.Column="1" Margin="0,3" Text="{Binding NextText}" TextWrapping="Wrap" />
+                                <TextBlock Grid.Row="5" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Files kept" />
+                                <TextBlock Grid.Row="5" Grid.Column="1" Margin="0,3" Text="{Binding FilesText}" TextWrapping="Wrap" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <ui:InfoBar Margin="0,12,0,0" Title="{Binding Selected.ErrorTitle}" IsClosable="False" IsOpen="True" Message="{Binding Selected.ErrorText}" Severity="Error"
+                                Visibility="{Binding Selected.ErrorText, Converter={StaticResource EmptyToCollapsed}}" />
+                    <ui:InfoBar Margin="0,12,0,0" Title="Backed up, but have a look" IsClosable="False" IsOpen="True" Message="{Binding Selected.WarningText}" Severity="Warning"
+                                Visibility="{Binding Selected.WarningText, Converter={StaticResource EmptyToCollapsed}}" />
+
+                    <Border Margin="0,12,0,0" Style="{StaticResource Panel}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="This database" />
+                            <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" Appearance="Primary" Command="{Binding BackUpNowCommand}" CommandParameter="{Binding Selected}"
+                                       Content="Back up now" Icon="{ui:SymbolIcon Play24}" ToolTip="A differential backup when there is a full one to build on, otherwise a full one." />
+                            <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Command="{Binding RestoreCommand}"
+                                       CommandParameter="{Binding Selected}" Content="Restore as a new database…" Icon="{ui:SymbolIcon ArrowReset24}"
+                                       ToolTip="Puts a backup next to the original under another name. The original isn't touched." />
+                            <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Command="{Binding BackUpFullCommand}"
+                                       CommandParameter="{Binding Selected}" Content="Make a full backup now" Icon="{ui:SymbolIcon Database24}" />
+                            <ui:Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Appearance="Danger" Command="{Binding RemoveDatabaseCommand}"
+                                       CommandParameter="{Binding Selected}" Content="Stop backing it up…" Icon="{ui:SymbolIcon Delete24}" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Margin="0,12,0,0" Style="{StaticResource Panel}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="{Binding Selected.Plan.Name, StringFormat='Plan: {0}'}" TextWrapping="Wrap" />
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="130" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <TextBlock Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Covers" />
+                                <TextBlock Grid.Column="1" Margin="0,3" Text="{Binding PlanDatabasesText}" TextWrapping="Wrap" />
+                                <TextBlock Grid.Row="1" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Schedule" />
+                                <TextBlock Grid.Row="1" Grid.Column="1" Margin="0,3" Text="{Binding Selected.ScheduleText}" TextWrapping="Wrap" />
+                                <TextBlock Grid.Row="2" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Saved to" />
+                                <TextBlock Grid.Row="2" Grid.Column="1" Margin="0,3" Text="{Binding Selected.PlaceText}" TextWrapping="Wrap" />
+                                <TextBlock Grid.Row="3" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Kept for" />
+                                <TextBlock Grid.Row="3" Grid.Column="1" Margin="0,3" Text="{Binding Selected.KeepText}" />
+                            </Grid>
+                            <UniformGrid Margin="0,0,0,8" Columns="2">
+                                <ui:Button Margin="0,0,4,0" HorizontalAlignment="Stretch" Command="{Binding BackUpPlanCommand}" CommandParameter="{Binding Selected}"
+                                           Content="Back up all" Icon="{ui:SymbolIcon Play24}" ToolTip="Back up every database of the plan now." />
+                                <ui:Button Margin="4,0,0,0" HorizontalAlignment="Stretch" Command="{Binding PauseCommand}" CommandParameter="{Binding Selected}">
+                                    <ui:Button.Style>
+                                        <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
+                                            <Setter Property="Content" Value="Pause" />
+                                            <Setter Property="Icon" Value="{ui:SymbolIcon Pause24}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Selected.IsPaused}" Value="True">
+                                                    <Setter Property="Content" Value="Resume" />
+                                                    <Setter Property="Icon" Value="{ui:SymbolIcon Play24}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </ui:Button.Style>
+                                </ui:Button>
+                            </UniformGrid>
+                            <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Command="{Binding EditPlanCommand}"
+                                       CommandParameter="{Binding Selected}" Content="Edit plan…" Icon="{ui:SymbolIcon Edit24}" ToolTip="Its databases, schedule, place, or how long files are kept." />
+                            <ui:Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Appearance="Danger" Command="{Binding DeletePlanCommand}"
+                                       CommandParameter="{Binding Selected}" Content="Delete plan…" Icon="{ui:SymbolIcon Delete24}" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Margin="0,12,0,0" Style="{StaticResource Panel}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="Recent backups" />
+                            <TextBlock Style="{StaticResource Hint}" Text="Reading the history…" Visibility="{Binding IsLoadingHistory, Converter={StaticResource BoolToVisibility}}" />
+                            <TextBlock Foreground="{DynamicResource SystemFillColorCriticalBrush}" Text="{Binding HistoryError}" TextWrapping="Wrap"
+                                       Visibility="{Binding HistoryError, Converter={StaticResource EmptyToCollapsed}}" />
+                            <ItemsControl ItemsSource="{Binding History}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type vm:BackupRunRow}">
+                                        <Grid Margin="0,4">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="122" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Time, Converter={StaticResource RelativeTime}}"
+                                                       ToolTip="{Binding Time.LocalDateTime}" />
+                                            <TextBlock x:Name="Message" Grid.Column="1" FontSize="12" Text="{Binding Text}" TextWrapping="Wrap" />
+                                            <TextBlock Grid.Column="2" Margin="8,0,0,0" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Duration}" />
+                                            <ui:Button Grid.Column="3" Width="28" Height="28" Margin="4,-5,0,0" Padding="0" VerticalAlignment="Top" Appearance="Transparent" BorderBrush="Transparent"
+                                                       AutomationProperties.Name="Copy the file path" Icon="{ui:SymbolIcon Copy24}" CommandParameter="{Binding}" ToolTip="{Binding FilesText}"
+                                                       Command="{Binding DataContext.CopyPathsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                       Visibility="{Binding HasFiles, Converter={StaticResource BoolToVisibility}}" />
+                                        </Grid>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding Succeeded}" Value="False">
+                                                <Setter TargetName="Message" Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+    </Grid>
+</UserControl>
