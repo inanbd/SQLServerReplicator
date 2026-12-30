@@ -15,6 +15,7 @@
     <conv:EnumEqualsConverter x:Key="EnumEquals" />
     <conv:RelativeTimeConverter x:Key="RelativeTime" />
     <conv:LatencyConverter x:Key="Latency" />
+    <conv:HealthBadgeConverter x:Key="ToHealthBadge" />
 
     <!--  Typography  -->
     <Style x:Key="PageTitle" TargetType="TextBlock">
@@ -99,43 +100,42 @@
         </Setter>
     </Style>
 
-    <!--  Status pills: HealthLevel  -->
-    <DataTemplate DataType="{x:Type models:HealthLevel}">
+    <!--  Status pills: a HealthLevel with its usual word, or a HealthBadge with words of its own  -->
+    <DataTemplate DataType="{x:Type models:HealthBadge}">
         <Border x:Name="Pill" Padding="8,2,10,2" HorizontalAlignment="Left" VerticalAlignment="Center" CornerRadius="10"
                 Background="{DynamicResource SystemFillColorSuccessBackgroundBrush}">
             <StackPanel Orientation="Horizontal">
                 <ui:SymbolIcon x:Name="Icon" Margin="0,0,4,0" FontSize="14" Filled="True" Symbol="CheckmarkCircle24"
                                Foreground="{DynamicResource SystemFillColorSuccessBrush}" />
-                <TextBlock x:Name="Label" VerticalAlignment="Center" FontSize="12" Text="Healthy"
+                <TextBlock VerticalAlignment="Center" FontSize="12" Text="{Binding Text, Mode=OneWay}"
                            Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
             </StackPanel>
         </Border>
         <DataTemplate.Triggers>
-            <DataTrigger Binding="{Binding}" Value="{x:Static models:HealthLevel.Warning}">
+            <DataTrigger Binding="{Binding Level}" Value="{x:Static models:HealthLevel.Warning}">
                 <Setter TargetName="Pill" Property="Background" Value="{DynamicResource SystemFillColorCautionBackgroundBrush}" />
                 <Setter TargetName="Icon" Property="Symbol" Value="Warning24" />
                 <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
-                <Setter TargetName="Label" Property="Text" Value="Needs attention" />
             </DataTrigger>
-            <DataTrigger Binding="{Binding}" Value="{x:Static models:HealthLevel.Error}">
+            <DataTrigger Binding="{Binding Level}" Value="{x:Static models:HealthLevel.Error}">
                 <Setter TargetName="Pill" Property="Background" Value="{DynamicResource SystemFillColorCriticalBackgroundBrush}" />
                 <Setter TargetName="Icon" Property="Symbol" Value="ErrorCircle24" />
                 <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
-                <Setter TargetName="Label" Property="Text" Value="Error" />
             </DataTrigger>
-            <DataTrigger Binding="{Binding}" Value="{x:Static models:HealthLevel.Unknown}">
+            <DataTrigger Binding="{Binding Level}" Value="{x:Static models:HealthLevel.Unknown}">
                 <Setter TargetName="Pill" Property="Background" Value="{DynamicResource SystemFillColorNeutralBackgroundBrush}" />
                 <Setter TargetName="Icon" Property="Symbol" Value="QuestionCircle24" />
                 <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource SystemFillColorNeutralBrush}" />
-                <Setter TargetName="Label" Property="Text" Value="Not started" />
             </DataTrigger>
-            <DataTrigger Binding="{Binding}" Value="{x:Static models:HealthLevel.Paused}">
+            <DataTrigger Binding="{Binding Level}" Value="{x:Static models:HealthLevel.Paused}">
                 <Setter TargetName="Pill" Property="Background" Value="{DynamicResource SystemFillColorNeutralBackgroundBrush}" />
                 <Setter TargetName="Icon" Property="Symbol" Value="PauseCircle24" />
                 <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource SystemFillColorNeutralBrush}" />
-                <Setter TargetName="Label" Property="Text" Value="Paused" />
             </DataTrigger>
         </DataTemplate.Triggers>
+    </DataTemplate>
+    <DataTemplate DataType="{x:Type models:HealthLevel}">
+        <ContentPresenter Content="{Binding Converter={StaticResource ToHealthBadge}}" />
     </DataTemplate>
 
     <!--  Prerequisite check rows  -->

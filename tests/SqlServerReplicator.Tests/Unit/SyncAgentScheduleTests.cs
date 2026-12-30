@@ -24,6 +24,7 @@ public sealed class SyncAgentScheduleTests : IAsyncDisposable
     private readonly TestRuns _runs = new();
     private readonly ServerRegistration _server = new() { DisplayName = "SQL01", Address = "sql01", Authentication = AuthenticationKind.SqlLogin, UserName = "sync", Password = "secret" };
     private AgentTestHost? _agent;
+    private MemberRecord? _stopped;
 
     public async ValueTask DisposeAsync()
     {
@@ -58,6 +59,12 @@ public sealed class SyncAgentScheduleTests : IAsyncDisposable
             await store.SaveGroupAsync(group, TestContext.Current.CancellationToken);
             foreach (var member in group.Members)
             {
+                if (_stopped is { } stopped && stopped.MemberId == member.Id)
+                {
+                    await store.SaveMemberAsync(stopped, TestContext.Current.CancellationToken);
+                    continue;
+                }
+
                 var state = copying?.Contains(group.Name) == true ? SyncMemberState.Initializing : SyncMemberState.Ready;
                 await store.SaveMemberAsync(new MemberRecord { GroupId = group.Id, MemberId = member.Id, State = state }, TestContext.Current.CancellationToken);
             }
@@ -250,6 +257,64 @@ public sealed class SyncAgentScheduleTests : IAsyncDisposable
 
         _clock.Advance(TimeSpan.FromSeconds(31));
         await WaitForRunsAsync(2);
+    }
+
+    [Theory]
+    [InlineData(null, SyncRunKind.Sync, SyncInitialization.CopyData, false, SyncMemberState.Ready)] // Agents up to 0.6.1 didn't note their version.
+    [InlineData("0.4.1", SyncRunKind.Sync, SyncInitialization.CopyData, false, SyncMemberState.Ready)]
+    [InlineData("0.4.1", SyncRunKind.Sync, SyncInitialization.AlreadyInSync, false, SyncMemberState.Ready)]
+    [InlineData("0.4.1", SyncRunKind.Initialize, SyncInitialization.CopyData, false, SyncMemberState.Initializing)]
+    [InlineData("0.4.1", SyncRunKind.Initialize, SyncInitialization.AlreadyInSync, true, SyncMemberState.Initializing)]
+    public async Task After_an_update_a_stopped_destination_tries_again_as_it_was(
+        string? before, SyncRunKind lastRun, SyncInitialization initialization, bool copyRequested, SyncMemberState expected)
+    {
+        var member = await StartStoppedAsync(before, lastRun, initialization, copyRequested);
+
+        // The clock stands still: it's due at once.
+        await WaitForRunsAsync(1);
+        await WaitUntilAsync(async () => await MemberAsync(_agent!.Client, member) is { ConsecutiveFailures: > 0, IsRunning: false } status && status.State == expected, "the try");
+        Assert.Equal(expected == SyncMemberState.Ready ? SyncRunKind.Sync : SyncRunKind.Initialize,
+            (await _agent!.Client.GetHistoryAsync((await _agent.Client.GetStatusAsync()).Groups[0].Group.Id, member))[0].Kind);
+    }
+
+    [Theory]
+    [InlineData(true, SyncInitialization.CopyData)] // The version that stopped it is still the one that runs.
+    [InlineData(false, SyncInitialization.AlreadyInSync)] // It never got started, so it would miss what changed since it was added.
+    public async Task A_stopped_destination_that_cannot_do_better_waits_for_the_person(bool sameVersion, SyncInitialization initialization)
+    {
+        var version = typeof(SyncAgent).Assembly.GetName().Version!.ToString(3);
+        var member = await StartStoppedAsync(sameVersion ? version : "0.4.1", sameVersion ? SyncRunKind.Sync : SyncRunKind.Initialize, initialization, copyRequested: false);
+
+        Assert.Equal(SyncMemberState.NeedsReinitialization, (await MemberAsync(_agent!.Client, member)).State);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        Assert.Empty(_runs.Started);
+
+        // Noted, so the next start doesn't take itself for an update.
+        Assert.Equal(version, await new AgentStore(Path.Combine(_folder, "agent.db"), AgentTestHost.Protector).GetSettingAsync("agent.version", TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>Starts this version on the data of another one, whose last run found that the destination must be copied again.</summary>
+    private async Task<Guid> StartStoppedAsync(string? before, SyncRunKind lastRun, SyncInitialization initialization, bool copyRequested)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var member = new SyncMember { ServerId = _server.Id, Database = "Copy", Initialization = initialization };
+        var group = Group("Orders", Day, member);
+        var store = new AgentStore(Path.Combine(_folder, "agent.db"), AgentTestHost.Protector);
+        await store.InitializeAsync(token);
+        if (before is not null)
+        {
+            await store.SetSettingAsync("agent.version", before, token);
+        }
+
+        var ended = _clock.GetUtcNow().AddDays(-1);
+        await store.AddRunAsync(new SyncRunResult
+        {
+            GroupId = group.Id, MemberId = member.Id, Kind = lastRun, StartedUtc = ended, FinishedUtc = ended,
+            Succeeded = false, NeedsReinitialization = true, Error = "Orders's copy of dbo.Orders has no column Discount.",
+        }, token);
+        _stopped = new MemberRecord { GroupId = group.Id, MemberId = member.Id, State = SyncMemberState.NeedsReinitialization, ConsecutiveFailures = 1, CopyRequested = copyRequested };
+        await StartAsync(o => o, [group]);
+        return member.Id;
     }
 
     /// <summary>Notes which source every run opens, and fails the run. The databases on hold wait first.</summary>

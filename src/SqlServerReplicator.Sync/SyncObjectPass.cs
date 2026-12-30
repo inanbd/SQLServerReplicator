@@ -30,18 +30,18 @@ public sealed class SyncObjectPass(TimeProvider? time = null)
     private sealed record State(string Key, string? SourceFingerprint, string? DestinationFingerprint, bool HasRecords, SyncObjectStatus? Status);
 
     /// <summary>
-    /// False when the group copies no objects and the last look found none the agent made at the
-    /// destination: then a run needs no connection for objects at all.
+    /// False when the destination gets no objects and the last look found none the agent made there:
+    /// then a run needs no connection for objects at all.
     /// </summary>
     public bool MayHaveWork(SyncGroup group, SyncMember member, bool force) =>
-        force || group.CopiesObjects || !_states.TryGetValue((group.Id, member.Id), out var state) || state.HasRecords;
+        force || group.CopiesObjectsTo(member) || !_states.TryGetValue((group.Id, member.Id), out var state) || state.HasRecords;
 
     /// <summary>Forgets what's known about a destination, so its next run checks everything.</summary>
     public void Forget(Guid groupId, Guid memberId) => _states.TryRemove((groupId, memberId), out _);
 
     /// <summary>
-    /// Brings the destination's objects up to date. Returns null when the group copies no objects and
-    /// the agent never made any at the destination.
+    /// Brings the destination's objects up to date. Returns null when it gets no objects and the
+    /// agent never made any there.
     /// </summary>
     public async Task<SyncObjectStatus?> RunAsync(
         SqlConnection source, SqlConnection destination, SyncGroup group, SyncMember member, IReadOnlyList<SyncTablePlan> tables,
@@ -52,7 +52,7 @@ public sealed class SyncObjectPass(TimeProvider? time = null)
         _states.TryGetValue(key, out var state);
         try
         {
-            if (!group.CopiesObjects)
+            if (!group.CopiesObjectsTo(member))
             {
                 if (state is { HasRecords: false } && state.Key == optionsKey && !force)
                 {
@@ -115,7 +115,7 @@ public sealed class SyncObjectPass(TimeProvider? time = null)
         {
             var catalog = await SyncObjectReader.ReadAsync(destination, DestinationTables(tables), cancellationToken);
             var steps = SyncObjectPlanner.BeforeCopy(tables, catalog, records);
-            if (steps.Count > 0 && group.CopiesObjects && !await SyncObjectReader.CanReadDefinitionsAsync(source, null, cancellationToken))
+            if (steps.Count > 0 && group.CopiesObjectsTo(member) && !await SyncObjectReader.CanReadDefinitionsAsync(source, null, cancellationToken))
             {
                 throw new SyncSetupException(
                     $"{CantReadDefinitions(source)} Without it the constraints and views the Sync Agent has to move out of the way for the copy couldn't be made again, so nothing was copied.");
@@ -146,7 +146,7 @@ public sealed class SyncObjectPass(TimeProvider? time = null)
         SqlConnection source, SqlConnection destination, SyncGroup group, SyncMember member, IReadOnlyList<SyncTablePlan> tables,
         CancellationToken cancellationToken)
     {
-        if (!group.CopiesObjects)
+        if (!group.CopiesObjectsTo(member))
         {
             return;
         }
@@ -168,7 +168,7 @@ public sealed class SyncObjectPass(TimeProvider? time = null)
         tables.Select(t => (t.Selection.EffectiveDestinationSchema, t.Selection.EffectiveDestinationTable)).ToList();
 
     private static string OptionsKey(SyncGroup group, SyncMember member, IReadOnlyList<SyncTablePlan> tables) =>
-        $"{group.Objects?.Key()}|{group.Direction}|{member.Index}|{member.Initialization}|" +
+        $"{group.ObjectsFor(member)?.Key()}|{group.Direction}|{member.Index}|{member.Initialization}|" +
         string.Join(",", tables.Select(t => $"{t.Source.Schema}.{t.Source.Name}>{t.Selection.EffectiveDestinationSchema}.{t.Selection.EffectiveDestinationTable}:{t.Selection.DescribeFilters()}"));
 
     private async Task<SyncObjectStatus> ApplyAsync(
@@ -176,8 +176,8 @@ public sealed class SyncObjectPass(TimeProvider? time = null)
         SyncObjectStage stage, CancellationToken cancellationToken)
     {
         // Without the permission, objects are missing or have no T-SQL, as if they had been dropped or emptied.
-        // Taking away the copies of a group that no longer copies objects needs nothing from the source.
-        if (group.CopiesObjects && !await SyncObjectReader.CanReadDefinitionsAsync(source, null, cancellationToken))
+        // Taking away the copies of a destination that no longer gets objects needs nothing from the source.
+        if (group.CopiesObjectsTo(member) && !await SyncObjectReader.CanReadDefinitionsAsync(source, null, cancellationToken))
         {
             throw new SyncObjectException($"{CantReadDefinitions(source)} Until then, the copies at the destination stay as they are.");
         }
@@ -187,7 +187,7 @@ public sealed class SyncObjectPass(TimeProvider? time = null)
         var records = await SyncObjectReader.ReadRecordsAsync(destination, group.Id, member.Id, cancellationToken);
         var plan = SyncObjectPlanner.Plan(new SyncObjectPlanRequest
         {
-            Options = group.Objects ?? new SyncObjectOptions(),
+            Options = group.ObjectsFor(member) ?? new SyncObjectOptions(),
             TwoWay = group.IsTwoWay,
             MemberIndex = member.Index,
             Tables = tables,

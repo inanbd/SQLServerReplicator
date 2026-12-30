@@ -165,7 +165,7 @@ public sealed class SyncWizard : WizardViewModel
         var agent = _agent();
         await agent.RefreshAsync();
         checks.AddRange(SyncWizardHelpers.AgentChecks(agent));
-        var objects = _existing?.Objects ?? _objects?.Options;
+        var objects = _moving is not null ? _existing!.ObjectsFor(_moving) : _existing?.Objects ?? _objects?.Options;
         checks.AddRange(SyncWizardHelpers.ObjectChecks(agent, objects, direction));
 
         // The source's table definitions decide what the destinations get.
@@ -444,7 +444,7 @@ internal static class SyncWizardHelpers
         if (agent.Status?.Agent.Version is { } version && SyncAgentService.IsNewer(SyncObjectOptions.MinimumAgentVersion, version))
         {
             yield return new PrerequisiteCheck(CheckSeverity.Warning, $"The Sync Agent{(agent.RemoteId is null ? string.Empty : $" '{agent.Name}'")} is version {version}",
-                $"It syncs the rows, but copies procedures, views and other objects only from version {SyncObjectOptions.MinimumAgentVersion}. Update it in Settings.");
+                $"It syncs the rows, but copies procedures, views and other objects only from version {SyncObjectOptions.MinimumAgentVersion}. {SyncEditHelpers.HowToUpdate(agent)}");
         }
 
         yield return new PrerequisiteCheck(CheckSeverity.Info, "The Sync Agent creates the objects at each destination",
@@ -1064,7 +1064,14 @@ public sealed class SyncObjectsWizard : WizardViewModel
             new("After", SyncWizardHelpers.DescribeObjects(objects)),
             new("Destinations", _group.Members.Count == 1 ? "1 destination" : $"{_group.Members.Count} destinations"),
         };
-        if (_group.CopiesObjects)
+        if (_group.Members.Where(m => m.Objects is not null).Select(m => m.Database).ToList() is { Count: > 0 } own)
+        {
+            checks.Add(new PrerequisiteCheck(own.Count == _group.Members.Count ? CheckSeverity.Warning : CheckSeverity.Info,
+                own.Count == 1 ? $"{own[0]} keeps its own choice of objects" : $"{own.Count} destinations keep their own choice of objects",
+                $"{(own.Count == 1 ? string.Empty : $"{WizardHelpers.DescribeNames(own)}. ")}This change isn't for {(own.Count == 1 ? "it" : "them")}. Use Edit this destination on the Sync page to change that."));
+        }
+
+        if (_group.Members.Any(m => m.Objects is null && _group.CopiesObjectsTo(m)))
         {
             checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "Objects that are no longer chosen are dropped at the destinations",
                 "Only those the Sync Agent made. Objects it didn't make are left alone."));

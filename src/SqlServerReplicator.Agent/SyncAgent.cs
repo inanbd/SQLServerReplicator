@@ -51,6 +51,9 @@ public sealed record AgentOptions
 /// </summary>
 public sealed class SyncAgent : BackgroundService
 {
+    /// <summary>The version that ran last, in the agent's own settings.</summary>
+    private const string VersionSetting = "agent.version";
+
     private readonly AgentStore _store;
     private readonly SyncEngine _engine;
     private readonly AgentOptions _options;
@@ -493,6 +496,13 @@ public sealed class SyncAgent : BackgroundService
         await _store.InitializeAsync(cancellationToken);
         var groups = await _store.GetGroupsAsync(cancellationToken);
         var records = (await _store.GetMembersAsync(cancellationToken)).ToDictionary(r => (r.GroupId, r.MemberId));
+        var version = await _store.GetSettingAsync(VersionSetting, cancellationToken);
+        if (version != Info.Version)
+        {
+            await RetryStoppedAsync(groups, records, cancellationToken);
+            await _store.SetSettingAsync(VersionSetting, Info.Version, cancellationToken);
+        }
+
         var missing = new List<MemberRecord>();
         lock (_lock)
         {
@@ -521,6 +531,39 @@ public sealed class SyncAgent : BackgroundService
         }
 
         _logger.LogInformation("Sync Agent {Version} started with {Groups} sync group(s).", Info.Version, groups.Count);
+    }
+
+    /// <summary>
+    /// After an update, destinations that had to be copied again get another try: the new version may be able to carry on
+    /// where the old one couldn't. (Agents before 0.6 stopped at every new column.) Each starts as it was before its last
+    /// run stopped it, so nothing is copied that wasn't going to be; what still can't go on stops again with its reason.
+    /// </summary>
+    private async Task RetryStoppedAsync(
+        IReadOnlyList<SyncGroup> groups, Dictionary<(Guid, Guid), MemberRecord> records, CancellationToken cancellationToken)
+    {
+        foreach (var group in groups)
+        {
+            foreach (var member in group.Members)
+            {
+                if (records.GetValueOrDefault((group.Id, member.Id)) is not { State: SyncMemberState.NeedsReinitialization } record ||
+                    (await _store.GetRunsAsync(group.Id, member.Id, 1, cancellationToken)) is not [{ NeedsReinitialization: true } last])
+                {
+                    continue;
+                }
+
+                // One that said it has the data already, and never got started, would begin from today: the changes since it was added would be missing.
+                SyncMemberState? before = last.Kind == SyncRunKind.Sync ? SyncMemberState.Ready
+                    : record.CopyRequested || record.RecreateTables || member.Initialization == SyncInitialization.CopyData ? SyncMemberState.Initializing
+                    : null;
+                if (before is { } state)
+                {
+                    record = record with { State = state };
+                    records[(group.Id, member.Id)] = record;
+                    await _store.SaveMemberAsync(record, cancellationToken);
+                    _logger.LogInformation("Sync group {Group}: {Database} had to be copied again; version {Version} tries to carry on.", group.Name, member.Database, Info.Version);
+                }
+            }
+        }
     }
 
     /// <summary>

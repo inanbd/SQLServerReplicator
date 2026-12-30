@@ -197,7 +197,7 @@ public sealed class TrayPresence : IDisposable
         var result = await _agent.StartAsync();
         if (!result.Succeeded && !result.Cancelled)
         {
-            _tray.Notify(new AlertNotification(AlertLevel.Error, "The Sync Agent didn't start", result.Message));
+            _tray.Notify(new AlertNotification(AlertLevel.Error, _agent.IsServiceRunning ? "The Sync Agent wasn't updated" : "The Sync Agent didn't start", result.Message));
         }
 
         await CheckAgentNowAsync();

@@ -5,9 +5,121 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    xmlns:models="clr-namespace:SqlServerReplicator.Core.Models;assembly=SqlServerReplicator.Core"
     xmlns:vm="clr-namespace:SqlServerReplicator.App.ViewModels"
     d:DataContext="{d:DesignInstance Type=vm:SyncViewModel}"
     mc:Ignorable="d">
+    <UserControl.Resources>
+        <!--  In a narrow list the databases' names get the room of these columns, and the engine goes behind the name (see OnListSizeChanged).  -->
+        <GridLength x:Key="EngineColumn">100</GridLength>
+        <GridLength x:Key="SyncedColumn">96</GridLength>
+        <Visibility x:Key="NarrowOnly">Collapsed</Visibility>
+
+        <!--  All / Needs attention / Paused, above the list  -->
+        <Style x:Key="FilterPill" TargetType="RadioButton">
+            <Setter Property="GroupName" Value="SyncFilter" />
+            <Setter Property="Margin" Value="0,0,6,0" />
+            <Setter Property="Padding" Value="12,4,12,5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{DynamicResource DefaultControlFocusVisualStyle}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Root" Padding="{TemplateBinding Padding}" Background="Transparent" BorderThickness="1" CornerRadius="14"
+                                BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+                            <ContentPresenter VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!--  A source server: one line that opens and folds its databases, with a menu for all of them  -->
+        <Style x:Key="ServerHeading" TargetType="ToggleButton">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{DynamicResource DefaultControlFocusVisualStyle}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Root" MinHeight="40" Background="{DynamicResource SubtleFillColorTertiaryBrush}" CornerRadius="6">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="32" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <ui:SymbolIcon x:Name="Chevron" FontSize="16" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Symbol="ChevronRight24" />
+                                <ContentPresenter Grid.Column="1" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Chevron" Property="Symbol" Value="ChevronDown24" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <ControlTemplate x:Key="ServerSection" TargetType="Expander">
+            <!--  The margin on the right keeps the scroll bar off the buttons.  -->
+            <StackPanel Margin="0,0,10,4" d:DataContext="{d:DesignInstance Type=vm:SyncServerGroup}">
+                <Grid>
+                    <!--  The menu is about the Sync Engine's databases: SQL Server's own agents are started and stopped one by one.  -->
+                    <Grid.ContextMenu>
+                        <ContextMenu Visibility="{Binding HasEngineRows, Converter={StaticResource BoolToVisibility}}">
+                            <MenuItem Command="{Binding SyncAllCommand}" Header="Sync all now" Icon="{ui:SymbolIcon ArrowSync24}" />
+                            <MenuItem Command="{Binding PauseAllCommand}" Header="Pause all" Icon="{ui:SymbolIcon Pause24}" />
+                            <MenuItem Command="{Binding ResumeAllCommand}" Header="Resume all" Icon="{ui:SymbolIcon Play24}" />
+                            <Separator Visibility="{Binding HasBoth, Converter={StaticResource BoolToVisibility}}" />
+                            <MenuItem Header="Databases on SQL Server replication are left out" IsEnabled="False"
+                                      Visibility="{Binding HasBoth, Converter={StaticResource BoolToVisibility}}" />
+                        </ContextMenu>
+                    </Grid.ContextMenu>
+                    <ToggleButton x:Name="HeaderSite" AutomationProperties.Name="{Binding SpokenName}" Style="{StaticResource ServerHeading}"
+                                  IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="126" />
+                                <ColumnDefinition Width="36" />
+                            </Grid.ColumnDefinitions>
+                            <DockPanel>
+                                <ui:SymbolIcon Margin="0,0,8,0" FontSize="18" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Symbol="Server24" />
+                                <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}">
+                                    <Run FontWeight="SemiBold" Text="{Binding Name, Mode=OneWay}" /><Run Text="   " /><Run FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Summary.CountText, Mode=OneWay}" />
+                                </TextBlock>
+                            </DockPanel>
+                            <ContentControl Grid.Column="1" VerticalAlignment="Center" Content="{Binding Summary.Badge}" Focusable="False" ToolTip="{Binding Summary.Detail}" />
+                        </Grid>
+                    </ToggleButton>
+                    <ui:Button Width="32" Height="32" Margin="0,0,4,0" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Center" Appearance="Transparent" BorderBrush="Transparent"
+                               AutomationProperties.Name="{Binding Name, StringFormat='Actions for {0}'}" Click="OnServerMenuClick" Icon="{ui:SymbolIcon MoreHorizontal24}"
+                               ToolTip="Sync, pause or resume everything from this server"
+                               Visibility="{Binding HasEngineRows, Converter={StaticResource BoolToVisibility}}" />
+                </Grid>
+                <ContentPresenter x:Name="ExpandSite" Margin="0,2,0,8" Visibility="Collapsed" />
+            </StackPanel>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsExpanded" Value="True">
+                    <Setter TargetName="ExpandSite" Property="Visibility" Value="Visible" />
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate>
+    </UserControl.Resources>
     <Grid Margin="32,24,32,24">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -18,7 +130,9 @@
             <StackPanel>
                 <TextBlock Style="{StaticResource PageTitle}" Text="Sync" />
                 <TextBlock Style="{StaticResource PageSubtitle}"
-                           Text="Sync groups keep tables up to date with the Sync Engine: no distributor or SQL Server Agent, so Express and Azure SQL Database work too." />
+                           Text="Every database that is kept up to date somewhere else, by this app's Sync Engine or by SQL Server replication." />
+                <TextBlock Style="{StaticResource PageSubtitle}" Margin="0"
+                           Text="The Sync Engine needs no distributor or SQL Server Agent, so Express and Azure SQL Database work too." />
             </StackPanel>
             <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top" Orientation="Horizontal">
                 <ui:Button Margin="0,0,8,0" Command="{Binding RefreshCommand}" Content="Refresh" Icon="{ui:SymbolIcon ArrowClockwise24}" />
@@ -63,41 +177,135 @@
 
         <Grid Grid.Row="1" Visibility="{Binding HasItems, Converter={StaticResource BoolToVisibility}}">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" MinWidth="420" />
+                <ColumnDefinition Width="1.7*" MinWidth="420" />
                 <ColumnDefinition Width="16" />
-                <ColumnDefinition Width="420" />
+                <ColumnDefinition Width="*" MaxWidth="420" />
             </Grid.ColumnDefinitions>
 
-            <Border Padding="8" Style="{StaticResource Panel}">
+            <Border Padding="8" SizeChanged="OnListSizeChanged" Style="{StaticResource Panel}">
                 <DockPanel>
-                    <ui:TextBox Margin="4,4,4,8" DockPanel.Dock="Top" Icon="{ui:SymbolIcon Search24}" PlaceholderText="Search sync groups"
-                                Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" />
-                    <Grid Margin="10,0,10,6" DockPanel.Dock="Top">
+                    <!--  The rest of the list goes on without the agent, so its groups would just be missing.  -->
+                    <DockPanel Margin="8,8,8,12" DockPanel.Dock="Top" Visibility="{Binding ShowAgentNote, Converter={StaticResource BoolToVisibility}}">
+                        <ui:Button Margin="12,0,0,0" Appearance="Primary" Command="{Binding StartAgentCommand}" Content="Start the Sync Agent" DockPanel.Dock="Right"
+                                   Icon="{ui:SymbolIcon Play24}" />
+                        <ui:SymbolIcon Margin="0,0,10,0" FontSize="20" Filled="True" Foreground="{DynamicResource SystemFillColorCautionBrush}" Symbol="Warning24" />
+                        <TextBlock VerticalAlignment="Center" Text="The Sync Agent is stopped. Its databases don't sync and aren't in this list until it runs again." TextWrapping="Wrap" />
+                    </DockPanel>
+                    <DockPanel Margin="4,4,4,8" DockPanel.Dock="Top">
+                        <ui:Button Margin="8,0,0,0" Command="{Binding ToggleAllCommand}" DockPanel.Dock="Right"
+                                   Visibility="{Binding CanToggleAll, Converter={StaticResource BoolToVisibility}}">
+                            <ui:Button.Style>
+                                <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
+                                    <Setter Property="Content" Value="Expand all" />
+                                    <Setter Property="Icon" Value="{ui:SymbolIcon ArrowMaximizeVertical24}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsAllExpanded}" Value="True">
+                                            <Setter Property="Content" Value="Collapse all" />
+                                            <Setter Property="Icon" Value="{ui:SymbolIcon ArrowMinimizeVertical24}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </ui:Button.Style>
+                        </ui:Button>
+                        <ui:TextBox Icon="{ui:SymbolIcon Search24}" PlaceholderText="Search servers and databases"
+                                    Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" />
+                    </DockPanel>
+                    <WrapPanel Margin="4,0,4,8" DockPanel.Dock="Top">
+                        <RadioButton AutomationProperties.Name="{Binding Items.Count, StringFormat='All, {0}'}" Style="{StaticResource FilterPill}"
+                                     IsChecked="{Binding Filter, Converter={StaticResource EnumEquals}, ConverterParameter=All}">
+                            <TextBlock><Run Text="All" /> <Run Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Items.Count, Mode=OneWay}" /></TextBlock>
+                        </RadioButton>
+                        <RadioButton AutomationProperties.Name="{Binding AttentionCount, StringFormat='Needs attention, {0}'}" Style="{StaticResource FilterPill}"
+                                     IsChecked="{Binding Filter, Converter={StaticResource EnumEquals}, ConverterParameter=NeedsAttention}">
+                            <TextBlock>
+                                <Run Text="Needs attention" />
+                                <Run Text="{Binding AttentionCount, Mode=OneWay}">
+                                    <Run.Style>
+                                        <Style TargetType="Run">
+                                            <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding AttentionCount}" Value="0">
+                                                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+                                                    <Setter Property="FontWeight" Value="Normal" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Run.Style>
+                                </Run>
+                            </TextBlock>
+                        </RadioButton>
+                        <RadioButton AutomationProperties.Name="{Binding PausedCount, StringFormat='Paused, {0}'}" Style="{StaticResource FilterPill}"
+                                     IsChecked="{Binding Filter, Converter={StaticResource EnumEquals}, ConverterParameter=Paused}">
+                            <TextBlock><Run Text="Paused" /> <Run Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding PausedCount, Mode=OneWay}" /></TextBlock>
+                        </RadioButton>
+                    </WrapPanel>
+                    <Grid Margin="12,0,10,6" DockPanel.Dock="Top" Visibility="{Binding NothingText, Converter={StaticResource EmptyToCollapsed}, ConverterParameter=invert}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="110" />
-                            <ColumnDefinition Width="140" />
+                            <ColumnDefinition Width="{DynamicResource EngineColumn}" />
+                            <ColumnDefinition Width="{DynamicResource SyncedColumn}" />
+                            <ColumnDefinition Width="162" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Text="Destination" />
-                        <TextBlock Grid.Column="1" FontSize="12" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Text="Last synced" />
-                        <TextBlock Grid.Column="2" FontSize="12" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Text="Status" />
+                        <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Text="Source server and database" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Grid.Column="1" FontSize="12" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Text="Engine" />
+                        <TextBlock Grid.Column="2" FontSize="12" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Text="Last synced" />
+                        <TextBlock Grid.Column="3" FontSize="12" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Text="Status" />
                     </Grid>
-                    <ListBox Background="Transparent" BorderThickness="0" ItemsSource="{Binding View}" SelectedItem="{Binding Selected}"
+                    <StackPanel Margin="0,40,0,0" DockPanel.Dock="Top" Visibility="{Binding NothingText, Converter={StaticResource EmptyToCollapsed}}">
+                        <TextBlock HorizontalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding NothingText}" />
+                        <ui:Button Margin="0,12,0,0" HorizontalAlignment="Center" Command="{Binding ShowAllCommand}" Content="Show all databases" />
+                    </StackPanel>
+                    <ListBox AutomationProperties.Name="Source servers and databases" Background="Transparent" BorderThickness="0" ItemsSource="{Binding View}" SelectedItem="{Binding Selected}"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                         <ListBox.GroupStyle>
+                            <!--  First level: the source server  -->
                             <GroupStyle>
-                                <GroupStyle.HeaderTemplate>
-                                    <DataTemplate>
-                                        <StackPanel Margin="8,12,8,4">
-                                            <TextBlock FontWeight="SemiBold" Text="{Binding Items[0].GroupTitle}" />
-                                            <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Items[0].GroupDetail}"
-                                                       TextTrimming="CharacterEllipsis" />
-                                        </StackPanel>
-                                    </DataTemplate>
-                                </GroupStyle.HeaderTemplate>
                                 <GroupStyle.ContainerStyle>
                                     <Style TargetType="GroupItem">
-                                        <Setter Property="AutomationProperties.Name" Value="{Binding Items[0].GroupTitle}" />
+                                        <!--  Screen readers get the group in place of its open heading, so it says the same.  -->
+                                        <Setter Property="AutomationProperties.Name" Value="{Binding Name.SpokenName}" />
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="GroupItem">
+                                                    <Expander DataContext="{Binding Name}" IsExpanded="{Binding IsExpanded}" Template="{StaticResource ServerSection}"
+                                                              AutomationProperties.Name="{Binding SpokenName}" Focusable="False">
+                                                        <ItemsPresenter />
+                                                    </Expander>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </GroupStyle.ContainerStyle>
+                            </GroupStyle>
+                            <!--  Second level: the sync group, with a line of its own only when it has several destinations  -->
+                            <GroupStyle>
+                                <GroupStyle.ContainerStyle>
+                                    <Style TargetType="GroupItem">
+                                        <Setter Property="AutomationProperties.Name" Value="{Binding Name.First.GroupTitle}" />
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="GroupItem">
+                                                    <StackPanel>
+                                                        <StackPanel x:Name="Heading" Margin="32,6,8,2">
+                                                            <TextBlock TextTrimming="CharacterEllipsis">
+                                                                <Run FontWeight="SemiBold" Text="{Binding Name.First.SourceDatabase, Mode=OneWay}" />
+                                                                <Run FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Name.First.GroupNote, Mode=OneWay}" />
+                                                            </TextBlock>
+                                                            <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Name.First.GroupDetail}"
+                                                                       TextTrimming="CharacterEllipsis" />
+                                                        </StackPanel>
+                                                        <ItemsPresenter x:Name="Rows" Margin="16,0,0,0" />
+                                                    </StackPanel>
+                                                    <ControlTemplate.Triggers>
+                                                        <DataTrigger Binding="{Binding Name.First.IsOnlyDestination}" Value="True">
+                                                            <Setter TargetName="Heading" Property="Visibility" Value="Collapsed" />
+                                                            <Setter TargetName="Rows" Property="Margin" Value="0" />
+                                                        </DataTrigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
                                     </Style>
                                 </GroupStyle.ContainerStyle>
                             </GroupStyle>
@@ -105,22 +313,60 @@
                         <ListBox.ItemContainerStyle>
                             <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
                                 <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="Margin" Value="0,1" />
+                                <Setter Property="Padding" Value="32,6,0,6" />
                             </Style>
                         </ListBox.ItemContainerStyle>
                         <ListBox.ItemTemplate>
-                            <DataTemplate DataType="{x:Type vm:SyncDestinationRow}">
-                                <Grid Margin="2,6">
+                            <DataTemplate DataType="{x:Type vm:SyncListRow}">
+                                <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="110" />
-                                        <ColumnDefinition Width="140" />
+                                        <ColumnDefinition Width="{DynamicResource EngineColumn}" />
+                                        <ColumnDefinition Width="{DynamicResource SyncedColumn}" />
+                                        <ColumnDefinition Width="162" />
                                     </Grid.ColumnDefinitions>
-                                    <StackPanel>
-                                        <TextBlock FontWeight="SemiBold" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
-                                        <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding StateText}" TextTrimming="CharacterEllipsis" />
+                                    <StackPanel Margin="0,0,8,0">
+                                        <Grid HorizontalAlignment="Left">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock TextTrimming="CharacterEllipsis">
+                                                <Run FontWeight="SemiBold" Text="{Binding Title, Mode=OneWay}" />
+                                                <Run FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding TitleNote, Mode=OneWay}" />
+                                            </TextBlock>
+                                            <TextBlock Grid.Column="1" Margin="6,0,0,1" VerticalAlignment="Bottom" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                       Text="{Binding EngineText}" ToolTip="{Binding EngineDetail}" Visibility="{DynamicResource NarrowOnly}" />
+                                        </Grid>
+                                        <!--  When there's no room for all of it, the destination is cut short and the schedule stays.  -->
+                                        <Grid HorizontalAlignment="Left" ToolTip="{Binding Detail}">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis">
+                                                <Run Text="{Binding ProblemText, Mode=OneWay}">
+                                                    <Run.Style>
+                                                        <Style TargetType="Run">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Health}" Value="{x:Static models:HealthLevel.Error}">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Run.Style>
+                                                </Run><Run Text="{Binding PlaceText, Mode=OneWay}" />
+                                            </TextBlock>
+                                            <TextBlock Grid.Column="1" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding ScheduleText}" />
+                                        </Grid>
                                     </StackPanel>
-                                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{Binding LastSuccess, Converter={StaticResource RelativeTime}}" />
-                                    <ContentControl Grid.Column="2" Content="{Binding Health}" Focusable="False" />
+                                    <StackPanel Grid.Column="1" ToolTip="{Binding EngineDetail}">
+                                        <TextBlock Text="{Binding EngineText}" />
+                                        <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding EngineNote}" TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="2" VerticalAlignment="Center" Text="{Binding LastSuccess, Converter={StaticResource RelativeTime}}" TextTrimming="CharacterEllipsis" />
+                                    <ContentControl Grid.Column="3" VerticalAlignment="Center" Content="{Binding Health}" Focusable="False" />
                                 </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
@@ -128,16 +374,78 @@
                 </DockPanel>
             </Border>
 
-            <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" Visibility="{Binding HasSelection, Converter={StaticResource BoolToVisibility}}">
+            <!--  A database that SQL Server's own replication keeps up to date: the essentials, the rest is on the Subscriptions page  -->
+            <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" Visibility="{Binding SelectedNative, Converter={StaticResource EmptyToCollapsed}}">
                 <StackPanel>
                     <Border Style="{StaticResource Panel}">
-                        <StackPanel DataContext="{Binding Selected}">
+                        <StackPanel DataContext="{Binding SelectedNative}">
+                            <ContentControl HorizontalAlignment="Left" Content="{Binding Health}" Focusable="False" />
+                            <TextBlock Margin="0,8,0,0" FontSize="20" FontWeight="SemiBold" Text="{Binding Name}" TextWrapping="Wrap" />
+                            <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap">
+                                <Run Text="{Binding GroupTitle, Mode=OneWay}" /><Run Text=" · from " /><Run Text="{Binding SourceServer, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding SourceDatabase, Mode=OneWay}" />
+                            </TextBlock>
+                            <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding EngineDetail}" TextWrapping="Wrap" />
+                            <Grid Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="130" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <TextBlock Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Agent status" />
+                                <TextBlock Grid.Column="1" Margin="0,3" Text="{Binding Subscription.AgentStateText}" TextWrapping="Wrap" />
+                                <TextBlock Grid.Row="1" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Last synced" />
+                                <TextBlock Grid.Row="1" Grid.Column="1" Margin="0,3" Text="{Binding LastSuccess, Converter={StaticResource RelativeTime}}" />
+                                <TextBlock Grid.Row="2" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Delay" />
+                                <TextBlock Grid.Row="2" Grid.Column="1" Margin="0,3" Text="{Binding Subscription.Latency, Converter={StaticResource Latency}}" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                    <ui:InfoBar Margin="0,12,0,0" Title="Problem" IsClosable="False" IsOpen="True" Message="{Binding SelectedNative.Subscription.ErrorText}" Severity="Error"
+                                Visibility="{Binding SelectedNative.Subscription.ErrorText, Converter={StaticResource EmptyToCollapsed}}" />
+                    <ui:InfoBar Margin="0,12,0,0" Title="Warning" IsClosable="False" IsOpen="True" Message="{Binding SelectedNative.Subscription.WarningText}" Severity="Warning"
+                                Visibility="{Binding SelectedNative.Subscription.WarningText, Converter={StaticResource EmptyToCollapsed}}" />
+                    <Border Margin="0,12,0,0" Style="{StaticResource Panel}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="Actions" />
+                            <UniformGrid Margin="0,0,0,8" Columns="2">
+                                <ui:Button Margin="0,0,4,0" HorizontalAlignment="Stretch" Appearance="Primary" Command="{Binding Subscriptions.StartSyncCommand}"
+                                           CommandParameter="{Binding SelectedNative.Subscription}" Content="Start syncing" Icon="{ui:SymbolIcon Play24}" />
+                                <ui:Button Margin="4,0,0,0" HorizontalAlignment="Stretch" Command="{Binding Subscriptions.StopSyncCommand}"
+                                           CommandParameter="{Binding SelectedNative.Subscription}" Content="Pause" Icon="{ui:SymbolIcon Pause24}" />
+                            </UniformGrid>
+                            <ui:Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Command="{Binding OpenSubscriptionCommand}"
+                                       CommandParameter="{Binding SelectedNative}" Content="Open on the Subscriptions page" Icon="{ui:SymbolIcon Open24}"
+                                       ToolTip="Its history, what is waiting, and reinitializing or removing it." />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!--  Nothing is selected: say what this side is for.  -->
+            <Border Grid.Column="2" Padding="24,40" VerticalAlignment="Top" Style="{StaticResource Panel}"
+                    Visibility="{Binding HasSelection, Converter={StaticResource InverseBoolToVisibility}}">
+                <StackPanel>
+                    <ui:SymbolIcon HorizontalAlignment="Center" FontSize="32" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Symbol="Database24" />
+                    <TextBlock Margin="0,12,0,0" HorizontalAlignment="Center" Style="{StaticResource Hint}" TextAlignment="Center"
+                               Text="Open a server and select a database to see its status and history, and to sync, pause or change it." />
+                </StackPanel>
+            </Border>
+
+            <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" Visibility="{Binding SelectedEngine, Converter={StaticResource EmptyToCollapsed}}">
+                <StackPanel>
+                    <Border Style="{StaticResource Panel}">
+                        <StackPanel DataContext="{Binding SelectedEngine}">
                             <ContentControl HorizontalAlignment="Left" Content="{Binding Health}" Focusable="False" />
                             <TextBlock Margin="0,8,0,0" FontSize="20" FontWeight="SemiBold" Text="{Binding Name}" TextWrapping="Wrap" />
                             <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap">
                                 <Run Text="{Binding GroupTitle, Mode=OneWay}" /><Run Text=" · from " /><Run Text="{Binding Source, Mode=OneWay}" />
                             </TextBlock>
                             <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding AgentText}" TextWrapping="Wrap" />
+                            <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding EngineDetail}" TextWrapping="Wrap" />
                             <Grid Margin="0,12,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="130" />
@@ -193,28 +501,28 @@
 
                     <ui:InfoBar Margin="0,12,0,0" Title="Must be copied again" IsClosable="False" IsOpen="True" Severity="Error"
                                 Message="This destination can't catch up with changes alone. Use &#x201C;Copy the data again&#x201D; below."
-                                Visibility="{Binding Selected.NeedsCopy, Converter={StaticResource BoolToVisibility}}" />
-                    <ui:InfoBar Margin="0,12,0,0" Title="{Binding Selected.RefusedTitle}" IsClosable="False" IsOpen="True" Message="{Binding Selected.RefusedText}" Severity="Warning"
-                                Visibility="{Binding Selected.RefusedTitle, Converter={StaticResource EmptyToCollapsed}}" />
-                    <ui:InfoBar Margin="0,12,0,0" Title="{Binding Selected.FailureText}" IsClosable="False" IsOpen="True" Message="{Binding Selected.ErrorText}" Severity="Error"
-                                Visibility="{Binding Selected.ErrorText, Converter={StaticResource EmptyToCollapsed}}" />
-                    <ui:InfoBar Margin="0,12,0,0" Title="{Binding Selected.ObjectProblemsTitle}" IsClosable="False" IsOpen="True" Message="{Binding Selected.ObjectProblemsText}"
-                                Severity="Warning" Visibility="{Binding Selected.ObjectProblemsTitle, Converter={StaticResource EmptyToCollapsed}}" />
+                                Visibility="{Binding SelectedEngine.NeedsCopy, Converter={StaticResource BoolToVisibility}}" />
+                    <ui:InfoBar Margin="0,12,0,0" Title="{Binding SelectedEngine.RefusedTitle}" IsClosable="False" IsOpen="True" Message="{Binding SelectedEngine.RefusedText}" Severity="Warning"
+                                Visibility="{Binding SelectedEngine.RefusedTitle, Converter={StaticResource EmptyToCollapsed}}" />
+                    <ui:InfoBar Margin="0,12,0,0" Title="{Binding SelectedEngine.FailureText}" IsClosable="False" IsOpen="True" Message="{Binding SelectedEngine.ErrorText}" Severity="Error"
+                                Visibility="{Binding SelectedEngine.ErrorText, Converter={StaticResource EmptyToCollapsed}}" />
+                    <ui:InfoBar Margin="0,12,0,0" Title="{Binding SelectedEngine.ObjectProblemsTitle}" IsClosable="False" IsOpen="True" Message="{Binding SelectedEngine.ObjectProblemsText}"
+                                Severity="Warning" Visibility="{Binding SelectedEngine.ObjectProblemsTitle, Converter={StaticResource EmptyToCollapsed}}" />
 
                     <Border Margin="0,12,0,0" Style="{StaticResource Panel}">
                         <StackPanel>
                             <TextBlock Style="{StaticResource SectionTitle}" Text="This destination" />
                             <UniformGrid Margin="0,0,0,8" Columns="2">
                                 <ui:Button Margin="0,0,4,0" HorizontalAlignment="Stretch" Appearance="Primary"
-                                           Command="{Binding SyncNowCommand}" CommandParameter="{Binding Selected}" Content="Sync now" Icon="{ui:SymbolIcon ArrowSync24}" />
-                                <ui:Button Margin="4,0,0,0" HorizontalAlignment="Stretch" Command="{Binding PauseDestinationCommand}" CommandParameter="{Binding Selected}"
+                                           Command="{Binding SyncNowCommand}" CommandParameter="{Binding SelectedEngine}" Content="Sync now" Icon="{ui:SymbolIcon ArrowSync24}" />
+                                <ui:Button Margin="4,0,0,0" HorizontalAlignment="Stretch" Command="{Binding PauseDestinationCommand}" CommandParameter="{Binding SelectedEngine}"
                                            ToolTip="Pause or resume this destination only. The group's other destinations go on.">
                                     <ui:Button.Style>
                                         <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
                                             <Setter Property="Content" Value="Pause" />
                                             <Setter Property="Icon" Value="{ui:SymbolIcon Pause24}" />
                                             <Style.Triggers>
-                                                <DataTrigger Binding="{Binding Selected.IsMemberPaused}" Value="True">
+                                                <DataTrigger Binding="{Binding SelectedEngine.IsMemberPaused}" Value="True">
                                                     <Setter Property="Content" Value="Resume" />
                                                     <Setter Property="Icon" Value="{ui:SymbolIcon Play24}" />
                                                 </DataTrigger>
@@ -224,34 +532,34 @@
                                 </ui:Button>
                             </UniformGrid>
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                                       Command="{Binding EditDestinationCommand}" CommandParameter="{Binding Selected}" Content="Edit this destination…" Icon="{ui:SymbolIcon Edit24}"
+                                       Command="{Binding EditDestinationCommand}" CommandParameter="{Binding SelectedEngine}" Content="Edit this destination…" Icon="{ui:SymbolIcon Edit24}"
                                        ToolTip="Its own schedule, its own row filters, or pause it." />
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                                       Command="{Binding MoveDestinationCommand}" CommandParameter="{Binding Selected}" Content="Move to another database…" Icon="{ui:SymbolIcon ArrowRight24}"
+                                       Command="{Binding MoveDestinationCommand}" CommandParameter="{Binding SelectedEngine}" Content="Move to another database…" Icon="{ui:SymbolIcon ArrowRight24}"
                                        ToolTip="Another database, on this server or another one, takes this destination's place and gets the data." />
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                                       Command="{Binding CopyAgainCommand}" CommandParameter="{Binding Selected}" Content="Copy the data again…" Icon="{ui:SymbolIcon ArrowReset24}" />
+                                       Command="{Binding CopyAgainCommand}" CommandParameter="{Binding SelectedEngine}" Content="Copy the data again…" Icon="{ui:SymbolIcon ArrowReset24}" />
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                                       Command="{Binding RecreateCommand}" CommandParameter="{Binding Selected}" Content="Recreate the tables and copy again…"
+                                       Command="{Binding RecreateCommand}" CommandParameter="{Binding SelectedEngine}" Content="Recreate the tables and copy again…"
                                        Icon="{ui:SymbolIcon TableSimple24}" ToolTip="When a run says the tables must be recreated, for example after the primary key changed at the source." />
                             <ui:Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Appearance="Danger"
-                                       Command="{Binding RemoveDestinationCommand}" CommandParameter="{Binding Selected}" Content="Remove this destination…" Icon="{ui:SymbolIcon Delete24}" />
+                                       Command="{Binding RemoveDestinationCommand}" CommandParameter="{Binding SelectedEngine}" Content="Remove this destination…" Icon="{ui:SymbolIcon Delete24}" />
                         </StackPanel>
                     </Border>
 
                     <Border Margin="0,12,0,0" Style="{StaticResource Panel}">
                         <StackPanel>
-                            <TextBlock Style="{StaticResource SectionTitle}" Text="{Binding Selected.Group.Name, StringFormat='Group: {0}'}" />
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="{Binding SelectedEngine.Group.Name, StringFormat='Group: {0}'}" />
                             <UniformGrid Margin="0,0,0,8" Columns="2">
-                                <ui:Button Margin="0,0,4,0" HorizontalAlignment="Stretch" Command="{Binding SyncGroupNowCommand}" CommandParameter="{Binding Selected}"
+                                <ui:Button Margin="0,0,4,0" HorizontalAlignment="Stretch" Command="{Binding SyncGroupNowCommand}" CommandParameter="{Binding SelectedEngine}"
                                            Content="Sync all now" Icon="{ui:SymbolIcon ArrowSync24}" />
-                                <ui:Button Margin="4,0,0,0" HorizontalAlignment="Stretch" Command="{Binding PauseCommand}" CommandParameter="{Binding Selected}">
+                                <ui:Button Margin="4,0,0,0" HorizontalAlignment="Stretch" Command="{Binding PauseCommand}" CommandParameter="{Binding SelectedEngine}">
                                     <ui:Button.Style>
                                         <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
                                             <Setter Property="Content" Value="Pause" />
                                             <Setter Property="Icon" Value="{ui:SymbolIcon Pause24}" />
                                             <Style.Triggers>
-                                                <DataTrigger Binding="{Binding Selected.IsPaused}" Value="True">
+                                                <DataTrigger Binding="{Binding SelectedEngine.IsPaused}" Value="True">
                                                     <Setter Property="Content" Value="Resume" />
                                                     <Setter Property="Icon" Value="{ui:SymbolIcon Play24}" />
                                                 </DataTrigger>
@@ -261,18 +569,18 @@
                                 </ui:Button>
                             </UniformGrid>
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                                       Command="{Binding EditGroupCommand}" CommandParameter="{Binding Selected}" Content="Edit group…" Icon="{ui:SymbolIcon Edit24}"
+                                       Command="{Binding EditGroupCommand}" CommandParameter="{Binding SelectedEngine}" Content="Edit group…" Icon="{ui:SymbolIcon Edit24}"
                                        ToolTip="Rename it, change its schedule or conflict rule, add or remove tables, or change filters." />
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                                       Command="{Binding AddDestinationsCommand}" CommandParameter="{Binding Selected}" Content="Add destinations…" Icon="{ui:SymbolIcon Add24}" />
+                                       Command="{Binding AddDestinationsCommand}" CommandParameter="{Binding SelectedEngine}" Content="Add destinations…" Icon="{ui:SymbolIcon Add24}" />
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                                       Command="{Binding ChangeObjectsCommand}" CommandParameter="{Binding Selected}" Content="Procedures, views and other objects…"
+                                       Command="{Binding ChangeObjectsCommand}" CommandParameter="{Binding SelectedEngine}" Content="Procedures, views and other objects…"
                                        Icon="{ui:SymbolIcon CodeBlock24}" ToolTip="Choose which procedures, functions, views, triggers, indexes and constraints the destinations get." />
                             <ui:Button Margin="0,0,0,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                                       Command="{Binding ShowConflictsCommand}" CommandParameter="{Binding Selected}" Content="Review conflicts…" Icon="{ui:SymbolIcon BranchCompare24}"
-                                       Visibility="{Binding Selected.IsTwoWay, Converter={StaticResource BoolToVisibility}}" />
+                                       Command="{Binding ShowConflictsCommand}" CommandParameter="{Binding SelectedEngine}" Content="Review conflicts…" Icon="{ui:SymbolIcon BranchCompare24}"
+                                       Visibility="{Binding SelectedEngine.IsTwoWay, Converter={StaticResource BoolToVisibility}}" />
                             <ui:Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Appearance="Danger"
-                                       Command="{Binding DeleteGroupCommand}" CommandParameter="{Binding Selected}" Content="Delete sync group…" Icon="{ui:SymbolIcon Delete24}" />
+                                       Command="{Binding DeleteGroupCommand}" CommandParameter="{Binding SelectedEngine}" Content="Delete sync group…" Icon="{ui:SymbolIcon Delete24}" />
                         </StackPanel>
                     </Border>
 

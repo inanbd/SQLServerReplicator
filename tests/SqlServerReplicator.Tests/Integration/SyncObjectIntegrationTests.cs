@@ -191,6 +191,78 @@ public sealed class SyncObjectIntegrationTests(SqlServerFixture sql)
     }
 
     [Fact]
+    public async Task A_destination_can_have_a_choice_of_its_own()
+    {
+        sql.RequireServer();
+        var source = UniqueName("OwnSrc");
+        var (first, second) = (source + "_Dst", source + "_Own");
+        const string Objects = "SELECT STRING_AGG(CONVERT(varchar(max), name), ',') WITHIN GROUP (ORDER BY name) FROM sys.objects WHERE is_ms_shipped = 0 AND type IN ('P', 'V', 'FN', 'TR', 'F', 'SN') AND SCHEMA_NAME(schema_id) <> 'replicator'";
+        try
+        {
+            var (group, follows) = await SetUpAsync(source, first, SyncDirection.OneWay, sql.Server!);
+            await sql.DropDatabaseAsync(second);
+            await sql.ExecAsync($"CREATE DATABASE {TSql.QuoteName(second)};");
+            await sql.ExecAsync("CREATE PROCEDURE dbo.TheirOwn AS SELECT 1 AS One;", second);
+            var own = new SyncMember
+            {
+                ServerId = sql.Server!.Id, Database = second, Index = 2,
+                Objects = new SyncObjectOptions { Included = [new SyncObjectName(SyncObjectKind.Procedure, "dbo", "Unrelated")], Triggers = true },
+            };
+            group = group with { Members = [follows, own] };
+            var engine = new SyncEngine(sql.Connections);
+            const string Everything = "AddOrders,BigCustomers,Clients,FK_Orders_Customers,Orders_Audit,OrderTotal,Unrelated";
+
+            await RunAsync(follows, copy: true);
+            await RunAsync(own, copy: true);
+            Assert.Equal(Everything, await sql.ScalarAsync<string>(Objects, first));
+            Assert.Equal("Orders_Audit,TheirOwn,Unrelated", await sql.ScalarAsync<string>(Objects, second));
+
+            // Another choice: only this destination changes, and what it made itself stays.
+            own = own with { Objects = new SyncObjectOptions { Included = [new SyncObjectName(SyncObjectKind.Function, "dbo", "OrderTotal")] } };
+            await RunAsync(own);
+            await RunAsync(follows);
+            Assert.Equal("OrderTotal,TheirOwn", await sql.ScalarAsync<string>(Objects, second));
+            Assert.Equal(Everything, await sql.ScalarAsync<string>(Objects, first));
+
+            // Nothing but the rows, although the group copies everything. The rows go on.
+            own = own with { Objects = new SyncObjectOptions() };
+            await RunAsync(own);
+            Assert.Equal("TheirOwn", await sql.ScalarAsync<string>(Objects, second));
+            await sql.ExecAsync("INSERT dbo.Customers (Name) VALUES (N'Alan'); EXEC (N'ALTER PROCEDURE dbo.Unrelated AS SELECT 2 AS Two;');", source);
+            Assert.Equal(1, (await RunAsync(own)).RowsToMember);
+            Assert.Equal("TheirOwn", await sql.ScalarAsync<string>(Objects, second));
+
+            // The same as the group again.
+            own = own with { Objects = null };
+            await RunAsync(own);
+            Assert.Equal("AddOrders,BigCustomers,Clients,FK_Orders_Customers,Orders_Audit,OrderTotal,TheirOwn,Unrelated", await sql.ScalarAsync<string>(Objects, second));
+
+            // A choice of its own in a group that copies only the rows.
+            group = group with { Objects = null };
+            own = own with { Objects = new SyncObjectOptions { ForeignKeys = true } };
+            await RunAsync(own);
+            await RunAsync(follows);
+            Assert.Equal("FK_Orders_Customers,TheirOwn", await sql.ScalarAsync<string>(Objects, second));
+            Assert.Null(await sql.ScalarAsync<string>(Objects, first));
+
+            async Task<SyncRunResult> RunAsync(SyncMember member, bool copy = false)
+            {
+                var now = group with { Members = [follows, own] };
+                var run = copy ? await engine.InitializeAsync(now, member, sql.Servers) : await engine.SyncAsync(now, member, sql.Servers);
+                Assert.True(run.Succeeded, run.Error);
+                Assert.True(run.Objects is not { Failed.Count: > 0 }, string.Join("\n", run.Objects?.Failed ?? []));
+                return run;
+            }
+        }
+        finally
+        {
+            await sql.DropDatabaseAsync(second);
+            await sql.DropDatabaseAsync(first);
+            await sql.DropDatabaseAsync(source);
+        }
+    }
+
+    [Fact]
     public async Task Two_way_triggers_run_for_local_changes_but_not_for_synced_ones()
     {
         sql.RequireServer();

@@ -169,6 +169,14 @@ public sealed partial class SubscriptionsViewModel : ObservableObject, IPageView
         }
     }
 
+    /// <summary>Selects a subscription, for another page that is about to open this one.</summary>
+    public void Show(string key)
+    {
+        SearchText = null;
+        Rebuild();
+        Selected = Items.FirstOrDefault(i => i.Status.Key == key) ?? Selected;
+    }
+
     private void Rebuild()
     {
         var selectedKey = Selected?.Status.Key;

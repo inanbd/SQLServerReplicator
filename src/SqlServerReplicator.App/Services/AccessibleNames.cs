@@ -13,7 +13,7 @@ namespace SqlServerReplicator.App.Services;
 /// Gives list items and input fields names for screen readers and UI Automation, in one place instead of in every view.
 /// <list type="bullet">
 /// <item>Without a name, Windows reads a list item's data object as text, so a list of servers sounds like
-/// "SqlServerReplicator.App.ViewModels.ServerItemViewModel". Items are named from their title or name, followed by
+/// "SqlServerReplicator.App.ViewModels.ServerItemViewModel". Items are named from their spoken name, title or name, followed by
 /// their state when they have one ("SQL01, Connected"), and follow changes to them.</item>
 /// <item>Input fields are named by the label right above them (the app's forms put a FieldLabel text just before each
 /// field), or else by their placeholder text. Fields that fit neither get AutomationProperties.Name in XAML.</item>
@@ -22,7 +22,7 @@ namespace SqlServerReplicator.App.Services;
 /// </summary>
 internal static class AccessibleNames
 {
-    private static readonly string[] NameProperties = ["Title", "EffectiveName", "Name", "DisplayName", "Label", "Table", "Column", "Text"];
+    private static readonly string[] NameProperties = ["SpokenName", "Title", "EffectiveName", "Name", "DisplayName", "Label", "Table", "Column", "Text"];
     private static readonly string[] DetailProperties = ["StateText", "StatusText", "Value"];
     private static readonly ConcurrentDictionary<Type, (string? Name, string? Detail)> Paths = new();
 

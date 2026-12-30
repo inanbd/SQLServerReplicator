@@ -68,14 +68,14 @@
                 <StackPanel>
                     <TextBlock Style="{StaticResource Hint}" Text="{Binding Agent.AccountNote}" TextWrapping="Wrap" />
                     <TextBlock Margin="0,4,0,0" Style="{StaticResource Hint}" TextWrapping="Wrap"
-                               Text="Installing, starting and removing it change a Windows service, so Windows asks for administrator permission each time." />
+                               Text="Installing, starting and removing it change a Windows service, so Windows asks for administrator permission each time. It's updated together with the app (see Updates below)." />
                     <WrapPanel Margin="0,12,0,0">
                         <ui:Button Margin="0,0,8,0" Appearance="Primary" Command="{Binding InstallAgentCommand}" Content="Install" Icon="{ui:SymbolIcon ArrowDownload24}"
                                    Visibility="{Binding Agent.CanInstall, Converter={StaticResource BoolToVisibility}}" />
                         <ui:Button Margin="0,0,8,0" Appearance="Primary" Command="{Binding StartAgentCommand}" Content="Start" Icon="{ui:SymbolIcon Play24}"
                                    Visibility="{Binding Agent.CanStart, Converter={StaticResource BoolToVisibility}}" />
-                        <ui:Button Margin="0,0,8,0" Appearance="Primary" Command="{Binding UpdateAgentCommand}" Content="{Binding Agent.UpdateText}" Icon="{ui:SymbolIcon ArrowUp24}"
-                                   Visibility="{Binding Agent.CanUpdate, Converter={StaticResource BoolToVisibility}}" />
+                        <ui:Button Margin="0,0,8,0" Appearance="Primary" Command="{Binding ReinstallAgentCommand}" Content="Reinstall" Icon="{ui:SymbolIcon Wrench24}"
+                                   Visibility="{Binding Agent.CanReinstall, Converter={StaticResource BoolToVisibility}}" />
                         <ui:Button Margin="0,0,8,0" Command="{Binding CheckAgentCommand}" Content="Check again" Icon="{ui:SymbolIcon ArrowClockwise24}" />
                         <ui:Button Margin="0,0,8,0" Command="{Binding RemoveAgentCommand}" Content="Remove" Icon="{ui:SymbolIcon Delete24}"
                                    Visibility="{Binding Agent.CanRemove, Converter={StaticResource BoolToVisibility}}" />
@@ -386,12 +386,20 @@
                         <TextBlock Style="{StaticResource Hint}" Text="{Binding Updates.Headline}" TextWrapping="Wrap" />
                         <ProgressBar Margin="0,6,0,0" Maximum="100" Value="{Binding Updates.Progress, Mode=OneWay}"
                                      Visibility="{Binding Updates.IsDownloading, Converter={StaticResource BoolToVisibility}}" />
+                        <TextBlock Margin="0,4,0,0" Style="{StaticResource Hint}" Text="{Binding AgentUpdate.Text}" TextWrapping="Wrap"
+                                   Visibility="{Binding AgentUpdate.Text, Converter={StaticResource EmptyToCollapsed}}" />
+                        <TextBlock Margin="0,4,0,0" Style="{StaticResource Hint}" Foreground="{DynamicResource SystemFillColorCriticalBrush}" Text="{Binding AgentUpdate.Problem}"
+                                   TextWrapping="Wrap" Visibility="{Binding AgentUpdate.Problem, Converter={StaticResource EmptyToCollapsed}}" />
                     </StackPanel>
                 </ui:CardControl.Header>
                 <StackPanel Orientation="Horizontal">
                     <ui:ProgressRing Width="20" Height="20" Margin="0,0,12,0" VerticalAlignment="Center" IsIndeterminate="True"
                                      Visibility="{Binding Updates.IsBusy, Converter={StaticResource BoolToVisibility}}" />
-                    <ui:Button Appearance="Primary" Command="{Binding RestartToUpdateCommand}" Content="Restart to update" Icon="{ui:SymbolIcon ArrowClockwise24}"
+                    <ui:ProgressRing Width="20" Height="20" Margin="0,0,12,0" VerticalAlignment="Center" IsIndeterminate="True"
+                                     Visibility="{Binding AgentUpdate.IsUpdating, Converter={StaticResource BoolToVisibility}}" />
+                    <ui:Button Margin="0,0,8,0" Appearance="Primary" Command="{Binding FinishUpdateCommand}" Content="Finish update" Icon="{ui:SymbolIcon ArrowUp24}"
+                               Visibility="{Binding AgentUpdate.CanFinish, Converter={StaticResource BoolToVisibility}}" />
+                    <ui:Button Margin="0,0,8,0" Appearance="Primary" Command="{Binding RestartToUpdateCommand}" Content="Restart to update" Icon="{ui:SymbolIcon ArrowClockwise24}"
                                Visibility="{Binding Updates.IsReady, Converter={StaticResource BoolToVisibility}}" />
                     <ui:Button Command="{Binding CheckForUpdatesCommand}" Content="Check now" IsEnabled="{Binding Updates.CanCheck}" />
                 </StackPanel>

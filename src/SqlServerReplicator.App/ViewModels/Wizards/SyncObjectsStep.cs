@@ -48,9 +48,21 @@ public sealed partial class SyncTablePartChoice(string title, string description
     partial void OnIsSelectedChanged(bool value) => changed();
 }
 
+/// <summary>Where one destination's choice of objects comes from.</summary>
+public enum SyncDestinationObjects
+{
+    /// <summary>It gets what the group chooses, also when that changes later.</summary>
+    Group,
+    Own,
+
+    /// <summary>Only the tables and their rows, whatever the group copies.</summary>
+    None,
+}
+
 /// <summary>
 /// Choose the procedures, functions, views, triggers and other objects that the destinations get
-/// besides the rows. Objects that belong with the chosen tables are ticked to start with.
+/// besides the rows. Objects that belong with the chosen tables are ticked to start with. When it's
+/// about one destination, that can follow the group or have a choice of its own.
 /// </summary>
 public sealed partial class SyncObjectsStep : WizardStep
 {
@@ -60,7 +72,11 @@ public sealed partial class SyncObjectsStep : WizardStep
     private readonly Func<IReadOnlyList<ArticleSelection>> _tables;
     private readonly Func<SyncDirection> _direction;
     private readonly SyncObjectOptions? _current;
+    private readonly SyncGroup? _group;
+    private readonly SyncMember? _member;
+    private readonly SyncDestinationObjects _choiceNow = SyncDestinationObjects.Own;
     private string? _loadedFor;
+    private string? _loadedChoice;
     private bool _loading;
 
     /// <param name="current">The group's choice today, when changing an existing group.</param>
@@ -95,12 +111,48 @@ public sealed partial class SyncObjectsStep : WizardStep
                            (string.IsNullOrWhiteSpace(SearchText) || item.Title.Contains(SearchText.Trim(), StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>What one destination of a group gets: the same as the group, or a choice of its own that starts as the group's.</summary>
+    public SyncObjectsStep(WizardContext context, ServerRegistration source, SyncGroup group, SyncMember member)
+        : this(context, () => source, () => group.SourceDatabase, () => group.Tables, () => group.Direction,
+            group.CopiesObjectsTo(member) ? group.ObjectsFor(member) : null, isExistingGroup: true)
+    {
+        _group = group;
+        _member = member;
+        _choice = _choiceNow = member.Objects switch
+        {
+            null => SyncDestinationObjects.Group,
+            { IsEmpty: true } => SyncDestinationObjects.None,
+            _ => SyncDestinationObjects.Own,
+        };
+        _copyObjects = true;
+    }
+
     public override string Title => "Objects";
 
-    public override string Description =>
-        "Copy procedures, functions, views, triggers and the tables' indexes and constraints too. The Sync Agent creates them after the first copy and keeps them up to date with the source.";
+    public override string Description => IsForDestination
+        ? "Choose the procedures, functions, views, triggers and other objects this destination gets besides the rows. The group's other destinations aren't affected."
+        : "Copy procedures, functions, views, triggers and the tables' indexes and constraints too. The Sync Agent creates them after the first copy and keeps them up to date with the source.";
 
     public bool IsExistingGroup { get; }
+
+    /// <summary>It's about one destination, which may simply follow the group.</summary>
+    public bool IsForDestination => _member is not null;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowList), nameof(ChoiceText))]
+    private SyncDestinationObjects _choice = SyncDestinationObjects.Own;
+
+    /// <summary>The objects to tick. A destination needs them only for a choice of its own.</summary>
+    public bool ShowList => Choice == SyncDestinationObjects.Own;
+
+    public string ChoiceText => Choice switch
+    {
+        SyncDestinationObjects.Group => _group?.Objects is { IsEmpty: false } objects
+            ? $"The group copies {objects.Describe()}. This destination follows it, also when that changes."
+            : "The group copies only the tables and their rows. This destination follows it, also when that changes.",
+        SyncDestinationObjects.None => "The tables with their columns, primary keys and rows. Objects the Sync Agent made at this destination are dropped.",
+        _ => "What's ticked here, whatever the group copies. Objects the Sync Agent made at this destination and that aren't ticked are dropped.",
+    };
 
     public ObservableCollection<SyncObjectItem> Items { get; } = [];
     public ICollectionView View { get; }
@@ -181,6 +233,17 @@ public sealed partial class SyncObjectsStep : WizardStep
         }
     }
 
+    /// <summary>A destination's choice: null follows the group, empty options mean only the tables and their rows.</summary>
+    public SyncObjectOptions? OwnOptions => Choice switch
+    {
+        SyncDestinationObjects.Group => null,
+        SyncDestinationObjects.None => new SyncObjectOptions(),
+        _ => Options,
+    };
+
+    /// <summary>Whether a destination's choice differs from what it has now.</summary>
+    public bool IsChanged => IsForDestination && (Choice != _choiceNow || (Choice == SyncDestinationObjects.Own && Options!.Key() != _loadedChoice));
+
     partial void OnSearchTextChanged(string? value) => View.Refresh();
 
     partial void OnShowRelatedOnlyChanged(bool value) => View.Refresh();
@@ -189,7 +252,22 @@ public sealed partial class SyncObjectsStep : WizardStep
 
     partial void OnIncludeNewChanged(bool value) => Changed();
 
-    public override async Task OnEnterAsync()
+    partial void OnChoiceChanged(SyncDestinationObjects value)
+    {
+        if (ShowList)
+        {
+            _ = LoadObjectsAsync();
+        }
+        else
+        {
+            Error = null;
+        }
+    }
+
+    /// <summary>A destination that follows the group needs no list; it's read when the person asks for a choice of its own.</summary>
+    public override Task OnEnterAsync() => ShowList ? LoadObjectsAsync() : Task.CompletedTask;
+
+    private async Task LoadObjectsAsync()
     {
         OnPropertyChanged(nameof(TriggerNote));
         OnPropertyChanged(nameof(RenamedNote));
@@ -254,7 +332,24 @@ public sealed partial class SyncObjectsStep : WizardStep
             _loading = false;
         }
 
+        // What the source no longer has isn't a change the person made.
+        if (firstLoad && _member?.Objects is { IsEmpty: false } own)
+        {
+            _loadedChoice = LoadedKey(own);
+        }
+
         Changed();
+    }
+
+    /// <summary>A choice as this list shows it when nobody has changed anything.</summary>
+    private string LoadedKey(SyncObjectOptions choice)
+    {
+        var copyable = Items.Where(i => i.CanCopy).ToList();
+        return (choice with
+        {
+            Included = choice.IncludeNew ? [] : copyable.Where(i => i.IsSelectedByDefault).Select(i => i.Name).ToList(),
+            Excluded = choice.IncludeNew ? copyable.Where(i => !i.IsSelectedByDefault).Select(i => i.Name).ToList() : [],
+        }).Key();
     }
 
     [RelayCommand]
@@ -297,5 +392,7 @@ public sealed partial class SyncObjectsStep : WizardStep
     }
 
     protected override string? GetProblem() =>
-        Error is not null && CopyObjects ? "The objects couldn't be read. Turn off copying objects to go on without them." : null;
+        Error is null || !CopyObjects || !ShowList ? null
+        : IsForDestination ? "The objects couldn't be read. Choose “Same as the group” or “Only the tables” to go on."
+        : "The objects couldn't be read. Turn off copying objects to go on without them.";
 }

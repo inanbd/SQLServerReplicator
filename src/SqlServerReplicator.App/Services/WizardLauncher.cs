@@ -95,9 +95,9 @@ public sealed class WizardLauncher(IServiceProvider services)
         WithSourceAsync(group, "The tables are read from the group's source database. Add its server on the Servers page again to change them.",
             source => ShowAsync(new EditSyncGroupWizard(Context, agent, group, source) { ShowSyncPage = ShowSyncPageAsync }));
 
-    /// <summary>Changes one destination's own settings: paused, schedule, row filters.</summary>
+    /// <summary>Changes one destination's own settings: paused, schedule, row filters, objects.</summary>
     public Task<bool> EditSyncDestinationAsync(SyncGroup group, SyncMember member, ISyncAgentHandle agent, string memberName) =>
-        WithSourceAsync(group, "Row filters are checked against the group's source database. Add its server on the Servers page again to change them.",
+        WithSourceAsync(group, "Row filters and objects are read from the group's source database. Add its server on the Servers page again to change them.",
             source => ShowAsync(new EditSyncDestinationWizard(Context, agent, group, member, source, memberName) { ShowSyncPage = ShowSyncPageAsync }));
 
     /// <summary>Moves one destination to another database, which gets the data from then on.</summary>

@@ -68,6 +68,9 @@ public sealed record SyncObjectOptions
     /// <summary>The first Sync Agent version that copies objects; older agents sync only the rows.</summary>
     public const string MinimumAgentVersion = "0.5.0";
 
+    /// <summary>The first Sync Agent version that knows a destination's own choice; older agents give it the group's.</summary>
+    public const string MinimumDestinationAgentVersion = "0.7.0";
+
     /// <summary>Everything: every object, including new ones, and every part of the tables.</summary>
     public static SyncObjectOptions Everything { get; } = new()
     {

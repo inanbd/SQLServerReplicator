@@ -4,6 +4,7 @@ using System.IO;
 using System.ServiceProcess;
 using System.Security.Principal;
 using SqlServerReplicator.Core.Sync;
+using SqlServerReplicator.Core.Updates;
 using SqlServerReplicator.Sync.Agent;
 
 namespace SqlServerReplicator.App.Services;
@@ -73,13 +74,13 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
     public string? BundledVersion { get; }
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsInstalled), nameof(CanInstall), nameof(CanStart), nameof(CanUpdate), nameof(UpdateText), nameof(CanRemove), nameof(IsRunning), nameof(IsAvailable),
-        nameof(Headline), nameof(InstalledVersion))]
+    [NotifyPropertyChangedFor(nameof(IsInstalled), nameof(CanInstall), nameof(CanStart), nameof(NeedsUpdate), nameof(CanUpdate), nameof(CanReinstall), nameof(CanRemove), nameof(IsRunning),
+        nameof(IsAvailable), nameof(Headline), nameof(InstalledVersion))]
     private SyncAgentState _state;
 
     /// <summary>The installed agent's details; null unless it answered the last check.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanUpdate), nameof(UpdateText), nameof(Headline), nameof(AccountNote), nameof(InstalledVersion), nameof(IsAvailable))]
+    [NotifyPropertyChangedFor(nameof(NeedsUpdate), nameof(CanUpdate), nameof(CanReinstall), nameof(Headline), nameof(AccountNote), nameof(InstalledVersion), nameof(IsAvailable))]
     private AgentInfo? _info;
 
     /// <summary>The groups and destinations from the last check; null unless the agent answered.</summary>
@@ -92,7 +93,7 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
     private string? _problem;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanInstall), nameof(CanStart), nameof(CanUpdate), nameof(CanRemove))]
+    [NotifyPropertyChangedFor(nameof(CanInstall), nameof(CanStart), nameof(CanUpdate), nameof(CanReinstall), nameof(CanRemove))]
     private bool _isBusy;
 
     /// <summary>The outcome of the last install, start, update or removal.</summary>
@@ -118,16 +119,18 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
     /// <summary>The installed agent's version, from the agent or, while it's stopped, from its files.</summary>
     public string? InstalledVersion => Info?.Version ?? (IsInstalled ? ReadVersion(InstalledAgentDll) : null);
 
-    /// <summary>
-    /// The bundled agent is newer than the installed one or speaks another protocol, or the installed
-    /// one runs but doesn't answer (installing it again repairs it).
-    /// </summary>
-    public bool CanUpdate => !IsBusy && BundledVersion is not null && IsInstalled &&
-        (State == SyncAgentState.Unreachable ||
-         (InstalledVersion is { } installed && IsNewer(BundledVersion, installed)) ||
-         (Info is not null && Info.ProtocolVersion != AgentProtocol.Version));
+    /// <summary>The agent that came with the app should take the installed one's place (see <see cref="AgentUpdateService"/>).</summary>
+    public bool NeedsUpdate => IsInstalled &&
+        AgentUpdate.IsNeeded(BundledVersion, InstalledVersion, speaksAnotherProtocol: Info is { } info && info.ProtocolVersion != AgentProtocol.Version);
 
-    public string UpdateText => State == SyncAgentState.Unreachable ? "Reinstall" : $"Update to {BundledVersion}";
+    /// <summary>The update can be made now. A stopped agent gets it when it's started.</summary>
+    public bool CanUpdate => !IsBusy && NeedsUpdate && State is SyncAgentState.Running or SyncAgentState.Unreachable or SyncAgentState.NoAccess;
+
+    /// <summary>
+    /// The agent is this app's version and runs, but doesn't answer: installing it again repairs it. Not one that another
+    /// copy of the app brought in a newer version: that would go back.
+    /// </summary>
+    public bool CanReinstall => !IsBusy && BundledVersion is not null && State == SyncAgentState.Unreachable && !NeedsUpdate && !AgentUpdate.IsNewer(InstalledVersion, BundledVersion);
 
     public string Headline => State switch
     {
@@ -220,7 +223,9 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
         SyncAgentHealth? agent = State switch
         {
             SyncAgentState.Running when Info is { } info && info.ProtocolVersion != AgentProtocol.Version =>
-                new(HealthLevel.Warning, "The Sync Agent is a different version from this app. Update it in Settings."),
+                new(HealthLevel.Warning, NeedsUpdate
+                    ? "The Sync Agent is older than this app. Finish the update in Settings."
+                    : "The Sync Agent is newer than this app. Update the app in Settings."),
             SyncAgentState.Running => new(HealthLevel.Healthy, "The Sync Agent is running."),
             SyncAgentState.Stopped => new(HealthLevel.Error, "The Sync Agent service is stopped, so sync groups don't run. Start it in Settings."),
             SyncAgentState.Unreachable => new(HealthLevel.Error, Problem ?? "The Sync Agent doesn't answer."),
@@ -231,15 +236,19 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
     }
 
     /// <summary>Installs the service, or updates it to the bundled version, and lets this Windows account use it.</summary>
-    public Task<SyncAgentActionResult> InstallAsync()
+    public Task<SyncAgentActionResult> InstallAsync() => InstallAsync(start: false);
+
+    /// <param name="start">Have it running afterwards even if the update fails and the installed version was stopped.</param>
+    private Task<SyncAgentActionResult> InstallAsync(bool start)
     {
         var sid = WindowsIdentity.GetCurrent().User?.Value;
         return sid is null
             ? Task.FromResult(new SyncAgentActionResult(false, false, "Couldn't identify your Windows account."))
-            : RunElevatedAsync(["install", "--allow-user", sid]);
+            : RunElevatedAsync(start ? ["install", "--allow-user", sid, "--start"] : ["install", "--allow-user", sid]);
     }
 
-    public Task<SyncAgentActionResult> StartAsync() => RunElevatedAsync(["start"]);
+    /// <summary>Starts the service. One from before the app's last update is updated on the way, with the same question from Windows.</summary>
+    public Task<SyncAgentActionResult> StartAsync() => NeedsUpdate ? InstallAsync(start: true) : RunElevatedAsync(["start"]);
 
     /// <summary>Removes the service and its files. With <paramref name="removeData"/> its groups and saved sign-ins go too.</summary>
     public Task<SyncAgentActionResult> RemoveAsync(bool removeData) =>
@@ -321,7 +330,7 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
         IsBusy = true;
         ActionMessage = arguments[0] switch
         {
-            "install" => "Installing… Windows asks for permission first.",
+            "install" => $"{(IsInstalled ? "Updating" : "Installing")}… Windows asks for permission first.",
             "start" => "Starting… Windows asks for permission first.",
             _ => "Removing… Windows asks for permission first.",
         };
@@ -341,7 +350,8 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
             int exitCode;
             try
             {
-                using var process = Process.Start(start)!;
+                // Not on the window's thread: it would stand still, without a word, for as long as Windows waits for the answer.
+                using var process = (await Task.Run(() => Process.Start(start)))!;
                 await process.WaitForExitAsync();
                 exitCode = process.ExitCode;
             }
@@ -439,6 +449,5 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
         }
     }
 
-    public static bool IsNewer(string candidate, string installed) =>
-        Version.TryParse(candidate, out var a) && Version.TryParse(installed, out var b) && a > b;
+    public static bool IsNewer(string candidate, string installed) => AgentUpdate.IsNewer(candidate, installed);
 }

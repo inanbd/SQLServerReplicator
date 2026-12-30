@@ -10,7 +10,7 @@ namespace SqlServerReplicator.Agent;
 
 /// <summary>
 /// Installs, updates, starts and removes the agent's Windows service. The app runs these verbs
-/// elevated (one UAC prompt): <c>install --allow-user &lt;SID&gt;</c>, <c>start</c> and
+/// elevated (one UAC prompt): <c>install --allow-user &lt;SID&gt; [--start]</c>, <c>start</c> and
 /// <c>uninstall [--remove-data]</c>. With <c>--result &lt;file&gt;</c> the outcome is also written to
 /// that file, because the app can't read the output of an elevated process. On another server, the
 /// agent package's Install.cmd runs <c>install --join join.json</c>: the agent is then managed
@@ -115,7 +115,7 @@ internal static class ServiceInstaller
         // The agent's files go to Program Files, which only administrators can change. Copied before the service stops: the
         // disk may be full, and it stays stopped for a moment only.
         var files = FolderReplacement.Prepare(AppContext.BaseDirectory, InstallFolder);
-        Replace(files, service is null ? null : new Installed(service.Status != ServiceControllerStatus.Stopped),
+        Replace(files, service is null ? null : new Installed(service.Status != ServiceControllerStatus.Stopped || args.Contains("--start", StringComparer.OrdinalIgnoreCase)),
             stop: Stop,
             change: () =>
             {
@@ -152,7 +152,7 @@ internal static class ServiceInstaller
                   $"'{join.Name}'. Delete the agent package now: it holds the agent's key.");
     }
 
-    /// <summary>The service that was there before an update.</summary>
+    /// <summary>The service that was there before an update. It counts as running when the update came from "Start": then it has to run, in whichever version.</summary>
     internal sealed record Installed(bool WasRunning);
 
     /// <summary>

@@ -23,6 +23,12 @@ public enum HealthLevel
     Paused,
 }
 
+/// <summary>A status pill with words of its own, e.g. "2 errors". A plain <see cref="HealthLevel"/> says its usual word.</summary>
+public sealed record HealthBadge(HealthLevel Level, string Text)
+{
+    public override string ToString() => Text;
+}
+
 public static class MonitorText
 {
     /// <summary>The words on a health badge, for screen readers.</summary>

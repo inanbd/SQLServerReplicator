@@ -1,4 +1,6 @@
-﻿using System.Globalization;
+﻿using System.ComponentModel;
+using System.Globalization;
+using System.Windows.Data;
 using SqlServerReplicator.App.Services;
 using SqlServerReplicator.Core.Capabilities;
 using SqlServerReplicator.Core.Scripting;
@@ -247,10 +249,10 @@ public sealed class EditSyncGroupWizard : WizardViewModel
             }
         }
 
-        if ((added.Count > 0 || removed.Count > 0 || changed.Count > 0) && SyncEditHelpers.OutdatedVersion(_agent) is { } version)
+        if ((added.Count > 0 || removed.Count > 0 || changed.Count > 0) && SyncEditHelpers.OutdatedVersion(_agent, SyncGroupRules.MinimumEditAgentVersion) is { } version)
         {
             checks.Add(new PrerequisiteCheck(CheckSeverity.Warning, $"{SyncEditHelpers.AgentName(_agent)} is version {version}",
-                $"After a change to the tables or filters it copies the whole group to every destination again. From version {SyncGroupRules.MinimumEditAgentVersion} it copies only the tables that need it. Update it in Settings first to avoid that."));
+                $"After a change to the tables or filters it copies the whole group to every destination again. From version {SyncGroupRules.MinimumEditAgentVersion} it copies only the tables that need it. To avoid that, update it first. {SyncEditHelpers.HowToUpdate(_agent)}"));
         }
 
         if (added.Count > 0)
@@ -269,7 +271,7 @@ public sealed class EditSyncGroupWizard : WizardViewModel
         {
             checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "Tables with a new row filter are copied again to each destination",
                 $"{WizardHelpers.DescribeNames(newRows.Select(t => t.QualifiedName).ToList())}: rows that no longer match are deleted there, and rows that now match are added. The other tables aren't copied."));
-            if (group.Objects is { ForeignKeys: true } && newRows.Where(t => t.HasRowFilter).Select(t => t.QualifiedName).ToList() is { Count: > 0 } filtered)
+            if (group.Members.Any(m => group.ObjectsFor(m) is { ForeignKeys: true }) && newRows.Where(t => t.HasRowFilter).Select(t => t.QualifiedName).ToList() is { Count: > 0 } filtered)
             {
                 checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "Foreign keys to filtered tables are dropped at the destinations",
                     $"Rows a foreign key to {WizardHelpers.ListNames(filtered)} needs may no longer be there, so the Sync Agent drops the foreign keys it copied that point at them, as for tables filtered from the start."));
@@ -380,16 +382,31 @@ public sealed partial class SyncMemberFilterItem : ObservableObject
     public string Name => Table.QualifiedName;
 
     /// <summary>What screen readers hear for the table in the list of row filters.</summary>
-    public override string ToString() => Name;
+    public override string ToString() => $"{Name}, {RowsText}";
     public string Original { get; }
 
-    public string GroupFilterText => Table.HasRowFilter ? $"The group sends rows where {Table.RowFilter!.Trim()}" : "The group sends every row";
+    /// <summary>The group's own filter for the table; null when it sends every row.</summary>
+    public string? GroupFilterText => Table.HasRowFilter ? $"The group sends rows where {Table.RowFilter!.Trim()}" : null;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ChangeText))]
+    [NotifyPropertyChangedFor(nameof(ChangeText), nameof(HasFilter), nameof(RowsText), nameof(EditText))]
     private string _filter;
 
+    /// <summary>The text box is open under the table; one table at a time.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EditText))]
+    private bool _isEditing;
+
     public string Trimmed => Filter?.Trim() ?? string.Empty;
+
+    public bool HasFilter => Trimmed.Length > 0;
+
+    /// <summary>Which rows the destination gets, on the table's line in the list.</summary>
+    public string RowsText => HasFilter ? $"Only rows where {Trimmed.ReplaceLineEndings(" ")}"
+        : Table.HasRowFilter ? "Every row the group sends"
+        : "Every row";
+
+    public string EditText => IsEditing ? "Done" : HasFilter ? "Edit filter" : "Add filter";
 
     public bool IsChanged => Trimmed != Original;
 
@@ -398,20 +415,59 @@ public sealed partial class SyncMemberFilterItem : ObservableObject
     partial void OnFilterChanged(string value) => _changed();
 }
 
-/// <summary>A one-way destination's own row filters.</summary>
-public sealed class SyncDestinationFiltersStep : WizardStep
+/// <summary>A one-way destination's own row filters: a list of the tables, with the filter of one of them open at a time.</summary>
+public sealed partial class SyncDestinationFiltersStep : WizardStep
 {
     public SyncDestinationFiltersStep(SyncGroup group, SyncMember member)
     {
-        Items = group.Tables.Select(t => new SyncMemberFilterItem(t, member.FindRowFilter(t.Schema, t.Table), Validate)).ToList();
+        Items = group.Tables.Select(t => new SyncMemberFilterItem(t, member.FindRowFilter(t.Schema, t.Table), () => OnPropertyChanged(nameof(CountText))))
+            .OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        View = CollectionViewSource.GetDefaultView(Items);
+        View.Filter = o => o is SyncMemberFilterItem item &&
+                           (!ShowFilteredOnly || item.HasFilter || item.IsChanged || item.IsEditing) &&
+                           (string.IsNullOrWhiteSpace(SearchText) || item.Name.Contains(SearchText.Trim(), StringComparison.OrdinalIgnoreCase));
     }
 
     public override string Title => "Row filters";
 
     public override string Description =>
-        "Give this destination only some of the rows. It gets the rows that match both the group's filter and its own. Leave a table empty to give it every row the group sends.";
+        "Give this destination only some of the rows. It gets the rows that match both the group's filter and its own. Tables without a filter give it every row the group sends.";
 
     public IReadOnlyList<SyncMemberFilterItem> Items { get; }
+    public ICollectionView View { get; }
+
+    [ObservableProperty]
+    private string? _searchText;
+
+    [ObservableProperty]
+    private bool _showFilteredOnly;
+
+    public string CountText => Items.Count(i => i.HasFilter) is var filtered && Items.Count == 1
+        ? filtered == 0 ? "1 table, without a filter of its own" : "1 table, with a filter of its own"
+        : $"{filtered} of {Items.Count} tables have a filter of their own";
+
+    partial void OnSearchTextChanged(string? value) => View.Refresh();
+
+    partial void OnShowFilteredOnlyChanged(bool value) => View.Refresh();
+
+    /// <summary>Opens the filter of one table, or closes it again. What's typed counts either way.</summary>
+    [RelayCommand]
+    private void Edit(SyncMemberFilterItem item)
+    {
+        var open = !item.IsEditing;
+        foreach (var other in Items)
+        {
+            other.IsEditing = open && other == item;
+        }
+    }
+
+    [RelayCommand]
+    private static void Clear(SyncMemberFilterItem item)
+    {
+        item.Filter = string.Empty;
+        item.IsEditing = false;
+    }
 
     public IReadOnlyList<SyncRowFilter> Filters =>
         Items.Where(i => i.Trimmed.Length > 0).Select(i => new SyncRowFilter(i.Table.Schema, i.Table.Table, i.Trimmed)).ToList();
@@ -422,7 +478,7 @@ public sealed class SyncDestinationFiltersStep : WizardStep
             : null;
 }
 
-/// <summary>Settings of one destination only: paused, its own schedule and (one-way) its own row filters.</summary>
+/// <summary>Settings of one destination only: paused, its own schedule, its own objects and (one-way) its own row filters.</summary>
 public sealed class EditSyncDestinationWizard : WizardViewModel
 {
     private readonly WizardContext _context;
@@ -433,11 +489,13 @@ public sealed class EditSyncDestinationWizard : WizardViewModel
     private readonly string _memberName;
     private readonly SyncDestinationSettingsStep _settings;
     private readonly SyncDestinationFiltersStep? _filters;
+    private readonly SyncObjectsStep _objects;
     private readonly ReviewStep _review;
     private SyncGroup? _planned;
 
     public EditSyncDestinationWizard(WizardContext context, ISyncAgentHandle agent, SyncGroup group, SyncMember member, ServerRegistration source, string memberName)
-        : base($"Edit {memberName}", "Settings for this destination only: pause it, give it a schedule of its own" + (group.IsTwoWay ? "." : ", or filter the rows it gets."))
+        : base($"Edit {memberName}", "Settings for this destination only: pause it, give it a schedule of its own, " +
+            (group.IsTwoWay ? string.Empty : "filter the rows it gets, ") + "or choose its procedures, functions, triggers and other objects.")
     {
         _context = context;
         _agent = agent;
@@ -447,6 +505,7 @@ public sealed class EditSyncDestinationWizard : WizardViewModel
         _memberName = memberName;
         _settings = new SyncDestinationSettingsStep(group, member);
         _filters = group.IsTwoWay ? null : new SyncDestinationFiltersStep(group, member);
+        _objects = new SyncObjectsStep(context, source, group, member);
         _review = new ReviewStep("Save changes", BuildAsync, context.Dialogs);
         var execution = new ExecutionStep(context.Execution, () => _review.Script,
             "Destination changed",
@@ -454,11 +513,11 @@ public sealed class EditSyncDestinationWizard : WizardViewModel
             Handover);
         if (_filters is null)
         {
-            Initialize(_settings, _review, execution);
+            Initialize(_settings, _objects, _review, execution);
         }
         else
         {
-            Initialize(_settings, _filters, _review, execution);
+            Initialize(_settings, _filters, _objects, _review, execution);
         }
     }
 
@@ -485,6 +544,7 @@ public sealed class EditSyncDestinationWizard : WizardViewModel
             IsPaused = _settings.IsPaused,
             IntervalSeconds = _settings.Interval,
             RowFilters = _filters?.Filters ?? _member.RowFilters,
+            Objects = _objects.IsChanged ? _objects.OwnOptions : _member.Objects,
         };
         var summary = new List<SummaryItem>
         {
@@ -512,10 +572,28 @@ public sealed class EditSyncDestinationWizard : WizardViewModel
             checks.AddRange(await WizardHelpers.CheckFiltersAsync(_context, _source, _group.SourceDatabase, tables));
             checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "Tables with a new row filter are copied again to this destination on its next run",
                 "Rows that no longer match are deleted there, and rows that now match are added. The other tables and destinations aren't affected."));
-            if (_group.Objects is { ForeignKeys: true } && changed.Where(i => i.Trimmed.Length > 0).Select(i => i.Name).ToList() is { Count: > 0 } filtered)
+            if (_group.ObjectsFor(member) is { ForeignKeys: true } && changed.Where(i => i.Trimmed.Length > 0).Select(i => i.Name).ToList() is { Count: > 0 } filtered)
             {
                 checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "Foreign keys to filtered tables are dropped at this destination",
                     $"Rows a foreign key to {WizardHelpers.ListNames(filtered)} needs may not be there, so the Sync Agent drops the foreign keys it copied there that point at them. The group's other destinations keep theirs."));
+            }
+        }
+
+        if (_objects.IsChanged)
+        {
+            var objects = _group.ObjectsFor(member);
+            summary.Add(new("Objects", $"{(member.Objects is null ? "Same as the group" : "Its own choice")}: {SyncWizardHelpers.DescribeObjects(objects)}"));
+            checks.AddRange(SyncWizardHelpers.ObjectChecks(_agent, objects, _group.Direction));
+            if (member.Objects is not null &&
+                SyncEditHelpers.OutdatedAgentBlocker(_agent, "A destination's own choice of objects", SyncObjectOptions.MinimumDestinationAgentVersion) is { } tooOld)
+            {
+                checks.Add(tooOld);
+            }
+
+            if (_group.CopiesObjectsTo(_member))
+            {
+                checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "Objects that are no longer chosen are dropped at this destination",
+                    "Only those the Sync Agent made. Objects it didn't make are left alone, and so are the group's other destinations."));
             }
         }
 
@@ -556,16 +634,20 @@ internal static class SyncEditHelpers
             ? SyncOptionsStep.IntervalChoices
             : [.. SyncOptionsStep.IntervalChoices, new Choice<int>(current, SyncOptionsStep.DescribeInterval(current), string.Empty)];
 
-    /// <summary>The agent's version when it's older than <see cref="SyncGroupRules.MinimumEditAgentVersion"/>; null otherwise or unknown.</summary>
-    public static string? OutdatedVersion(ISyncAgentHandle agent) =>
-        agent.Status?.Agent.Version is { } version && SyncAgentService.IsNewer(SyncGroupRules.MinimumEditAgentVersion, version) ? version : null;
+    /// <summary>The agent's version when it's older than <paramref name="needed"/>; null otherwise or unknown.</summary>
+    public static string? OutdatedVersion(ISyncAgentHandle agent, string needed) =>
+        agent.Status?.Agent.Version is { } version && SyncAgentService.IsNewer(needed, version) ? version : null;
 
     /// <summary>A blocker when the agent is too old to keep a destination's own settings, or to move one.</summary>
-    public static PrerequisiteCheck? OutdatedAgentBlocker(ISyncAgentHandle agent, string what) =>
-        OutdatedVersion(agent) is { } version
-            ? new PrerequisiteCheck(CheckSeverity.Blocker, $"{AgentName(agent)} is version {version}",
-                $"{what} needs version {SyncGroupRules.MinimumEditAgentVersion} or later. Update it in Settings first.")
+    public static PrerequisiteCheck? OutdatedAgentBlocker(ISyncAgentHandle agent, string what, string needed = SyncGroupRules.MinimumEditAgentVersion) =>
+        OutdatedVersion(agent, needed) is { } version
+            ? new PrerequisiteCheck(CheckSeverity.Blocker, $"{AgentName(agent)} is version {version}", $"{what} needs version {needed} or later. {HowToUpdate(agent)}")
             : null;
+
+    /// <summary>The agent on this computer is updated with the app; one on another server gets its package again.</summary>
+    public static string HowToUpdate(ISyncAgentHandle agent) => agent.RemoteId is null
+        ? "Finish the update in Settings, under Updates."
+        : "Save its package again in Settings and run Install.cmd on its server.";
 
     public static string AgentName(ISyncAgentHandle agent) => agent.RemoteId is null ? "The Sync Agent" : $"The Sync Agent '{agent.Name}'";
 

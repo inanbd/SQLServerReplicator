@@ -1116,46 +1116,113 @@
     </DataTemplate>
 
     <DataTemplate DataType="{x:Type w:SyncDestinationFiltersStep}">
-        <ScrollViewer VerticalScrollBarVisibility="Auto">
-            <StackPanel MaxWidth="860" Margin="0,0,16,16" HorizontalAlignment="Left">
-                <ItemsControl ItemsSource="{Binding Items}">
-                    <ItemsControl.ItemTemplate>
+        <Grid Margin="0,0,16,16">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <DockPanel Margin="0,0,0,10">
+                <ui:TextBox Width="260" DockPanel.Dock="Left" Icon="{ui:SymbolIcon Search24}" PlaceholderText="Search tables"
+                            Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" />
+                <CheckBox Margin="12,0,0,0" DockPanel.Dock="Right" Content="Only tables with a filter" IsChecked="{Binding ShowFilteredOnly}" />
+                <TextBlock Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding CountText}"
+                           TextTrimming="CharacterEllipsis" ToolTip="{Binding CountText}" />
+            </DockPanel>
+            <Border Grid.Row="1" Padding="4" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6">
+                <ListBox Background="Transparent" BorderThickness="0" Grid.IsSharedSizeScope="True" ItemsSource="{Binding View}" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.ScrollUnit="Pixel">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Focusable" Value="False" />
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <Border Padding="10,2" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+                                            <ContentPresenter />
+                                        </Border>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
                         <DataTemplate DataType="{x:Type w:SyncMemberFilterItem}">
-                            <Border Margin="0,0,0,8" Padding="14,12" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
-                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6">
-                                <StackPanel>
-                                    <Grid>
-                                        <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
-                                        <TextBlock HorizontalAlignment="Right" FontSize="12" Foreground="{DynamicResource SystemFillColorCautionBrush}" Text="{Binding ChangeText}"
-                                                   Visibility="{Binding ChangeText, Converter={StaticResource EmptyToCollapsed}}" />
-                                    </Grid>
-                                    <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding GroupFilterText}" TextWrapping="Wrap" />
-                                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,8,0,4" Text="This destination only gets rows where" />
-                                    <ui:TextBox AcceptsReturn="True" FontFamily="Consolas" PlaceholderText="Every row: leave empty. For example: Region = N'North'"
-                                                Text="{Binding Filter, UpdateSourceTrigger=PropertyChanged}" TextWrapping="Wrap" />
+                            <StackPanel x:Name="Row">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="FilterButton" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock VerticalAlignment="Center" Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" />
+                                    <TextBlock x:Name="Rows" Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                               Text="{Binding RowsText}" TextTrimming="CharacterEllipsis" ToolTip="{Binding RowsText}" />
+                                    <ui:Button Grid.Column="2" Margin="8,0,0,0" HorizontalAlignment="Stretch" Appearance="Transparent"
+                                               AutomationProperties.HelpText="{Binding Name}"
+                                               Command="{Binding DataContext.EditCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
+                                               Content="{Binding EditText}" Icon="{ui:SymbolIcon Filter24}" ToolTip="Give this destination only some of the table's rows." />
+                                </Grid>
+                                <TextBlock Margin="0,0,0,4" FontSize="12" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" Text="{Binding ChangeText}"
+                                           Visibility="{Binding ChangeText, Converter={StaticResource EmptyToCollapsed}}" />
+                                <StackPanel x:Name="Editor" Margin="0,4,0,12" Visibility="Collapsed">
+                                    <TextBlock Margin="0,0,0,8" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding GroupFilterText}" TextWrapping="Wrap"
+                                               Visibility="{Binding GroupFilterText, Converter={StaticResource EmptyToCollapsed}}" />
+                                    <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="This destination only gets rows where" />
+                                    <ui:TextBox x:Name="FilterBox" AcceptsReturn="True" AutomationProperties.Name="{Binding Name, StringFormat='Row filter for {0}'}" FontFamily="Consolas"
+                                                PlaceholderText="Region = N'North'" Text="{Binding Filter, UpdateSourceTrigger=PropertyChanged}" TextWrapping="Wrap" />
+                                    <DockPanel LastChildFill="False">
+                                        <TextBlock Style="{StaticResource Hint}" Text="A condition on the table's columns, as after WHERE. Leave it empty for every row." />
+                                        <ui:Button Margin="0,6,0,0" DockPanel.Dock="Right" Appearance="Transparent"
+                                                   Command="{Binding DataContext.ClearCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
+                                                   Content="Remove filter" Visibility="{Binding HasFilter, Converter={StaticResource BoolToVisibility}}" />
+                                    </DockPanel>
                                 </StackPanel>
-                            </Border>
+                            </StackPanel>
+                            <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding HasFilter}" Value="True">
+                                    <Setter TargetName="Rows" Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsEditing}" Value="True">
+                                    <Setter TargetName="Editor" Property="Visibility" Value="Visible" />
+                                    <Setter TargetName="Row" Property="FocusManager.FocusedElement" Value="{Binding ElementName=FilterBox}" />
+                                </DataTrigger>
+                            </DataTemplate.Triggers>
                         </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </StackPanel>
-        </ScrollViewer>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Border>
+        </Grid>
     </DataTemplate>
 
     <DataTemplate DataType="{x:Type w:SyncObjectsStep}">
         <Grid Margin="0,0,16,16">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
-            <StackPanel>
+            <StackPanel Visibility="{Binding IsForDestination, Converter={StaticResource BoolToVisibility}}">
+                <WrapPanel>
+                    <RadioButton Margin="0,0,24,0" Content="Same as the group" GroupName="DestinationObjects"
+                                 IsChecked="{Binding Choice, Converter={StaticResource EnumEquals}, ConverterParameter={x:Static w:SyncDestinationObjects.Group}}" />
+                    <RadioButton Margin="0,0,24,0" Content="A choice of its own" GroupName="DestinationObjects"
+                                 IsChecked="{Binding Choice, Converter={StaticResource EnumEquals}, ConverterParameter={x:Static w:SyncDestinationObjects.Own}}" />
+                    <RadioButton Content="Only the tables" GroupName="DestinationObjects"
+                                 IsChecked="{Binding Choice, Converter={StaticResource EnumEquals}, ConverterParameter={x:Static w:SyncDestinationObjects.None}}" />
+                </WrapPanel>
+                <TextBlock Style="{StaticResource Hint}" Text="{Binding ChoiceText}" TextWrapping="Wrap" />
+            </StackPanel>
+            <StackPanel Visibility="{Binding IsForDestination, Converter={StaticResource InverseBoolToVisibility}}">
                 <CheckBox FontWeight="SemiBold" Content="Copy procedures, functions, views, triggers and other objects too" IsChecked="{Binding CopyObjects}" />
                 <TextBlock Margin="28,2,0,0" Style="{StaticResource Hint}" TextWrapping="Wrap"
-                           Text="Without them, the destinations get the tables with their columns, primary keys and rows. Objects the Sync Agent made earlier are dropped." />
-                <TextBlock Margin="28,8,0,0" FontSize="12" Foreground="{DynamicResource SystemFillColorCautionBrush}" Text="{Binding RenamedNote}" TextWrapping="Wrap"
+                           Text="Without them, only the tables are copied, with their columns, primary keys and rows. Objects the Sync Agent made earlier are dropped." />
+            </StackPanel>
+            <StackPanel Grid.Row="1" Visibility="{Binding ShowList, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock Margin="0,8,0,0" FontSize="12" Foreground="{DynamicResource SystemFillColorCautionBrush}" Text="{Binding RenamedNote}" TextWrapping="Wrap"
                            Visibility="{Binding RenamedNote, Converter={StaticResource EmptyToCollapsed}}" />
             </StackPanel>
-            <Grid Grid.Row="1" Margin="0,14,0,0" IsEnabled="{Binding CopyObjects}">
+            <Grid Grid.Row="2" Margin="0,14,0,0" IsEnabled="{Binding CopyObjects}" Visibility="{Binding ShowList, Converter={StaticResource BoolToVisibility}}">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="330" />

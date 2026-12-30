@@ -365,6 +365,7 @@ and easy to reason about. Services are registered with `Microsoft.Extensions.Dep
 | `AgentDirectory`, `AgentPackageService` | The Sync Agents on other servers: their health from the control databases, their settings, commands and email alerts, and saving their packages. |
 | `SetupService` | Gathers a setup to export, writes the file, and describes this app for an import. |
 | `UpdateService` | Checks for, downloads and applies new versions with Velopack. |
+| `AgentUpdateService` | Updates the Sync Agent on this computer once the app runs in its new version. |
 
 ### Wizards
 
@@ -512,12 +513,15 @@ filter changes go through column changes. An older record without filters copies
 one-way groups, have row filters of its own, which `SyncGroup.TablesFor` combines with the
 group's: `(group filter) AND (own filter)`. They are part of the group's definition, so they
 reach agents on other servers with the group, and `SyncGroupRules` validates them with it. A
+member's `Objects` replaces the group's choice of objects for that destination: null follows the
+group, and empty options mean only the tables and their rows (`SyncGroup.ObjectsFor`). A
 destination moved to another database keeps its id and settings but gets a new record and a
 first copy there; the old database is left as it is. If the new one already has the data, both
 positions start again from where the wizard noted, as the source still has the old database's. Saving a changed group makes every
 destination due at once. Agents older than 0.6 don't know these settings, so the app blocks
 destination edits and moves for them and warns that they copy the whole group again after a
-table change.
+table change; agents older than 0.7 would give a destination the group's objects, so its own
+choice is blocked for them.
 
 **Two-way groups** are a hub: the source and each destination sync with each other, and the
 source passes changes on to the other destinations. Every write carries a
@@ -565,14 +569,14 @@ isn't allowed in a snapshot transaction.
 
 ### Procedures, views and other objects
 
-A group's `Objects` (`SyncObjectOptions`) chooses what destinations get besides the rows: modules
+A group's `Objects` (`SyncObjectOptions`), or a destination's own, chooses what it gets besides the rows: modules
 by name (or every one but those unticked, including new ones), and indexes, check constraints,
 foreign keys and triggers of the synced tables. After the first copy and then on every run,
 `SyncObjectPass` brings each destination in line:
 
 1. **Is there anything to do?** A one-row fingerprint of each database (counts and
    `CHECKSUM_AGG` over `modify_date` in `sys.objects`, types, triggers, keys, indexes and schemas)
-   is compared with the last run's. Only when it changed, the group's choice changed, the last
+   is compared with the last run's. Only when it changed, the choice of objects changed, the last
    check failed (after 15 minutes) or six hours passed are the catalogs read.
 2. **Read** (`SyncObjectReader`): one batch with many result sets reads modules with their T-SQL
    and settings, types, sequences, synonyms, indexes, constraints, sequence defaults and the
@@ -625,6 +629,11 @@ read an elevated process's output. Update, start and remove work the same way. A
 new files next to the old ones before it stops the service, and puts the old version back and starts
 it again if any step fails.
 
+The agent notes its version in its own settings. When another version starts, destinations that had to
+be copied again get one new try (`RetryStoppedAsync`): agents before 0.6 stopped at every new column,
+which later ones follow. Each starts in the state it had before its last run stopped it, so nothing is
+copied that wasn't going to be, and what still can't carry on stops again with its reason.
+
 With Windows sign-in, the agent reaches SQL Server on its own computer as `NT AUTHORITY\SYSTEM`
 and other servers as the computer's domain account, and SQL Server lets neither into databases by
 default. `SyncScriptBuilder.GrantAgentAccess` makes the step the sync and bulk wizards add for
@@ -653,6 +662,13 @@ instead, since it can't accept the agent's sign-in at all.
 - **Monitoring**: `OverviewState` asks the agent for its status with every refresh. The
   dashboard, the Sync page, the tray icon and the alerts show the sync destinations next to
   publications and subscriptions, and an alert fires when the agent stops or can't be reached.
+- **The Sync page's list** (`SyncViewModel`) holds one row per destination, whichever engine serves it:
+  `SyncDestinationRow` for the agents' groups and `NativeSyncRow` for subscriptions, both a
+  `SyncListRow`. They're grouped by source server (`SyncServerGroup`, by its id in the server list, or its
+  name when it isn't there) and then by sync group or publication. `SyncServerSummary` counts what a
+  server's heading says and decides its order and whether it starts open. Rows and servers stay the
+  same objects from one refresh to the next, so what is open and selected does too; the list is
+  only filled again when rows come, go or move.
 
 ## Sync Agents on other servers
 
@@ -751,7 +767,14 @@ downloaded in the background (as a delta when one is published) and applied from
 
 The Sync Agent on this computer is installed into `%ProgramFiles%`, outside the app's folder, so
 an update never replaces files of a running service. The app's new version brings the new
-agent, and Settings offers to update it.
+agent, and `AgentUpdateService` puts it in place the first time that version's window is open and the
+agent has answered (`AgentUpdate.StartsByItself`). Windows asks for permission, and has to: the app's
+folder belongs to the user, so an agent that took a new version from there unasked would let any
+program of that user replace a service that runs as LocalSystem. The app tries by itself once per
+version; after a refusal or a failure, *Finish update* in Settings → Updates does it. A stopped agent
+stays stopped and is updated when it's started, one that another copy of the app brought in a newer
+version is left alone, and a build folder never touches the installed service. Opened hidden at
+sign-in, the app only shows a notification until its window is opened.
 
 `build/pack.ps1` publishes the app and the agent self-contained for win-x64, fetches the latest
 release from the update location (`vpk download`) so a delta can be made, packs the release with

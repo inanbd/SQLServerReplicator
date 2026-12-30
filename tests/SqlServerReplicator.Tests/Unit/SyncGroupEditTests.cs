@@ -1,3 +1,4 @@
+using System.Text.Json;
 using SqlServerReplicator.Core.Models;
 using SqlServerReplicator.Core.Sync;
 using SqlServerReplicator.Sync.Agent;
@@ -83,6 +84,32 @@ public class SyncGroupEditTests
         Assert.Equal("Region = 'N'", tables[1].RowFilter);
         Assert.Same(group.Tables, group.TablesFor(member with { RowFilters = [] }));
         SyncGroupRules.Validate(group);
+    }
+
+    [Fact]
+    public void A_destination_gets_the_groups_objects_or_its_own_choice()
+    {
+        var follows = new SyncMember { ServerId = Guid.NewGuid(), Database = "Branch" };
+        var own = follows with { Id = Guid.NewGuid(), Database = "Reports", Index = 2, Objects = new SyncObjectOptions { Included = [new SyncObjectName(SyncObjectKind.Procedure, "dbo", "Report")] } };
+        var none = follows with { Id = Guid.NewGuid(), Database = "Rows", Index = 3, Objects = new SyncObjectOptions() };
+        var group = Group(members: [follows, own, none]) with { Objects = SyncObjectOptions.Everything };
+
+        Assert.Same(group.Objects, group.ObjectsFor(follows));
+        Assert.Same(own.Objects, group.ObjectsFor(own));
+        Assert.Equal([true, true, false], group.Members.Select(group.CopiesObjectsTo));
+        Assert.Equal([false, true, true], group.Members.Select(m => m.HasOwnSettings));
+        Assert.Equal([false, true, false], (group with { Objects = null }).Members.Select((group with { Objects = null }).CopiesObjectsTo));
+        SyncGroupRules.Validate(group);
+
+        // The way to the agent and back: "nothing" must not come back as "the same as the group".
+        var there = JsonSerializer.Deserialize<SyncGroup>(JsonSerializer.Serialize(group, AgentProtocol.Json), AgentProtocol.Json)!;
+        Assert.Equal([null, own.Objects.Key(), none.Objects.Key()], there.Members.Select(m => m.Objects?.Key()));
+
+        Assert.Contains("isn't a procedure",
+            Assert.Throws<AgentRequestException>(() => SyncGroupRules.Validate(Group(members: follows with
+            {
+                Objects = new SyncObjectOptions { Included = [new SyncObjectName(SyncObjectKind.Trigger, "dbo", "Audit")] },
+            }))).Message);
     }
 
     [Fact]

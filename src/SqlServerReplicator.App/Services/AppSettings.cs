@@ -24,6 +24,7 @@ public sealed class AppSettings(ISettingsStore store, ICredentialProtector prote
     private const string StartWithWindowsKey = "app.startWithWindows";
     private const string TrayHintKey = "app.trayHintShown";
     private const string UndeliveredKey = "agents.undelivered";
+    private const string AgentUpdateKey = "agents.updateAskedFor";
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
 
     /// <summary>Raised after the alert preferences are saved.</summary>
@@ -64,6 +65,9 @@ public sealed class AppSettings(ISettingsStore store, ICredentialProtector prote
     /// </summary>
     public IReadOnlyCollection<string> UndeliveredAgentChanges { get; private set; } = [];
 
+    /// <summary>The version the app last tried to bring this computer's Sync Agent to by itself. It tries once per version.</summary>
+    public string? AgentUpdateAskedFor { get; private set; }
+
     public async Task LoadAsync()
     {
         if (Enum.TryParse<AppTheme>(await store.GetAsync(ThemeKey), out var theme))
@@ -83,6 +87,7 @@ public sealed class AppSettings(ISettingsStore store, ICredentialProtector prote
         StartWithWindowsChosen = startWithWindows is "true" or "false";
         StartWithWindows = startWithWindows is "true";
         TrayHintShown = await store.GetAsync(TrayHintKey) is "true";
+        AgentUpdateAskedFor = await store.GetAsync(AgentUpdateKey);
         UndeliveredAgentChanges = (await store.GetAsync(UndeliveredKey))?.Split('\n', StringSplitOptions.RemoveEmptyEntries) ?? [];
     }
 
@@ -153,6 +158,12 @@ public sealed class AppSettings(ISettingsStore store, ICredentialProtector prote
     {
         TrayHintShown = true;
         await store.SetAsync(TrayHintKey, "true");
+    }
+
+    public async Task SetAgentUpdateAskedForAsync(string version)
+    {
+        AgentUpdateAskedFor = version;
+        await store.SetAsync(AgentUpdateKey, version);
     }
 
     /// <summary>Remembers that an agent has to get a change later, or that it got it.</summary>

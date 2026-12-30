@@ -100,11 +100,17 @@ public sealed record SyncMember
     /// </summary>
     public IReadOnlyList<SyncRowFilter> RowFilters { get; init; } = [];
 
+    /// <summary>
+    /// The objects this destination gets, when it doesn't get the group's. Null follows <see cref="SyncGroup.Objects"/>;
+    /// options that are empty mean only the tables and their rows.
+    /// </summary>
+    public SyncObjectOptions? Objects { get; init; }
+
     public string? FindRowFilter(string schema, string table) =>
         RowFilters.FirstOrDefault(f => string.Equals(f.Schema, schema, StringComparison.OrdinalIgnoreCase) &&
                                        string.Equals(f.Table, table, StringComparison.OrdinalIgnoreCase))?.Filter;
 
-    public bool HasOwnSettings => IsPaused || IntervalSeconds is not null || RowFilters.Count > 0;
+    public bool HasOwnSettings => IsPaused || IntervalSeconds is not null || RowFilters.Count > 0 || Objects is not null;
 }
 
 /// <summary>A destination's own row filter for one source table: a WHERE condition without the WHERE.</summary>
@@ -141,14 +147,18 @@ public sealed record SyncGroup
 
     /// <summary>
     /// Procedures, functions, views, triggers, indexes and the like that the destinations get too, and
-    /// keep up to date with the source. Null for a group that copies only the rows.
+    /// keep up to date with the source. Null for a group that copies only the rows. A destination can
+    /// have a choice of its own: see <see cref="ObjectsFor"/>.
     /// </summary>
     public SyncObjectOptions? Objects { get; init; }
 
     public bool IsPaused { get; init; }
     public DateTimeOffset CreatedUtc { get; init; } = DateTimeOffset.UtcNow;
 
-    public bool CopiesObjects => Objects is { IsEmpty: false };
+    /// <summary>What a destination gets besides the rows: its own choice, or the group's.</summary>
+    public SyncObjectOptions? ObjectsFor(SyncMember member) => member.Objects ?? Objects;
+
+    public bool CopiesObjectsTo(SyncMember member) => ObjectsFor(member) is { IsEmpty: false };
 
     public bool IsTwoWay => Direction == SyncDirection.TwoWay;
 

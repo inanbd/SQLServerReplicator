@@ -35,6 +35,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
         QuickActions actions,
         SetupExportViewModel transfer,
         UpdateService updates,
+        AgentUpdateService agentUpdate,
         DialogService dialogs)
     {
         _settings = settings;
@@ -49,6 +50,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
         Agents = agents;
         Transfer = transfer;
         Updates = updates;
+        AgentUpdate = agentUpdate;
         DataFolder = Path.GetDirectoryName(database.DatabasePath) ?? string.Empty;
 
         // The icon's menu can change it too.
@@ -87,6 +89,9 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
 
     /// <summary>New versions of this app: checking, downloading and restarting to apply them.</summary>
     public UpdateService Updates { get; }
+
+    /// <summary>The Sync Agent's part of the update, which follows the app's by itself.</summary>
+    public AgentUpdateService AgentUpdate { get; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(UpdateSourceProblem))]
@@ -271,7 +276,8 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
     private void RestartToUpdate()
     {
         if (_dialogs.Confirm("Restart to update",
-                $"SQL Server Replicator closes, updates to version {Updates.AvailableVersion} and opens again. Replication and the Sync Agents keep running while it does.",
+                $"SQL Server Replicator closes, updates to version {Updates.AvailableVersion} and opens again. Replication keeps running while it does." +
+                (Agent.IsServiceRunning ? "\n\nIt then updates the Sync Agent on this computer: Windows asks for administrator permission, and sync groups carry on after a moment." : string.Empty),
                 "Restart now") && !Updates.RestartToUpdate())
         {
             _dialogs.ShowMessage("Still working", "The app is making changes on your servers. Wait until it's done, then restart it to update.");
@@ -391,7 +397,10 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
     private Task InstallAgentAsync() => Agent.InstallAsync();
 
     [RelayCommand]
-    private Task UpdateAgentAsync() => Agent.InstallAsync();
+    private Task ReinstallAgentAsync() => Agent.InstallAsync();
+
+    [RelayCommand]
+    private Task FinishUpdateAsync() => AgentUpdate.FinishAsync();
 
     [RelayCommand]
     private Task StartAgentAsync() => Agent.StartAsync();

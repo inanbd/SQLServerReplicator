@@ -9,7 +9,7 @@ using SqlServerReplicator.Sync.Agent;
 
 // SQL Server Replicator Agent: runs the sync groups as a Windows service.
 //   SqlServerReplicator.Agent.exe                      run (as the service, or in a console for troubleshooting)
-//   SqlServerReplicator.Agent.exe install --allow-user <SID> [--result <file>]
+//   SqlServerReplicator.Agent.exe install --allow-user <SID> [--start] [--result <file>]
 //   SqlServerReplicator.Agent.exe install --join <join.json> [--replace]    (managed through a control database)
 //   SqlServerReplicator.Agent.exe start [--result <file>]
 //   SqlServerReplicator.Agent.exe uninstall [--remove-data] [--result <file>]

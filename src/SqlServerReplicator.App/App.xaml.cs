@@ -47,17 +47,18 @@ public partial class App : Application
         SetUpBackgroundWatching(window);
 
         _services.GetRequiredService<OverviewState>().SetAutoRefresh(settings.RefreshSeconds);
-        SetUpUpdates();
+        SetUpUpdates(window);
         await _services.GetRequiredService<DashboardViewModel>().OnNavigatedToAsync();
     }
 
-    private void SetUpUpdates()
+    private void SetUpUpdates(MainWindow window)
     {
         var services = _services!;
         var updates = services.GetRequiredService<UpdateService>();
         var presence = services.GetRequiredService<TrayPresence>();
         updates.ExitRequested += (_, _) => presence.Exit();
         updates.StartAutomaticChecks();
+        services.GetRequiredService<AgentUpdateService>().Start(window);
         if (Program.UpdatedTo is { } version)
         {
             services.GetRequiredService<ToastService>().Show("Updated", $"SQL Server Replicator is now version {version}.");
@@ -128,6 +129,7 @@ public partial class App : Application
         services.AddSingleton<TrayPresence>();
         services.AddSingleton<AlertService>();
         services.AddSingleton<UpdateService>();
+        services.AddSingleton<AgentUpdateService>();
         services.AddSingleton<SnapshotFolderService>();
 
         // Pages

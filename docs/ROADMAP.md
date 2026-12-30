@@ -145,6 +145,32 @@ run. Running it on Windows 11 with SQL Server 2025 Standard found, and 0.4.1 fix
 - The installer, an update from 0.4.0 to 0.4.1 (a 567 KB delta), the agent's update and the
   uninstall were all tried for real; the uninstall keeps your data.
 
+## Version 0.7: the Sync page by server, one update, and objects for one destination
+
+- **The Sync page lists databases by source server.** Each server folds to one line that says how its
+  databases are doing. Servers with problems come first and start open. The list can be narrowed to
+  what needs attention or is paused, and a server's menu syncs, pauses or resumes everything the
+  Sync Engine takes from it.
+- **Both engines in one list**: databases that SQL Server's own replication keeps up to date are on the
+  Sync page too, and every row says which engine it uses.
+- **One update for the app and the Sync Agent.** Settings → Updates is the only place: after the app
+  has updated itself it updates the Sync Agent on this computer too, with one Windows permission
+  prompt. *Finish update* is there when the prompt was refused.
+- **Destinations that had to be copied again try again after an update** of the agent. Agents before
+  0.6 stopped at every new column at the source; newer ones add the column and carry on.
+- **A destination's own objects.** *Edit this destination* chooses the procedures, functions, views,
+  triggers, indexes and constraints of that destination: the same as the group, its own choice, or
+  only the tables.
+- **Row filters of a destination are a list** with a search box. The filter of a table opens when you
+  ask for it, instead of a text box for every table.
+
+### Known limits of 0.7
+
+- Agents on other servers are still updated by installing their package again.
+- Triggers are chosen all together, not one by one.
+- The Sync page shows how often the Sync Engine syncs a database, but not the schedule of SQL Server's
+  replication agents. Those are also started and stopped one by one, not from a server's menu.
+
 ## Version 0.6.1: fixes from a full test
 
 No new features: the whole app was tested against SQL Server 2025, and what went wrong was fixed.

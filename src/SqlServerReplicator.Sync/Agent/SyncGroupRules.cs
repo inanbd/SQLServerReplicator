@@ -13,7 +13,7 @@ public static class SyncGroupRules
     public const int MinIntervalSeconds = 5;
     public const int MaxIntervalSeconds = 86_400;
 
-    /// <summary>The most objects a group can name (to take or to leave out).</summary>
+    /// <summary>The most objects a group, or a destination, can name (to take or to leave out).</summary>
     public const int MaxObjectNames = 10_000;
 
     /// <summary>The longest row filter a destination can have.</summary>
@@ -61,20 +61,7 @@ public static class SyncGroupRules
             throw new AgentRequestException("Each destination needs its own ID and number.");
         }
 
-        if (group.Objects is { } objects)
-        {
-            var names = objects.Included.Concat(objects.Excluded).ToList();
-            if (names.Count > MaxObjectNames)
-            {
-                throw new AgentRequestException($"Choose at most {MaxObjectNames:N0} objects by name; take every object instead.");
-            }
-
-            if (names.FirstOrDefault(n => !n.Kind.IsChosenByName() || !IsName(n.Schema) || !IsName(n.Name)) is { } bad)
-            {
-                throw new AgentRequestException($"\"{bad.Schema}.{bad.Name}\" isn't a procedure, function, view, type, sequence or synonym name.");
-            }
-        }
-
+        ValidateObjects(group.Objects);
         var databases = new HashSet<(Guid, string)>([(group.SourceServerId, group.SourceDatabase.ToUpperInvariant())]);
         foreach (var member in group.Members)
         {
@@ -87,7 +74,26 @@ public static class SyncGroupRules
         }
     }
 
-    /// <summary>A destination's own settings: its schedule and, in one-way groups, its row filters.</summary>
+    private static void ValidateObjects(SyncObjectOptions? objects)
+    {
+        if (objects is null)
+        {
+            return;
+        }
+
+        var names = objects.Included.Concat(objects.Excluded).ToList();
+        if (names.Count > MaxObjectNames)
+        {
+            throw new AgentRequestException($"Choose at most {MaxObjectNames:N0} objects by name; take every object instead.");
+        }
+
+        if (names.FirstOrDefault(n => !n.Kind.IsChosenByName() || !IsName(n.Schema) || !IsName(n.Name)) is { } bad)
+        {
+            throw new AgentRequestException($"\"{bad.Schema}.{bad.Name}\" isn't a procedure, function, view, type, sequence or synonym name.");
+        }
+    }
+
+    /// <summary>A destination's own settings: its schedule, its objects and, in one-way groups, its row filters.</summary>
     public static void ValidateMember(SyncGroup group, SyncMember member, int minIntervalSeconds = MinIntervalSeconds)
     {
         if (member.IntervalSeconds is { } interval && (interval < minIntervalSeconds || interval > MaxIntervalSeconds))
@@ -95,6 +101,7 @@ public static class SyncGroupRules
             throw new AgentRequestException($"{member.Database}: sync every {minIntervalSeconds} seconds to once a day.");
         }
 
+        ValidateObjects(member.Objects);
         if (member.RowFilters.Count == 0)
         {
             return;
