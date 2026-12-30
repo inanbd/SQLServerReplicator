@@ -22,6 +22,8 @@ public sealed class PublicationEditIntegrationTests(SqlServerFixture sql)
         try
         {
             // Start with a publication of one table and one subscriber.
+            // SQL Server doesn't list a rowversion among an article's columns; the table still counts as unfiltered.
+            await sql.ExecAsync("ALTER TABLE dbo.Customers ADD Version rowversion;", source);
             var script = new ReplicationScript("Publish Customers");
             script.AddRange(PublicationScriptBuilder.BuildSteps(new PublicationRequest
             {
@@ -143,6 +145,120 @@ public sealed class PublicationEditIntegrationTests(SqlServerFixture sql)
         finally
         {
             await sql.DropDatabaseAsync(copy);
+            await sql.DropDatabaseAsync(source);
+        }
+    }
+
+    /// <summary>
+    /// A publication made in SSMS or by a script usually has immediate_sync off. SQL Server then doesn't
+    /// give its existing subscribers a table that is added, or removed and added again for a new filter.
+    /// </summary>
+    [Fact]
+    public async Task Subscribers_of_a_publication_without_immediate_sync_keep_receiving_changed_and_added_tables()
+    {
+        sql.RequireServer();
+        var ct = TestContext.Current.CancellationToken;
+        var source = $"ReplTest_NoSync_{Guid.NewGuid().ToString("N")[..6]}";
+        var push = source + "_Push";
+        var pull = source + "_Pull";
+        var publication = source + "_Pub";
+        var name = sql.Info.ServerName;
+        await sql.CreateSourceDatabaseAsync(source);
+        try
+        {
+            var script = new ReplicationScript("Publish Customers and Orders");
+            script.AddRange(PublicationScriptBuilder.BuildSteps(new PublicationRequest
+            {
+                Publisher = sql.Target,
+                Database = source,
+                PublicationName = publication,
+                Articles = [new ArticleSelection("dbo", "Customers"), new ArticleSelection("dbo", "Orders")],
+            }).Select(s => s with { Sql = s.Sql.Replace("@immediate_sync = N'true'", "@immediate_sync = N'false'") }));
+            foreach (var (database, kind) in new[] { (push, SubscriptionKind.Push), (pull, SubscriptionKind.Pull) })
+            {
+                script.AddRange(SubscriptionScriptBuilder.BuildSteps(new SubscriptionRequest
+                {
+                    Publisher = sql.Target,
+                    PublisherReplicationName = name,
+                    PublisherDatabase = source,
+                    Publication = publication,
+                    PublicationImmediateSync = false,
+                    Subscriber = sql.Target,
+                    SubscriberReplicationName = name,
+                    SubscriberDatabase = database,
+                    CreateSubscriberDatabase = true,
+                    Kind = kind,
+                    DistributorReplicationName = name,
+                }));
+            }
+
+            script.Add(PublicationScriptBuilder.StartSnapshot(sql.Target, source, publication));
+            await sql.RunAsync(script);
+            Assert.False(await sql.ScalarAsync<bool>($"SELECT immediate_sync FROM dbo.syspublications WHERE name = {TSql.Literal(publication)}", source));
+
+            async Task WaitForBothAsync(Func<string, Task<bool>> condition, string description)
+            {
+                await SqlServerFixture.WaitUntilAsync(() => condition(push), SyncTimeout, description + " (push)");
+                await SqlServerFixture.WaitUntilAsync(() => condition(pull), SyncTimeout, description + " (pull)");
+            }
+
+            await WaitForBothAsync(async copy => await sql.CountRowsAsync(copy, "dbo.Orders") == 2, "initial snapshot");
+
+            // One table is added and another gets a filter, for which it is removed and added again.
+            var articles = await sql.Inspector.GetArticlesAsync(sql.Server!, source, publication, ct);
+            Assert.All(articles, a => Assert.Equal(2, a.SubscriptionCount));
+            await sql.RunAsync(PublicationChangeScriptBuilder.Build(new PublicationChangeRequest
+            {
+                Publisher = sql.Target,
+                Database = source,
+                PublicationName = publication,
+                Type = ReplicationType.Transactional,
+                CurrentArticles = articles,
+                DesiredArticles =
+                [
+                    new ArticleSelection("dbo", "Customers"),
+                    new ArticleSelection("dbo", "Orders") { RowFilter = "[Amount] > 50" },
+                    new ArticleSelection("archive", "Orders"),
+                ],
+            }));
+
+            articles = await sql.Inspector.GetArticlesAsync(sql.Server!, source, publication, ct);
+            Assert.Equal(3, articles.Count);
+            Assert.All(articles, a => Assert.Equal(2, a.SubscriptionCount));
+            await WaitForBothAsync(async copy => await sql.CountRowsAsync(copy, "archive.Orders") == 1 && await sql.CountRowsAsync(copy, "dbo.Orders") == 1, "changed tables");
+
+            await sql.ExecAsync("INSERT dbo.Orders VALUES (3, 1, 70.00), (4, 1, 1.00); INSERT archive.Orders VALUES (101, 2.00);", source);
+            await WaitForBothAsync(async copy => await sql.CountRowsAsync(copy, "archive.Orders") == 2 && await sql.CountRowsAsync(copy, "dbo.Orders") == 2, "live changes");
+
+            // Someone who chose only some of the tables isn't given the others: nothing changes, and the message says why.
+            await sql.ExecAsync($"EXEC sys.sp_dropsubscription @publication = {TSql.Literal(publication)}, @article = N'Customers', @subscriber = @@SERVERNAME, @destination_db = {TSql.Literal(push)};", source);
+            articles = await sql.Inspector.GetArticlesAsync(sql.Server!, source, publication, ct);
+            var refused = await sql.Runner.RunAsync(PublicationChangeScriptBuilder.Build(new PublicationChangeRequest
+            {
+                Publisher = sql.Target,
+                Database = source,
+                PublicationName = publication,
+                Type = ReplicationType.Transactional,
+                CurrentArticles = articles,
+                DesiredArticles =
+                [
+                    new ArticleSelection("dbo", "Customers"),
+                    new ArticleSelection("dbo", "Orders"),
+                    new ArticleSelection("archive", "Orders"),
+                ],
+            }), sql.Servers);
+            Assert.False(refused.Succeeded);
+            Assert.Contains($"{push} receives only some of this publication's tables", refused.ErrorMessage);
+            Assert.Equal(articles, await sql.Inspector.GetArticlesAsync(sql.Server!, source, publication, ct));
+
+            await sql.RunAsync(MaintenanceScriptBuilder.DropSubscription(sql.Target, name, source, publication, name, pull, SubscriptionKind.Pull, sql.Target));
+            await sql.RunAsync(MaintenanceScriptBuilder.DropSubscription(sql.Target, name, source, publication, name, push, SubscriptionKind.Push, sql.Target));
+            await sql.RunAsync(MaintenanceScriptBuilder.DropPublication(sql.Target, source, publication));
+        }
+        finally
+        {
+            await sql.DropDatabaseAsync(pull);
+            await sql.DropDatabaseAsync(push);
             await sql.DropDatabaseAsync(source);
         }
     }

@@ -51,7 +51,7 @@
                             <Border x:Name="Root" Padding="10,9" Background="Transparent" CornerRadius="6">
                                 <Grid>
                                     <Border x:Name="Indicator" Width="3" Height="16" Margin="-10,0,0,0" HorizontalAlignment="Left"
-                                            Background="{DynamicResource SystemAccentColorPrimaryBrush}" CornerRadius="2" Visibility="Collapsed" />
+                                            Background="{DynamicResource AccentTextFillColorPrimaryBrush}" CornerRadius="2" Visibility="Collapsed" />
                                     <StackPanel Orientation="Horizontal">
                                         <ui:SymbolIcon FontSize="18" Symbol="Settings24" />
                                         <TextBlock Margin="12,0,0,0" VerticalAlignment="Center" FontSize="14" Text="Settings"

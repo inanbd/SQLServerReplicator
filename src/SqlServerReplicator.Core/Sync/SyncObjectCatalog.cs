@@ -234,10 +234,14 @@ public sealed record SyncCheckConstraint
     public required string TableName { get; init; }
     public required string Name { get; init; }
 
-    /// <summary>As SQL Server stores it, e.g. <c>([Quantity]&gt;(0))</c>.</summary>
+    /// <summary>As SQL Server stores it, e.g. <c>([Quantity]&gt;(0))</c>; empty when the sign-in may not see it.</summary>
     public required string Definition { get; init; }
     public bool IsDisabled { get; init; }
     public bool IsNotTrusted { get; init; }
+
+    /// <summary>Why it can't be copied, or null when it can.</summary>
+    public string? Problem =>
+        Definition.Length == 0 ? "The source's sign-in may not see its T-SQL (it needs the VIEW DEFINITION permission)." : null;
 
     public string CreateSql()
     {
@@ -291,14 +295,33 @@ public sealed record SyncSequenceDefault
         $"ALTER TABLE {TSql.QuoteName(TableSchema)}.{TSql.QuoteName(TableName)} ADD CONSTRAINT {TSql.QuoteName(Name)} DEFAULT {Definition} FOR {TSql.QuoteName(Column)};";
 }
 
+/// <summary>The part of a table that uses another object.</summary>
+public enum SyncTablePart
+{
+    /// <summary>It isn't a table that uses it, but a procedure, function, view or trigger.</summary>
+    None,
+    CheckConstraint,
+    Default,
+    ComputedColumn,
+
+    /// <summary>A column of a user-defined type.</summary>
+    Column,
+}
+
 /// <summary>
 /// One object using another, from <c>sys.sql_expression_dependencies</c>. What a table's defaults,
 /// check constraints and computed columns use counts as used by the table; a table's columns of a
 /// user-defined type count as the table using the type.
 /// </summary>
 /// <param name="ReferencedType">The used object's <c>sys.objects.type</c> (U, V, P, FN, SO, SN…), or TY for a type.</param>
-public sealed record SyncDependency(string Schema, string Name, string ReferencedSchema, string ReferencedName, string ReferencedType)
+/// <param name="Part">For a table: the part of it that uses the object.</param>
+/// <param name="PartName">For a table: the constraint's or column's name; otherwise empty.</param>
+public sealed record SyncDependency(
+    string Schema, string Name, string ReferencedSchema, string ReferencedName, string ReferencedType,
+    SyncTablePart Part = SyncTablePart.None, string PartName = "")
 {
+    public bool UsesType => ReferencedType == "TY";
+
     public bool IsOn(string schema, string name) =>
         string.Equals(Schema, schema, StringComparison.OrdinalIgnoreCase) && string.Equals(Name, name, StringComparison.OrdinalIgnoreCase);
 

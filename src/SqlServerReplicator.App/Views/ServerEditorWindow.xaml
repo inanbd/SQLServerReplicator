@@ -94,7 +94,7 @@
                         </Grid.ColumnDefinitions>
                         <Grid Width="24" Margin="0,0,12,0" VerticalAlignment="Top">
                             <ui:ProgressRing Width="20" Height="20" IsIndeterminate="True" Visibility="{Binding IsTesting, Converter={StaticResource BoolToVisibility}}" />
-                            <ui:SymbolIcon x:Name="TestIcon" FontSize="22" Filled="True" Symbol="Info24" Foreground="{DynamicResource SystemAccentColorPrimaryBrush}"
+                            <ui:SymbolIcon x:Name="TestIcon" FontSize="22" Filled="True" Symbol="Info24" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"
                                            Visibility="{Binding IsTesting, Converter={StaticResource InverseBoolToVisibility}}" />
                         </Grid>
                         <StackPanel Grid.Column="1">

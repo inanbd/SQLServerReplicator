@@ -316,8 +316,16 @@ public static class MaintenanceScriptBuilder
         "    END;\n" +
         "END;";
 
-    /// <summary>Changes a database's owner to fix the common "invalid owner" problem that blocks publishing.</summary>
-    public static ScriptStep FixDatabaseOwner(ScriptTarget server, string database, string newOwner = "sa") =>
-        StepFactory.Sql(server, "master", $"Change the owner of '{database}' to '{newOwner}'",
-            $"ALTER AUTHORIZATION ON DATABASE::{TSql.QuoteName(database)} TO {TSql.QuoteName(newOwner)};");
+    /// <summary>Changes a database's owner to fix the common "invalid owner" problem that stops the Log Reader Agent.</summary>
+    public static ScriptStep FixDatabaseOwner(ScriptTarget server, string database) =>
+        StepFactory.Sql(server, "master", $"Make the server's built-in administrator (sa) the owner of '{database}'", SetBuiltInOwner(database));
+
+    /// <summary>
+    /// Makes sa the owner, by its fixed SID because the login may have been renamed. ALTER AUTHORIZATION sets the
+    /// owner in both places: in master and as the dbo user inside the database, which a restore brings along from
+    /// the server the backup was made on.
+    /// </summary>
+    internal static string SetBuiltInOwner(string database) =>
+        $"DECLARE @set_owner nvarchar(max) = {TSql.Literal($"ALTER AUTHORIZATION ON DATABASE::{TSql.QuoteName(database)} TO ")} + QUOTENAME(SUSER_SNAME(0x01)) + N';';\n" +
+        "EXEC sys.sp_executesql @set_owner;";
 }

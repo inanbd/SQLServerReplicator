@@ -74,7 +74,7 @@ public sealed class WizardLauncher(IServiceProvider services)
             return Task.FromResult(false);
         }
 
-        return ShowAsync(new SyncWizard(Context, agent, group, source) { ShowSyncPage = ShowSyncPageAsync });
+        return ShowAsync(new SyncWizard(Context, Agents, agent, group, source) { ShowSyncPage = ShowSyncPageAsync });
     }
 
     /// <summary>Changes which procedures, views, triggers and other objects a sync group copies.</summary>
@@ -103,7 +103,7 @@ public sealed class WizardLauncher(IServiceProvider services)
     /// <summary>Moves one destination to another database, which gets the data from then on.</summary>
     public Task<bool> MoveSyncDestinationAsync(SyncGroup group, SyncMember member, ISyncAgentHandle agent, string memberName) =>
         WithSourceAsync(group, "The new database's tables are made from the source's. Add the source server on the Servers page again to move a destination.",
-            source => ShowAsync(new SyncWizard(Context, agent, group, source, member, memberName) { ShowSyncPage = ShowSyncPageAsync }));
+            source => ShowAsync(new SyncWizard(Context, Agents, agent, group, source, member, memberName) { ShowSyncPage = ShowSyncPageAsync }));
 
     private Task<bool> WithSourceAsync(SyncGroup group, string why, Func<ServerRegistration, Task<bool>> show)
     {

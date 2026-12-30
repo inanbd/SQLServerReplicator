@@ -60,6 +60,7 @@ public static class SqlErrorTranslator
             18456 => "Login failed. Check the user name and password, or that your Windows account has a login on this server.",
             18452 => "This login is from an untrusted domain. Use a SQL Server login, or connect from a computer in a trusted domain.",
             4060 => "The database couldn't be opened. It may not exist, or your login may not have access to it.",
+            1205 => "SQL Server stopped this to end a deadlock: another session needed the same data at the same moment. Nothing is wrong with your setup. Try again.",
             -2 => "The server didn't respond in time. It may be busy, or a firewall may be dropping the connection.",
             2 or 35 or 53 or 26 or 40 or 10060 or 10061 or 11001 or -1 => NetworkHint,
             229 or 230 or 262 or 297 or 300 or 15247 or 15151 =>

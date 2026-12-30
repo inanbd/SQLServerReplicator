@@ -64,7 +64,10 @@ public sealed class ServerCatalog(IServerRepository repository, ServerInspector 
 
     public ServerRegistration? Find(Guid id) => Servers.FirstOrDefault(s => s.Id == id);
 
-    /// <summary>Finds a server by the name replication uses for it (<c>@@SERVERNAME</c>) or by its address.</summary>
+    /// <summary>
+    /// Finds a server by the name replication uses for it: <c>@@SERVERNAME</c>, or its address (which is also how
+    /// Azure SQL Database is subscribed).
+    /// </summary>
     public ServerRegistration? FindByName(string? name)
     {
         if (string.IsNullOrWhiteSpace(name))
@@ -74,7 +77,7 @@ public sealed class ServerCatalog(IServerRepository repository, ServerInspector 
 
         return Servers.FirstOrDefault(s => string.Equals(s.ReplicationName, name, StringComparison.OrdinalIgnoreCase))
                ?? Servers.FirstOrDefault(s => string.Equals(s.Address, name, StringComparison.OrdinalIgnoreCase))
-               ?? Servers.FirstOrDefault(s => string.Equals(s.Address.Split(',')[0], name, StringComparison.OrdinalIgnoreCase));
+               ?? Servers.FirstOrDefault(s => string.Equals(ServerAddress.WithoutPort(s.Address), name, StringComparison.OrdinalIgnoreCase));
     }
 
     public ServerInfo? GetCachedInfo(Guid id) => _info.TryGetValue(id, out var info) ? info : null;
@@ -82,7 +85,15 @@ public sealed class ServerCatalog(IServerRepository repository, ServerInspector 
     /// <summary>Connects to the server, refreshes its cached facts and stores them.</summary>
     public async Task<ServerInfo> InspectAsync(ServerRegistration server, CancellationToken cancellationToken = default)
     {
+        var registered = Find(server.Id);
         var info = await Task.Run(() => inspector.InspectAsync(server, cancellationToken), cancellationToken);
+        if (registered is not null && !ReferenceEquals(Find(server.Id), registered))
+        {
+            // Changed or removed while the server answered. Its facts belong to the old address and sign-in, and saving
+            // them would bring those back.
+            return info;
+        }
+
         _info[server.Id] = info;
 
         var changed = server.ReplicationName != info.ServerName

@@ -175,9 +175,142 @@ public class SyncColumnChangeTests
         var table = Assert.Single(comparison.Tables);
         Assert.Equal(["Tier", "Number"], table.MakeNotNull.Select(c => c.Name));
         Assert.Equal(["Tier", "Token", "Number"], table.Fill.Select(c => c.Name));
+
+        // Once the run has filled them in, the ones with a value in every row are made NOT NULL.
+        var filled = Customers with { Columns = [.. source.Columns.Select(c => c with { IsNullable = !c.IsKey })] };
+        var after = SyncColumnPlanner.NotNullChanges(table, filled, hasNulls: ["number"]);
+        var change = Assert.Single(after.Changes);
+        Assert.Equal(("Tier", SyncColumnChangeKind.Alter, false), (change.Name, change.Kind, change.Source!.IsNullable));
+        Assert.DoesNotContain(SyncColumnPlanner.NotNullChanges(table, source, hasNulls: []).Changes, c => c.Name == "Token");
+    }
+
+    [Fact]
+    public void A_new_column_that_took_an_old_columns_name_gets_its_own_values()
+    {
+        // Name renamed to OldName and a new Name added; Fax dropped and added again as a number.
+        var source = Table("Customers",
+            Column("Id", 1, keyOrdinal: 1), Varchar("OldName", 2, 50), Column("Score", 4) with { DefaultDefinition = "((0))" }, Varchar("Name", 5, 50), Column("Fax", 6));
+
+        var comparison = Compare(source, Customers, Known(Customers));
+        var table = Assert.Single(comparison.Tables);
+
         Assert.Equal(
-            "IF NOT EXISTS (SELECT 1 FROM [dbo].[Customers] WHERE [Tier] IS NULL)\n    ALTER TABLE [dbo].[Customers] ALTER COLUMN [Tier] tinyint NOT NULL;",
-            SyncColumnPlanner.MakeNotNull(table.TableName, table.MakeNotNull[0]));
+            ["Added column OldName to dbo.Customers", "Filled in column Name of dbo.Customers from the source", "Changed column Fax in dbo.Customers (now int)"],
+            table.Changes.Select(c => c.Description));
+        Assert.Equal(SyncColumnChangeKind.Replace, table.Changes[^1].Kind);
+        Assert.Equal(["OldName", "Name", "Fax"], table.Fill.Select(c => c.Name));
+        Assert.Empty(Compare(source, source, comparison.Known).Tables);
+
+        // A key that was made again can't be told from the old one's values.
+        var newKey = Customers with { Columns = [Column("Id", 9, keyOrdinal: 1), .. Customers.Columns.Skip(1)] };
+        Assert.Contains("Key column Id", Compare(newKey, Customers, Known(Customers)).CopyRequired);
+    }
+
+    [Fact]
+    public void Columns_a_failed_run_did_not_fill_in_are_filled_in_by_the_next_one()
+    {
+        // One replaced, one renamed and replaced, one new.
+        var before = Customers with { Columns = [.. Customers.Columns, Column("Notes", 5, "text"), Column("Extra", 6, "text")] };
+        var source = Customers with
+        {
+            Columns = [.. Customers.Columns, Column("Notes", 5, "varchar") with { MaxLength = -1 }, Column("More", 6, "varchar") with { MaxLength = -1 }, Column("Tier", 7)],
+        };
+        var known = Known(before);
+        var comparison = Compare(source, before, known);
+        Assert.Equal(["Notes", "More", "Tier"], comparison.Tables[0].Fill.Select(c => c.Name));
+
+        // The destination's table is changed already, but the run stopped before it filled them in.
+        var noted = SyncKnownColumns.Parse(known.WithoutFilled(comparison.Tables).Serialize());
+        var retry = Compare(source, source, noted);
+        Assert.Equal(["Notes", "More", "Tier"], Assert.Single(retry.Tables).Fill.Select(c => c.Name));
+        Assert.False(retry.ChangesTables);
+
+        // The same for a destination nothing was recorded about.
+        var first = Compare(source, Customers, known: null);
+        Assert.Equal(["Notes", "More", "Tier"], Assert.Single(Compare(source, source, first.Known.WithoutFilled(first.Tables)).Tables).Fill.Select(c => c.Name));
+    }
+
+    [Fact]
+    public void A_destination_with_the_rows_already_gets_only_the_columns_and_tables_it_lacks()
+    {
+        var orders = Table("Orders", Column("Id", 1, keyOrdinal: 1)) with { ObjectId = 600 };
+        IReadOnlyList<SyncTablePlan> plans = [Plan(Customers), Plan(orders, index: 1)];
+        var destination = Table("Customers", Column("Id", 1, keyOrdinal: 1), Varchar("Name", 2, 40), Column("Score", 4));
+
+        var known = SyncColumnPlanner.Present(plans, [destination]);
+
+        Assert.Equal([("Orders", SyncTableCopyReason.Added)], SyncTableRefresh.Find(plans, known, [destination]).Select(c => (c.Plan.Source.Name, c.Reason)));
+        var table = Assert.Single(SyncColumnPlanner.Compare(plans, [destination], known, "Branch").Tables);
+        Assert.Equal("Added column Fax to dbo.Customers", Assert.Single(table.Changes).Description); // Name's other length is taken as it is.
+        Assert.Equal(["Fax"], table.Fill.Select(c => c.Name));
+    }
+
+    [Fact]
+    public void Changes_the_rows_do_not_fit_yet_wait_for_the_next_run()
+    {
+        var source = Customers with { Columns = [Customers.Columns[0], Varchar("Name", 2, 10), Customers.Columns[2], Customers.Columns[3], Column("Tier", 7)] };
+        var comparison = Compare(source, Customers, Known(Customers));
+        Assert.Equal(["Name"], comparison.Conversions.Select(c => c.Name));
+
+        var now = comparison.Postpone();
+        Assert.Equal(["Tier"], Assert.Single(now.Tables).Changes.Select(c => c.Name));
+
+        // The next run finds the change again, and nothing else.
+        var after = Customers with { Columns = [.. Customers.Columns, Column("Tier", 7)] };
+        Assert.Equal(["Name"], Assert.Single(Compare(source, after, now.Known).Tables).Changes.Select(c => c.Name));
+
+        // Where all rows are replaced anyway, the column is made again.
+        Assert.Equal(SyncColumnChangeKind.Replace, comparison.ReplaceConverted().Tables[0].Changes.Single(c => c.Name == "Name").Kind);
+    }
+
+    [Fact]
+    public void Definitions_the_sign_in_may_not_see_are_not_taken_for_changes()
+    {
+        var before = Customers with { Columns = [.. Customers.Columns, Column("Total", 5) with { IsComputed = true, ComputedDefinition = "([Score]*(2))" }] };
+        var hidden = before with { Columns = [.. before.Columns.Select(c => c with { DefaultDefinition = null, ComputedDefinition = null }), Column("Tier", 7), Column("Net", 8) with { IsComputed = true }] };
+
+        Assert.NotEqual(1, Compare(hidden, before, Known(before)).Tables[0].Changes.Count);
+        var comparison = SyncColumnPlanner.Compare([Plan(hidden)], [before], Known(before), "Branch", definitionsVisible: false);
+        Assert.Equal(["Tier"], Assert.Single(comparison.Tables).Changes.Select(c => c.Name));
+
+        // With the permission back, the computed column that was left out comes too.
+        var visible = before with { Columns = [.. before.Columns, Column("Tier", 7), Column("Net", 8) with { IsComputed = true, ComputedDefinition = "([Score]+(1))" }] };
+        var destination = before with { Columns = [.. before.Columns, Column("Tier", 7)] };
+        Assert.Equal(["Net"], Assert.Single(Compare(visible, destination, comparison.Known).Tables).Changes.Select(c => c.Name));
+    }
+
+    [Fact]
+    public void Computed_columns_go_before_the_columns_they_use()
+    {
+        var before = Table("Customers", Column("Id", 1, keyOrdinal: 1), Column("Total", 2) with { IsComputed = true, ComputedDefinition = "([Qty]*[Price])" }, Column("Qty", 3), Column("Price", 4));
+        var source = Table("Customers", Column("Id", 1, keyOrdinal: 1), Column("Qty", 3), Column("UnitPrice", 5));
+
+        var statements = Script(Compare(source, before, Known(before))).Statements;
+
+        Assert.Equal(["ALTER TABLE [dbo].[Customers] DROP COLUMN [Total];", "ALTER TABLE [dbo].[Customers] DROP COLUMN [Price];"], statements.Take(2));
+    }
+
+    [Fact]
+    public void Modules_bound_to_modules_on_a_column_are_dropped_before_them()
+    {
+        var source = Customers with { Columns = [Customers.Columns[0], Varchar("Name", 2, 100), .. Customers.Columns.Skip(2)] };
+        var comparison = Compare(source, Customers, Known(Customers));
+        SyncModule Bound(string name, SyncObjectKind kind, string type) => new() { Kind = kind, Schema = "dbo", Name = name, TypeCode = type, IsSchemaBound = true, Definition = "" };
+        var catalog = new SyncObjectCatalog
+        {
+            Modules = [Bound("NameOf", SyncObjectKind.Function, "FN"), Bound("Names", SyncObjectKind.View, "V"), Bound("LongNames", SyncObjectKind.View, "V")],
+            Dependencies = [new("dbo", "LongNames", "dbo", "Names", "V"), new("dbo", "Names", "dbo", "NameOf", "FN"), new("dbo", "NameOf", "dbo", "Customers", "U")],
+        };
+        SyncColumnDependent[] dependents = [On(SyncColumnDependentKind.Module, "Name", "NameOf", owner: "NameOf", ownerType: "FN")];
+        SyncObjectRecord[] ours = [new(SyncObjectKind.Function, "dbo", "NameOf"), new(SyncObjectKind.View, "dbo", "Names"), new(SyncObjectKind.View, "dbo", "LongNames")];
+
+        var script = Script(comparison, dependents, catalog, ours);
+        Assert.Equal(["LongNames", "Names", "NameOf"], script.Statements.Take(3).Select(s => s.Split('[', ']')[3]));
+        Assert.True(script.ObjectsDropped);
+
+        // Someone else's view in the chain stops the change, by name.
+        var problem = Script(comparison, dependents, catalog, ours[..2]).Problem;
+        Assert.StartsWith("dbo.LongNames in Branch is a schema-bound view that uses dbo.Names, which uses a column that changes", problem);
     }
 
     [Fact]

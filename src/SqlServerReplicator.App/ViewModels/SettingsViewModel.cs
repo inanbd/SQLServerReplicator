@@ -272,9 +272,9 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
     {
         if (_dialogs.Confirm("Restart to update",
                 $"SQL Server Replicator closes, updates to version {Updates.AvailableVersion} and opens again. Replication and the Sync Agents keep running while it does.",
-                "Restart now"))
+                "Restart now") && !Updates.RestartToUpdate())
         {
-            Updates.RestartToUpdate();
+            _dialogs.ShowMessage("Still working", "The app is making changes on your servers. Wait until it's done, then restart it to update.");
         }
     }
 
@@ -400,9 +400,10 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
     private async Task RemoveAgentAsync()
     {
         await Agent.RefreshAsync();
-        var groups = Agent.Status?.Groups.Count ?? 0;
+        int? groups = Agent.Status?.Groups.Count;
         var message = groups switch
         {
+            null => "The agent doesn't answer now, so the app can't tell whether it has sync groups. Any it has stop syncing. The databases are left as they are.",
             0 => "The service and its files are removed from this computer. You can install it again at any time.",
             1 => "Its sync group stops syncing. The databases are left as they are.",
             _ => $"Its {groups} sync groups stop syncing. The databases are left as they are.",
@@ -412,8 +413,8 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
             return;
         }
 
-        // With no groups there's nothing worth keeping. Otherwise the user chooses: keeping the groups and
-        // their saved sign-ins lets a reinstall carry on where it stopped.
+        // With no groups there's nothing worth keeping. Otherwise, and when the agent can't say, the user chooses:
+        // keeping the groups and their saved sign-ins lets a reinstall carry on where it stopped.
         var removeData = groups == 0 || _dialogs.Choose(
             "Also delete the sync groups?",
             "Delete the agent's sync groups and the sign-ins it saved for them? Keep them to pick up where you left off after installing the agent again.",
@@ -452,12 +453,18 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
     [RelayCommand]
     private async Task RepairAgentAsync(RemoteAgentHandle agent)
     {
+        if (await Agents.PlanRepairAsync(agent) is not { } repair)
+        {
+            return; // The agent's message says why.
+        }
+
         if (_dialogs.Confirm("Write the agent's settings again?",
                 $"The settings of '{agent.Name}' in its control database were changed outside this app, so the agent ignores them and keeps its last good settings. " +
-                "The app writes them again, signed with the agent's key: the sync groups the agent last reported, with the servers from your list.",
-                "Write them again"))
+                "The app writes them again, signed with the agent's key, from the agent's last report. Whoever changed the settings may have changed that " +
+                $"report too, so check that these are your sync groups. {agent.LastReportText}.\n\n{repair.Describe()}",
+                repair.Groups.Count == 1 ? "Write this group again" : $"Write these {repair.Groups.Count} groups again"))
         {
-            await Agents.RepairAsync(agent);
+            await Agents.RepairAsync(agent, repair);
         }
     }
 
@@ -493,7 +500,9 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageViewModel
         // Groups first: an agent that's no longer registered keeps running the settings it last had.
         var stopped = await Agents.StopAllAsync(agent);
         if (!stopped && !_dialogs.Confirm($"'{agent.Name}' hasn't stopped its groups",
-                (agent.IsLate || !agent.HasReported
+                (!agent.HasKey
+                    ? "This computer can't read the agent's key, so it can't tell the agent to stop. "
+                    : agent.IsLate || !agent.HasReported
                     ? "The agent isn't running, so it couldn't be told to stop. "
                     : "The agent didn't pick up the change within a minute. ") +
                 "If it runs while it's removed, it keeps syncing its groups until you run Uninstall.cmd on its server. Remove it anyway?",

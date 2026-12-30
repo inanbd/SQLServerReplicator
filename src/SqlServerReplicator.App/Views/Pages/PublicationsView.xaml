@@ -96,7 +96,7 @@
                                 <TextBlock Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Type" />
                                 <TextBlock Grid.Column="1" Margin="0,3" Text="{Binding TypeText}" />
                                 <TextBlock Grid.Row="1" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Status" />
-                                <TextBlock Grid.Row="1" Grid.Column="1" Margin="0,3" Text="{Binding StateText}" />
+                                <TextBlock Grid.Row="1" Grid.Column="1" Margin="0,3" Text="{Binding StateText}" TextWrapping="Wrap" />
                                 <TextBlock Grid.Row="2" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Worst delay" />
                                 <TextBlock Grid.Row="2" Grid.Column="1" Margin="0,3" Text="{Binding Latency, Converter={StaticResource Latency}}" />
                                 <TextBlock Grid.Row="3" Margin="0,3" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Last synchronized" />

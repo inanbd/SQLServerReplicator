@@ -74,7 +74,9 @@ escaped Unicode literals (`TSql.Literal`) and names are quoted with `TSql.QuoteN
 
 - `ToDisplayText()` shows it as `N'********'` for previews and the activity log.
 - `ToSqlCmdScript()` turns it into a `:setvar SECRET_N ""` for the user to fill in. Each step
-  gets its own `:CONNECT`, and steps allowed to fail run under `:on error ignore`.
+  gets its own `:CONNECT`, `USE` and `SET QUOTED_IDENTIFIER ON` (sqlcmd.exe has it off); a failed
+  switch always stops the script. Steps allowed to fail then run under `:on error ignore`. Azure SQL
+  Database can't switch with `USE`, so the script lists the databases to connect to.
 - `ScriptRunner` passes the real value as a `SqlParameter`.
 
 **`ScriptRunner`** runs the steps in order, each on a fresh connection to its server and database:
@@ -117,7 +119,8 @@ looks for the problems that otherwise surface much later as agent failures:
 
 - SQL Server Agent is not running.
 - The login is missing `sysadmin` or `db_owner`.
-- The database has an invalid owner. The publication wizard adds a step to fix this.
+- The database has an invalid owner. The publication wizard adds a step to fix this. The check also
+  looks at the dbo user inside the database, which a restore brings along from the other server.
 - No distributor is configured. With a remote distributor the publisher's own SQL Server Agent
   doesn't matter, because the agents run on the distributor.
 - The server was registered by an IP address or alias instead of its `@@SERVERNAME`.
@@ -180,6 +183,9 @@ re-adding its article, which needs a new snapshot. Order matters:
 
 - New tables are added first and removed tables are dropped last. SQL Server ends a
   subscription when its publication loses its last table, so the publication never goes empty.
+- With `immediate_sync` off, SQL Server doesn't give a new table to existing subscribers, so the same
+  step runs `sp_refreshsubscriptions`. If a subscriber receives only some of the tables, the step stops
+  and explains, because that call would give it all of them.
 - A publication with a single table is changed in place. The Log Reader Agent is paused
   around the reinitialization and restarted by an `AlwaysRun` step.
 - Row filters are a single boolean expression. `FilterRules` refuses statement separators,
@@ -197,8 +203,10 @@ needs for inserts (NOT NULL without a default) can't be filtered out.
 
 Conflicts are read by `MergeConflictReader` from `MSmerge_conflicts_info` and each article's
 conflict table. The Conflicts window shows the winning and losing versions side by side.
-*Keep the winner* removes the conflict record (`sp_deletemergeconflictrow`). *Use the losing
-version* updates the row from the conflict table and removes the record in one transaction.
+*Keep current data* removes the conflict record. *Use losing version* updates the row from the
+conflict table and removes the record in one transaction. The app deletes the record itself:
+`sp_deletemergeconflictrow` can't delete from a table with a persisted computed column, and it also
+deletes the losing versions of other subscribers in conflict over the same row.
 That update is an ordinary change at the publisher, so merge sends it to every subscriber. If
 the row or its losing version no longer exists, nothing changes.
 
@@ -213,6 +221,7 @@ under the same publication name and subscribes to every other node:
 2. With *copy from a backup*, the source is backed up and restored on every new node, with
    the files placed in each server's default data and log folders. The source's subscription
    to a restored node uses `initialize with backup`, so changes made during the copy aren't lost.
+  The built-in administrator becomes the copy's owner, because the source's owner may not exist there.
 3. Each new node gets the same publication with its own node ID.
 4. Every pair of nodes that involves a new node is linked with a push subscription
    (`replication support only`).
@@ -229,7 +238,10 @@ distributor. On each distribution database it calls `sp_replmonitorhelppublicati
 `sp_replmonitorhelpsubscription` with `@publisher = NULL`, so one query covers every publisher
 that uses that distributor. The results become `PublicationStatus` and `SubscriptionStatus`
 rows with a health level and agent names. A server that can't be reached becomes a *problem*
-entry with a friendly message instead of failing the whole refresh.
+entry with a friendly message instead of failing the whole refresh. A continuous agent that isn't
+running counts as paused: no alert, but not healthy either. Pull agents run at the subscriber, so
+their jobs can't be checked. Replication records times in the server's local time; `ServerClock`
+turns them into real moments.
 
 In the app, `OverviewState` holds the latest overview. It refreshes it on a timer (30 seconds
 by default; configurable, 0 turns it off) and after every action, so the Dashboard,
@@ -263,7 +275,7 @@ keep the noise down:
   Short network blips often fix themselves.
 - *Works again* is sent only for a problem that was announced.
 - The same alert isn't repeated within 15 minutes, so something that flaps produces one
-  message, not dozens.
+  message, not dozens. A problem that is still there when that time is over is reported then.
 - Warnings (for example a delay over the threshold) and *works again* messages are optional.
 - A server that can't be read leaves its items' alerts as they were. It doesn't clear them.
 
@@ -418,10 +430,25 @@ ready.
    first (`SyncTableOrder`), and write the new version into `replicator.sync_state` in the same
    transaction.
 
-A failed run changes nothing, so it is simply repeated at the next interval. If a destination
-falls further behind than the source keeps changes (`CHANGE_TRACKING_MIN_VALID_VERSION`), or if
-tracking was switched off and on again (the engine compares the ids of the tracking tables), the
+A failed run changes nothing in the database it failed in, so it is simply repeated at the next
+interval. If a destination falls further behind than the source keeps changes
+(`CHANGE_TRACKING_MIN_VALID_VERSION`), or if tracking was switched off and on again, the
 destination is marked to be copied again instead of being synced with gaps.
+
+**Tables emptied with `TRUNCATE TABLE`.** Change Tracking doesn't record it, but it makes the
+table's tracking begin again. The position in `replicator.sync_state` therefore carries a mark per
+table, `id:began` (the id of its tracking table and `begin_version`). Another id means tracking was
+off for a while; another beginning means the table was emptied, and a one-way run copies it whole.
+In a two-way group the person has to decide, so the sync stops and asks for a new copy. Where
+nothing was changed in the whole database since a table's tracking began, truncating it moves no
+version. The mark then also has the table's `modify_date`; when that moved and no unchanged row is
+left, the rows the other side has besides the run's changes are the ones that were emptied away.
+
+**"It already has the same data".** The wizard notes the source's version (and for two-way groups
+the destination's) with the destination when it hands the group over (`SyncMember.StartVersion`),
+so changes made before the agent's first run aren't missed. That first run records which tables
+and columns the destination has and then is an ordinary run: tables and columns it lacks are
+created and filled like ones added to the group later.
 
 **Column changes.** Before each run the engine compares the source's tables with the
 destination's and with what it recorded after the last run (`SyncKnownColumns`, JSON in
@@ -429,7 +456,8 @@ destination's and with what it recorded after the last run (`SyncKnownColumns`, 
 per column the source's `column_id` and a hash of its definition. `SyncColumnPlanner.Compare`
 turns the differences into changes. A column whose definition hash moved is altered
 (`ALTER COLUMN`), or dropped and added again for what `ALTER COLUMN` can't do (a new computed
-definition, sparse, `text`/`image`, CLR types). A known column gone from the source whose
+definition, sparse, `text`/`image`, CLR types). A column with a known name but another `column_id`
+was dropped and made again, so its values are copied again. A known column gone from the source whose
 `column_id` now has another name was renamed (`sp_rename`), as long as the table's object id is
 the same; otherwise it was dropped, and is dropped at the destination too. New columns are added,
 allowing nulls first when they're NOT NULL without a default. Columns the record doesn't know
@@ -448,13 +476,20 @@ that name the column in their text (check constraints, computed columns, index f
 schema-bound modules). Schema-bound views and functions the agent copied are dropped and left to
 the objects pass, which the run then forces; anyone else's stop the change with a message saying
 what to drop. All of it runs in one transaction, before the run's snapshot transactions (DDL
-isn't allowed in those), so a failure leaves the tables as they were.
+isn't allowed in those), so a failure leaves the tables as they were, and the next run tries again.
+When a change fails because the destination's rows don't fit it (a column made narrower, say, after
+the rows were cleaned up at the source), the run leaves that change out, brings the rows, and the
+next run makes it. Only if there are no more rows to come does it stop with the reason; until then
+each run's history says what is waiting. In a two-way run, the destination's changes are staged with
+the destination's own types meanwhile, so a row that doesn't fit yet can still lose to the source's
+change of it. A changed row that doesn't fit the other side's table stops the run with its table,
+column and key, because only a person can correct it.
 
 The run then fills in the new columns: it reads the keys and the columns from the source in its
 snapshot transaction, stages them at the destination and updates every row, with the run's
-Change Tracking context so a two-way destination doesn't send the values back. The record is
-written in the same transaction as the run's position, so a run that fails after changing a
-table fills the column in again next time. NOT NULL columns that were added allowing nulls are
+Change Tracking context so a two-way destination doesn't send the values back. What still has to
+be filled in is recorded as unknown in the transaction that changes the table, and as known with
+the run's position, so a run that fails in between fills the column in next time. NOT NULL columns that were added allowing nulls are
 made NOT NULL once no row is left without a value. Each change is reported with the run
 (`SyncRunResult.TableChanges`) and listed in the Sync page's history.
 
@@ -478,7 +513,8 @@ one-way groups, have row filters of its own, which `SyncGroup.TablesFor` combine
 group's: `(group filter) AND (own filter)`. They are part of the group's definition, so they
 reach agents on other servers with the group, and `SyncGroupRules` validates them with it. A
 destination moved to another database keeps its id and settings but gets a new record and a
-first copy there; the old database is left as it is. Saving a changed group makes every
+first copy there; the old database is left as it is. If the new one already has the data, both
+positions start again from where the wizard noted, as the source still has the old database's. Saving a changed group makes every
 destination due at once. Agents older than 0.6 don't know these settings, so the app blocks
 destination edits and moves for them and warns that they copy the whole group again after a
 table change.
@@ -489,19 +525,43 @@ Change Tracking context (`SyncContext`), so the engine can tell its own writes f
 else's: changes are never sent back where they came from. Rows changed on both sides since the
 last run are settled by the group's policy (source wins, destination wins, or latest change wins
 by commit time, which Change Tracking records in UTC); the losing change is dropped from its
-staging table and written to `replicator.sync_conflicts` with its values. Writes happen inside
-the snapshot transactions, so a row changed while a run is in progress stops the run (error 3960)
-instead of being overwritten; the next run picks it up. Identity columns get their own range per
-destination (`IdentityRanges`: a block of 100,000,000 values for `int` and 10¹⁵ for `bigint`,
-counted down from the type's maximum), so rows inserted in different places never collide.
+staging table and written to `replicator.sync_conflicts` with its values. For latest change wins,
+the source also notes when each change it got from a destination was committed there
+(`replicator.sync_change_times`), since its own commit only says when the change was synced. Writes
+happen inside the snapshot transactions, so a row changed while a run is in progress stops the run
+(error 3960) instead of being overwritten; the next run picks it up.
+
+A run commits the source's half first. If the destination's half then fails, the source's changes
+still wait for the next run. The other way round, changes would be lost: what the engine writes at
+the destination takes the place of the user's change in Change Tracking, and nothing would show it
+again.
+
+The first copy of a two-way destination locks its tables until it commits, so its users' changes
+are either replaced by the copy or come after it. A one-row table of the engine's own, written in
+the same transaction and dropped afterwards, tells which version the copy was committed as; the
+destination's own changes begin there. The agent marks the destination ready as soon as the rows
+are there, before the other objects, so a restart in between doesn't copy again.
+
+Identity columns get their own range per destination (`IdentityRanges`: a block of 100,000,000
+values for `int` and 10¹⁵ for `bigint`, counted down from the type's maximum), so rows inserted in
+different places never collide. `SyncMemberNumbers` gives out the ranges across all two-way groups
+that pass each other rows. Undoing a failed run doesn't undo what its inserts did to the identity
+counters. It does undo a `DBCC CHECKIDENT … RESEED`, so the engine reseeds to the current value
+before such an insert too: undone last, while the table is still locked, that puts the counter back
+before anyone who waited gets a number. The engine checks the counters again after a failed run and
+before each run, and stops when the source has used every number below the destinations' ranges.
 
 **Foreign keys at destinations.** Once a group copies foreign keys, the order within a run matters:
-orders moved to another customer and that customer deleted arrive in the same run. Deletes are
-wrapped so that error 547 (a constraint) leaves the row for later instead of failing the run; the
-engine deletes those rows again after the updates and inserts. An update stopped by a key (a row
-pointing at a row of the same table that the insert adds) is repeated after the insert. A
-transaction stays usable after error 547, so the run stays one transaction. Turning the keys off
-during a run isn't possible: DDL isn't allowed in a snapshot transaction.
+orders moved to another customer and that customer deleted arrive in the same run, or a deleted
+customer's e-mail address given to another one. The engine applies the deletes, updates and inserts
+of each table as separate statements; one that a constraint stops (errors 547, 2601 and 2627) waits,
+and those that wait are tried again as long as another one got through. New rows in tables that
+point at each other go in without their nullable references first and get them with an update. If
+nothing gets further, the run fails with SQL Server's reason. If the database has keys with `ON DELETE
+CASCADE`, updates and inserts go first and deletes last: a deleted customer would take the moved order
+and its lines along, and nothing would bring the lines back. Such an error undoes only its
+statement, so the run stays one transaction. Turning the keys off during a run isn't possible: DDL
+isn't allowed in a snapshot transaction.
 
 ### Procedures, views and other objects
 
@@ -522,18 +582,20 @@ foreign keys and triggers of the synced tables. After the first copy and then on
    ordered steps. Modules are made in dependency order and dropped in reverse. Changed modules
    are altered, which keeps the permissions granted at the destination; a module whose kind
    changed, a type, a synonym or an index is dropped and made again. Schema-bound views and
-   functions that would stop a change are dropped first and made again if wanted; if the
-   destination's own object is in the way, the change is skipped and reported. A view made again
-   gets its indexes and triggers back.
+   functions, check constraints and sequence defaults the agent made that would stop a change are
+   dropped first and made again if wanted; if something else is in the way, the change is skipped and
+   reported. A view made again gets its indexes and triggers back. Copies whose source can't be read
+   now stay as they are.
 4. **Apply**: each object's statements in turn, with the `ANSI_NULLS` and `QUOTED_IDENTIFIER`
    settings it was made with, repeating failed steps while others succeed (an object may need
-   one made later). Each success is noted in `replicator.sync_objects` (group, destination,
-   kind, name, table). Only noted objects are ever dropped, so the destination's own objects are
-   safe, and objects dropped at the source go only if the agent made them.
+   one made later). Each step and its note in `replicator.sync_objects` (group, destination,
+   kind, name, table) are one transaction. Only noted objects are ever changed or dropped, so the
+   destination's own objects are safe, and objects dropped at the source go only if the agent made
+   them.
 
 **The T-SQL is the source's own** (`SyncModuleScript`): ScriptDom parses it only to find the
-`CREATE` (or `CREATE OR ALTER`) header, a trigger's name and table, and its first statement; the
-text is spliced at those offsets, so comments and formatting stay as written. Comparisons use the
+`CREATE` (or `CREATE OR ALTER`) header, the module's name (replaced when it was renamed or moved), a
+trigger's table, and its first statement; the text is spliced at those offsets, so comments and formatting stay as written. Comparisons use the
 same splice, so a copy and its source compare equal whatever form made them.
 
 **Triggers** at one-way destinations are made and then switched off: what they did at the source
@@ -545,7 +607,8 @@ triggers on two-way tables are skipped, as the engine's own writes would go thro
 **Before a new copy** (`PrepareForCopyAsync`), the keys, check constraints and schema-bound modules
 the agent made on the group's tables are dropped, so tables can be emptied or recreated; types
 and the functions computed columns may need (but not ones that use the group's tables) are made
-first. Everything else comes back in the pass after the copy.
+first. Everything else comes back in the pass after the copy. The copy is refused if the source's
+definitions can't be read, as what's dropped couldn't be made again.
 
 Each destination's result (`SyncObjectStatus`: how many objects, what changed, what isn't copied
 and what failed, with SQL Server's message) goes into the agent's status, so the Sync page shows
@@ -558,7 +621,9 @@ that runs as LocalSystem with delayed automatic start. The app ships it in its `
 `SyncAgentService` installs it into `%ProgramFiles%\SQL Server Replicator\Agent` by running
 `SqlServerReplicator.Agent.exe install --allow-user <SID>` elevated, which is the only UAC
 prompt. The elevated process writes its outcome to a file the app reads, because the app can't
-read an elevated process's output. Update, start and remove work the same way.
+read an elevated process's output. Update, start and remove work the same way. An update copies the
+new files next to the old ones before it stops the service, and puts the old version back and starts
+it again if any step fails.
 
 With Windows sign-in, the agent reaches SQL Server on its own computer as `NT AUTHORITY\SYSTEM`
 and other servers as the computer's domain account, and SQL Server lets neither into databases by
@@ -570,12 +635,16 @@ instead, since it can't accept the agent's sign-in at all.
 
 - **Store**: `%ProgramData%\SQL Server Replicator\Agent\agent.db` (SQLite) holds the groups,
   the servers they use, each destination's state and recent runs. The folder is limited to the
-  system and the administrators. The agent keeps its own copy of each server's password,
+  system and the administrators. It must also belong to them: the agent refuses a folder that somebody
+  else made or that is a link, and says how to take it over. The agent keeps its own copy of each server's password,
   encrypted with DPAPI for its own account, because it can't read the app's. The app sends a
   server again when you edit it.
 - **Scheduling**: each destination runs on its group's interval, or on its own, counted from the
   end of one run to the start of the next. Paused groups and paused destinations don't run. Destinations of one group run one after another, so two runs never
-  write to the same source at once; different groups run side by side. *Sync now* skips the wait.
+  write to the same source at once; different groups run side by side, the one that has waited longest
+  first. First copies never take every place, so the other groups keep syncing. *Sync now* skips the
+  wait; asked for during a run, another run follows. When the computer's clock is set back, the
+  planned runs move back with it.
 - **Protocol**: a local named pipe (`SQLServerReplicator.Agent.v1`), one request per connection,
   one line of JSON each way. The pipe admits the system, the administrators and the user who
   installed the agent, and rejects remote clients. Requests are validated (names, tables,
@@ -614,21 +683,24 @@ HKDF: one signs (HMAC-SHA256) the settings document and every command, and one s
 (AES-256-GCM) each password the agent is given, with its place (the agent and, for example,
 the server it belongs to) bound in as associated data, so a sealed value can't be moved. Settings carry a
 revision that only goes up: the agent applies each revision once and never goes back. Commands
-expire and are carried out once. Anything the agent can't verify is refused and reported in its
+expire and are carried out once. The agent writes why it refused one, and the Sync page shows that,
+also for a request it never picked up. Anything the agent can't verify is refused and reported in its
 status, never used.
 
 **Joining.** The wizard registers the agent, writes its first settings and saves a package: the
 agent's files, `join.json` (the control database, the sign-in and the key), `Install.cmd`,
 `Uninstall.cmd` and a README. `Install.cmd` runs `SqlServerReplicator.Agent.exe install --join`
 as an administrator: the agent stores the join details encrypted with DPAPI for its own account,
-deletes the file, and starts in control-database mode. Installing the package again updates the
+and starts in control-database mode; the installer then deletes the file from the package. Installing the package again updates the
 agent in place.
 
 **Running.** `ControlLink` polls every 5 seconds: it applies a new settings revision (the groups,
 their servers with the passwords unsealed, the alert email settings), carries out commands
 (*sync now*, *copy again*), sends the runs that did something, and writes
 its status. The app's `ControlAgentClient` reads and writes the settings as a whole; a write that
-raced another console's is retried on the newer settings. The status the app shows is the
+raced another console's is retried on the newer settings. An edit carries the group it started from
+(`SyncGroupMerge`), so what others changed meanwhile is kept; when both changed the same thing, it is
+refused. The status the app shows is the
 agent's last report with the newest settings filled in, so a change shows at once. An agent not
 heard from for two minutes is shown as late.
 
@@ -674,8 +746,8 @@ test checks the two never match.
 `-p:UpdateSource` (assembly metadata). `UpdateSource.Problem` accepts only https addresses and
 full folder paths: plain http could be changed on the way, and a password in an address would
 sit in plain sight. Checks run 45 seconds after start and every 12 hours; a new version is
-downloaded in the background (as a delta when one is published) and applied when the app
-restarts, either from *Restart to update* or at the next start.
+downloaded in the background (as a delta when one is published) and applied from *Restart to update*
+(refused while the app is changing a server) or when the app is opened with no other copy running.
 
 The Sync Agent on this computer is installed into `%ProgramFiles%`, outside the app's folder, so
 an update never replaces files of a running service. The app's new version brings the new
@@ -719,7 +791,9 @@ last. `vpk` is pinned in `.config/dotnet-tools.json` to the library's version.
 - **Unit tests** cover capabilities, naming rules, schedules, every script builder, script
   output (masking, SQLCMD export, error handling), storage (with a fake protector), error
   translation, the agent's protocol and pipe, control documents and keys, agent packages, setup
-  files and import plans, update locations, and that the installer stays out of the data folder.
+  files and import plans, update locations, scheduling with a test clock, merging of edits, replacing
+  the agent's files, who may own its data folder, and that the installer stays out of the app's data
+  folder.
 - **Integration tests** (`tests/…/Integration`) run against a real SQL Server when
   `REPLICATOR_TEST_SQL_SERVER` is set. They exercise the same builders and runner the app uses:
   - transactional replication end to end (initial snapshot, live changes, the monitor, agent
@@ -727,6 +801,8 @@ last. `vpk` is pinned in `.config/dotnet-tools.json` to the library's version.
     reinitialization, removal during a snapshot);
   - snapshot replication of tables without primary keys;
   - changing a live publication: adding and removing tables, row and column filters;
+  - what the app asks a server about itself: the snapshot folder check, server times, a db_owner
+    starting a snapshot, a restored database's owner, and conflicts with spatial columns;
   - merge replication: two-way sync, filters, conflicts (keep the winner and use the losing
     version), upload-first reinitialization and removal while subscribed;
   - a peer-to-peer topology: two nodes from a backup, two-way sync, conflict detection, a third

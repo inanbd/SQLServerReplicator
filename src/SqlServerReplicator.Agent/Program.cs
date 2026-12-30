@@ -1,8 +1,11 @@
+using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Logging;
 using SqlServerReplicator.Agent;
 using SqlServerReplicator.Storage;
+using SqlServerReplicator.Sync.Agent;
 
 // SQL Server Replicator Agent: runs the sync groups as a Windows service.
 //   SqlServerReplicator.Agent.exe                      run (as the service, or in a console for troubleshooting)
@@ -24,7 +27,19 @@ if (args.Length > 0 && args[0] is "install" or "start" or "uninstall")
 var dataFolder = AgentOptions.DefaultDataFolder;
 try
 {
-    AgentHost.SecureDataFolder(dataFolder);
+    AgentDataFolder.Secure(dataFolder);
+}
+catch (DataFolderException ex)
+{
+    // Whoever made the folder could have put anything in it, so it isn't even read. A service has no console: the
+    // administrator finds this in the Windows Event Log, and the app when it tries to start the service.
+    Console.Error.WriteLine(ex.Message);
+    if (WindowsServiceHelpers.IsWindowsService())
+    {
+        EventLog.WriteEntry(AgentProtocol.ServiceDisplayName, $"The Sync Agent didn't start. {ex.Message}", EventLogEntryType.Error);
+    }
+
+    return 5;
 }
 catch (UnauthorizedAccessException)
 {

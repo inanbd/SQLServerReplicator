@@ -337,7 +337,7 @@ public sealed partial class ColumnChoice : ObservableObject
     public string Detail => string.Join(" · ", new[]
     {
         Column.TypeName,
-        Column.IsPrimaryKey ? "key, always replicated" : IsRequired ? "NOT NULL without a default, always replicated" : null,
+        Column.IsPrimaryKey ? "key, always replicated" : IsRequired && Column.IsRowVersion ? "always replicated" : IsRequired ? "NOT NULL without a default, always replicated" : null,
         Column.IsIdentity ? "identity" : null,
         Column.IsComputed ? "computed" : null,
         Column.IsNullable || IsRequired ? null : "not null",

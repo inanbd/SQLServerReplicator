@@ -23,6 +23,50 @@ public sealed class SyncKnownColumns
 
     public void Set(string schema, string table, SyncKnownTable known) => Tables[Key(schema, table)] = known;
 
+    /// <summary>
+    /// What to note while a run's changes to the tables are made but the values of <paramref name="changes"/>'
+    /// columns aren't copied yet: this record without those columns. A run that fails in between then finds
+    /// them unknown, and fills them in; noted as they are, they would stay empty for good.
+    /// </summary>
+    public SyncKnownColumns WithoutFilled(IEnumerable<SyncTableColumnChanges> changes)
+    {
+        var result = new SyncKnownColumns();
+        foreach (var (name, table) in Tables)
+        {
+            result.Tables[name] = table;
+        }
+
+        foreach (var change in changes)
+        {
+            if (change.Fill.Count == 0 || Find(change.Plan.Source.Schema, change.Plan.Source.Name) is not { } table)
+            {
+                continue;
+            }
+
+            // By name, and by id: a column that was renamed and made again is still noted under its old name.
+            var columns = table.Columns
+                .Where(c => !change.Fill.Any(f => string.Equals(f.Name, c.Key, StringComparison.OrdinalIgnoreCase) ||
+                                                  (table.ObjectId == change.Plan.Source.ObjectId && f.ColumnId == c.Value.Id)))
+                .ToDictionary(c => c.Key, c => c.Value, StringComparer.OrdinalIgnoreCase);
+            result.Set(change.Plan.Source.Schema, change.Plan.Source.Name, table with { Columns = columns });
+        }
+
+        return result;
+    }
+
+    /// <summary>This record without some tables, so a run that fails while making them again copies them next time.</summary>
+    public SyncKnownColumns Without(IEnumerable<SyncTablePlan> tables)
+    {
+        var gone = tables.Select(t => Key(t.Source.Schema, t.Source.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var result = new SyncKnownColumns();
+        foreach (var (name, table) in Tables.Where(t => !gone.Contains(t.Key)))
+        {
+            result.Tables[name] = table;
+        }
+
+        return result;
+    }
+
     public string Serialize() => JsonSerializer.Serialize(
         Tables.OrderBy(t => t.Key, StringComparer.OrdinalIgnoreCase).ToDictionary(
             t => t.Key,
@@ -126,6 +170,9 @@ public enum SyncColumnChangeKind
 public sealed record SyncColumnChange(SyncColumnChangeKind Kind, SyncColumn? Source, SyncColumn? Destination, string Description)
 {
     public string Name => Source?.Name ?? Destination!.Name;
+
+    /// <summary>What was recorded about the column before; null for one the engine didn't know.</summary>
+    public SyncKnownColumn? Was { get; init; }
 }
 
 /// <summary>The changes one destination table needs to match its source table again.</summary>
@@ -143,10 +190,20 @@ public sealed record SyncTableColumnChanges(SyncTablePlan Plan, SyncTableSchema 
             .Select(c => c.Source!)
             .ToList();
 
-    /// <summary>NOT NULL columns that were added allowing nulls, to be filled in first; made NOT NULL afterwards.</summary>
+    /// <summary>
+    /// NOT NULL columns that may still allow nulls when the rows arrive: those added allowing nulls, to be
+    /// filled in first, and those whose empty rows get a value in this very run. Made NOT NULL afterwards.
+    /// </summary>
     public IReadOnlyList<SyncColumn> MakeNotNull =>
-        Changes.Where(c => c.Kind is SyncColumnChangeKind.Add or SyncColumnChangeKind.Replace && c.Source is { } s && SyncColumnPlanner.AddsNullableFirst(s))
+        Changes.Where(c => c.Source is { } s && c.Kind switch
+            {
+                SyncColumnChangeKind.Add or SyncColumnChangeKind.Replace => SyncColumnPlanner.AddsNullableFirst(s),
+                SyncColumnChangeKind.Alter or SyncColumnChangeKind.Fill =>
+                    s is { IsNullable: false, IsComputed: false, IsRowVersion: false } && c.Destination is { IsNullable: true },
+                _ => false,
+            })
             .Select(c => c.Source!)
+            .DistinctBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
 }
 
@@ -162,6 +219,60 @@ public sealed record SyncColumnComparison
     public SyncKnownColumns Known { get; init; } = new();
 
     public bool ChangesTables => Tables.Any(t => t.ChangesTable);
+
+    /// <summary>
+    /// The columns a destination can only change once its rows fit the new definition (a narrower type, a number
+    /// instead of text): the source's rows were cleaned up first, and those changes may still be on their way.
+    /// </summary>
+    public IEnumerable<SyncColumnChange> Conversions =>
+        Tables.SelectMany(t => t.Changes.Where(c => c is { Kind: SyncColumnChangeKind.Alter, Was: not null }));
+
+    /// <summary>
+    /// This comparison without its <see cref="Conversions"/>, which stay recorded as they were, so the next
+    /// run finds them again, after this one brought the rows.
+    /// </summary>
+    public SyncColumnComparison Postpone()
+    {
+        var known = Known.Without([]);
+        var tables = new List<SyncTableColumnChanges>();
+        foreach (var table in Tables)
+        {
+            var later = table.Changes.Where(c => c is { Kind: SyncColumnChangeKind.Alter, Was: not null }).ToList();
+            if (later.Count == 0)
+            {
+                tables.Add(table);
+                continue;
+            }
+
+            var source = table.Plan.Source;
+            var entry = known.Find(source.Schema, source.Name)!;
+            var columns = new Dictionary<string, SyncKnownColumn>(entry.Columns, StringComparer.OrdinalIgnoreCase);
+            foreach (var change in later)
+            {
+                columns[change.Source!.Name] = new SyncKnownColumn(change.Source.ColumnId, change.Was!.Shape);
+            }
+
+            known.Set(source.Schema, source.Name, entry with { Columns = columns });
+            if (later.Count < table.Changes.Count)
+            {
+                tables.Add(table with { Changes = table.Changes.Except(later).ToList() });
+            }
+        }
+
+        return this with { Tables = tables, Known = known };
+    }
+
+    /// <summary>
+    /// The same with its <see cref="Conversions"/> made by dropping the column and adding it again, for a
+    /// destination whose rows are all replaced anyway.
+    /// </summary>
+    public SyncColumnComparison ReplaceConverted() => this with
+    {
+        Tables = Tables.Select(t => t with
+        {
+            Changes = t.Changes.Select(c => c is { Kind: SyncColumnChangeKind.Alter, Was: not null } ? c with { Kind = SyncColumnChangeKind.Replace } : c).ToList(),
+        }).ToList(),
+    };
 }
 
 public enum SyncColumnDependentKind
@@ -251,8 +362,12 @@ public static class SyncColumnPlanner
     /// last time (<paramref name="known"/>; null before the first record, when only missing columns
     /// are added). Destination tables that don't exist are left to the table check.
     /// </summary>
+    /// <param name="definitionsVisible">
+    /// Whether the source's sign-in may see the T-SQL of defaults and computed columns. SQL Server shows them
+    /// as missing otherwise, which mustn't be taken for a change.
+    /// </param>
     public static SyncColumnComparison Compare(
-        IReadOnlyList<SyncTablePlan> plans, IReadOnlyList<SyncTableSchema> destinations, SyncKnownColumns? known, string database)
+        IReadOnlyList<SyncTablePlan> plans, IReadOnlyList<SyncTableSchema> destinations, SyncKnownColumns? known, string database, bool definitionsVisible = true)
     {
         var tables = new List<SyncTableColumnChanges>();
         var record = new SyncKnownColumns();
@@ -284,8 +399,27 @@ public static class SyncColumnPlanner
             var changes = new List<SyncColumnChange>();
             var columns = new Dictionary<string, SyncKnownColumn>(StringComparer.OrdinalIgnoreCase);
             var matched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var column in SyncScriptBuilder.DestinationColumns(source, plan.Selection))
+            foreach (var defined in SyncScriptBuilder.DestinationColumns(source, plan.Selection))
             {
+                var column = defined;
+                if (!definitionsVisible)
+                {
+                    if (destination.Find(column.Name) is { } own)
+                    {
+                        column = column with
+                        {
+                            DefaultDefinition = own.DefaultDefinition,
+                            ComputedDefinition = column.IsComputed ? own.ComputedDefinition : null,
+                            IsPersisted = column.IsComputed ? own.IsPersisted : column.IsPersisted,
+                        };
+                    }
+
+                    if (column is { IsComputed: true, ComputedDefinition: null })
+                    {
+                        continue; // Added when its definition can be read again.
+                    }
+                }
+
                 var shape = SyncKnownColumns.Shape(column);
                 columns[column.Name] = new SyncKnownColumn(column.ColumnId, shape);
                 var was = entry?.Columns.GetValueOrDefault(column.Name);
@@ -303,6 +437,9 @@ public static class SyncColumnPlanner
                 {
                     matched.Add(renamedFrom ?? column.Name);
                 }
+
+                // The same name with another id is another column: the old one was renamed or dropped, and a new one took its name.
+                var reused = sameTable && was is not null && was.Id != column.ColumnId;
 
                 // After a rename, the destination column keeps its old name until the rename runs.
                 var present = destination.Find(column.Name);
@@ -330,7 +467,7 @@ public static class SyncColumnPlanner
                     continue; // The first record: what's there is taken as it is.
                 }
 
-                var changedAtSource = was is null || was.Shape != shape;
+                var changedAtSource = was is null || reused || was.Shape != shape;
                 if (!changedAtSource)
                 {
                     continue;
@@ -338,7 +475,7 @@ public static class SyncColumnPlanner
 
                 if (column.IsKey || present.IsKey)
                 {
-                    if (TypeDiffers(column, present) || column.IsKey != present.IsKey)
+                    if (reused || TypeDiffers(column, present) || column.IsKey != present.IsKey)
                     {
                         return Copy($"Key column {column.Name} of {source.DisplayName} changed at the source. {database} can't follow that with column changes alone; copy the data again with the tables recreated.");
                     }
@@ -351,7 +488,10 @@ public static class SyncColumnPlanner
                     return Copy($"Column {column.Name} of {source.DisplayName} {(column.IsIdentity ? "became" : "is no longer")} an identity column at the source. {database} can't follow that with column changes alone; copy the data again with the tables recreated.");
                 }
 
-                var differences = Differences(column, present, target);
+                // A column that only took over the name gets its own values; the old one's aren't converted to its type.
+                var differences = reused && column.IsCopied && present.IsCopied && TypeDiffers(column, present)
+                    ? [new SyncColumnChange(SyncColumnChangeKind.Replace, column, present, $"Changed column {column.Name} in {target} (now {Describe(column)})")]
+                    : Differences(column, present, target).Select(d => d with { Was = was }).ToList();
                 if (rename is not null && differences.Any(d => d.Kind == SyncColumnChangeKind.Replace))
                 {
                     // Renamed and changed so much it has to be made again: drop it and add the new one.
@@ -364,8 +504,8 @@ public static class SyncColumnPlanner
                 changes.AddRange(differences);
 
                 // A column the engine didn't know it had (for example one it added in a run that then
-                // failed): its values may not match the source's.
-                if (was is null && column.IsCopied && !differences.Any(d => d.Kind == SyncColumnChangeKind.Replace))
+                // failed), or one that took another's name: its values may not match the source's.
+                if ((was is null || reused) && column.IsCopied && !differences.Any(d => d.Kind == SyncColumnChangeKind.Replace))
                 {
                     changes.Add(new SyncColumnChange(SyncColumnChangeKind.Fill, column, present, $"Filled in column {column.Name} of {target} from the source"));
                 }
@@ -466,28 +606,20 @@ public static class SyncColumnPlanner
         var notes = new List<string>();
         var objectsDropped = false;
 
-        // Views and functions bound to the columns.
-        foreach (var module in drop.Where(d => d.Kind == SyncColumnDependentKind.Module).DistinctBy(d => d.Identity))
+        // Views and functions bound to the columns, after the ones bound to those.
+        foreach (var (module, uses) in BoundModules(drop, catalog))
         {
-            var kind = module.OwnerType.Trim() switch
+            if (!records.Any(r => r.Matches(new SyncObjectRecord(module.Kind, module.Schema, module.Name))))
             {
-                "V" => SyncObjectKind.View,
-                "P" => SyncObjectKind.Procedure,
-                "TR" => SyncObjectKind.Trigger,
-                _ => SyncObjectKind.Function,
-            };
-            if (!records.Any(r => r.Kind == kind && string.Equals(r.Schema, module.OwnerSchema, StringComparison.OrdinalIgnoreCase) &&
-                                  string.Equals(r.Name, module.OwnerName, StringComparison.OrdinalIgnoreCase)))
-            {
-                var what = kind == SyncObjectKind.View ? "view" : kind.ToString().ToLowerInvariant();
+                var what = module.Kind == SyncObjectKind.View ? "view" : module.Kind.ToString().ToLowerInvariant();
                 return new SyncColumnScript
                 {
-                    Problem = $"{module.OwnerSchema}.{module.OwnerName} in {database} is a schema-bound {what} that uses column {module.Column} of {module.TableSchema}.{module.TableName}, " +
+                    Problem = $"{module.Schema}.{module.Name} in {database} is a schema-bound {what} that uses {uses}, " +
                               $"so the column can't be changed to match the source. Drop the {what} or remove WITH SCHEMABINDING from it; the sync tries again on its next run.",
                 };
             }
 
-            statements.Add(SyncObjectSql.Drop(kind, module.OwnerSchema, module.OwnerName));
+            statements.Add(SyncObjectSql.Drop(module.Kind, module.Schema, module.Name));
             objectsDropped = true;
         }
 
@@ -547,7 +679,9 @@ public static class SyncColumnPlanner
         foreach (var table in tables)
         {
             var name = table.TableName;
-            foreach (var change in table.Changes.Where(c => c.Kind is SyncColumnChangeKind.Drop or SyncColumnChangeKind.Replace))
+            // Computed columns first: they may use a column that goes too.
+            foreach (var change in table.Changes.Where(c => c.Kind is SyncColumnChangeKind.Drop or SyncColumnChangeKind.Replace)
+                         .OrderByDescending(c => c.Destination!.IsComputed))
             {
                 statements.Add($"ALTER TABLE {name} DROP COLUMN {TSql.QuoteName(change.Destination!.Name)};");
             }
@@ -725,10 +859,98 @@ public static class SyncColumnPlanner
     public static bool AddsNullableFirst(SyncColumn column) =>
         column is { IsNullable: false, IsComputed: false, IsRowVersion: false } && PlainDefault(column) is null;
 
-    /// <summary>Makes a column NOT NULL once it's filled in, if no row is left without a value.</summary>
-    public static string MakeNotNull(string table, SyncColumn column) =>
-        $"IF NOT EXISTS (SELECT 1 FROM {table} WHERE {TSql.QuoteName(column.Name)} IS NULL)\n" +
-        $"    ALTER TABLE {table} ALTER COLUMN {TSql.QuoteName(column.Name)} {column.TypeDeclaration}{column.CollateClause} NOT NULL;";
+    /// <summary>
+    /// What to record for a destination that has the source's rows already (a restored backup, say): the tables and
+    /// columns it really has. A run then copies the tables it doesn't have and fills in the missing columns.
+    /// </summary>
+    public static SyncKnownColumns Present(IReadOnlyList<SyncTablePlan> plans, IReadOnlyList<SyncTableSchema> destinations)
+    {
+        var known = new SyncKnownColumns();
+        foreach (var plan in plans)
+        {
+            var source = plan.Source;
+            if (destinations.FirstOrDefault(d => d.Is(plan.Selection.EffectiveDestinationSchema, plan.Selection.EffectiveDestinationTable)) is not { } destination)
+            {
+                continue;
+            }
+
+            known.Set(source.Schema, source.Name, new SyncKnownTable(
+                source.ObjectId,
+                source.KeyColumns.Select(k => k.Name).ToList(),
+                SyncScriptBuilder.DestinationColumns(source, plan.Selection)
+                    .Where(c => destination.Find(c.Name) is not null)
+                    .ToDictionary(c => c.Name, c => new SyncKnownColumn(c.ColumnId, SyncKnownColumns.Shape(c)), StringComparer.OrdinalIgnoreCase),
+                SyncTableRefresh.Normalize(plan.Selection.RowFilter)));
+        }
+
+        return known;
+    }
+
+    /// <summary>
+    /// The changes that make columns NOT NULL once every row has a value. <paramref name="table"/> is the
+    /// destination table as it is now; <paramref name="hasNulls"/> says which columns still have empty rows.
+    /// </summary>
+    public static SyncTableColumnChanges NotNullChanges(SyncTableColumnChanges changes, SyncTableSchema table, IReadOnlyCollection<string> hasNulls) =>
+        new(changes.Plan, table, changes.MakeNotNull
+            .Select(c => table.Find(c.Name))
+            .OfType<SyncColumn>()
+            .Where(c => c.IsNullable && !hasNulls.Contains(c.Name, StringComparer.OrdinalIgnoreCase))
+            .Select(c => new SyncColumnChange(SyncColumnChangeKind.Alter, c with { IsNullable = false }, c, $"Made column {c.Name} in {table.DisplayName} NOT NULL"))
+            .ToList());
+
+    /// <summary>
+    /// The schema-bound modules in the way of changing columns, with what each of them uses, in the order they
+    /// can be dropped in: SQL Server refuses to drop one while another is bound to it.
+    /// </summary>
+    private static List<((SyncObjectKind Kind, string Schema, string Name) Module, string Uses)> BoundModules(IReadOnlyList<SyncColumnDependent> drop, SyncObjectCatalog catalog)
+    {
+        var found = new Dictionary<string, ((SyncObjectKind Kind, string Schema, string Name) Module, string Uses)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in drop.Where(d => d.Kind == SyncColumnDependentKind.Module))
+        {
+            var kind = item.OwnerType.Trim() switch
+            {
+                "V" => SyncObjectKind.View,
+                "P" => SyncObjectKind.Procedure,
+                "TR" => SyncObjectKind.Trigger,
+                _ => SyncObjectKind.Function,
+            };
+            found.TryAdd(Name(item.OwnerSchema, item.OwnerName),
+                ((kind, item.OwnerSchema, item.OwnerName), $"column {item.Column} of {item.TableSchema}.{item.TableName}"));
+        }
+
+        var modules = catalog.Modules.Where(m => m.IsSchemaBound && m.Kind != SyncObjectKind.Trigger).DistinctBy(m => Name(m.Schema, m.Name), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(m => Name(m.Schema, m.Name), StringComparer.OrdinalIgnoreCase);
+        var ordered = new List<((SyncObjectKind Kind, string Schema, string Name) Module, string Uses)>();
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in found.Keys.ToList())
+        {
+            Visit(name);
+        }
+
+        return ordered;
+
+        void Visit(string name)
+        {
+            if (!visited.Add(name))
+            {
+                return;
+            }
+
+            var (module, _) = found[name];
+            foreach (var dependency in catalog.Dependencies.Where(d => string.Equals(Name(d.ReferencedSchema, d.ReferencedName), name, StringComparison.OrdinalIgnoreCase)))
+            {
+                if (modules.TryGetValue(Name(dependency.Schema, dependency.Name), out var user))
+                {
+                    found.TryAdd(Name(user.Schema, user.Name), ((user.Kind, user.Schema, user.Name), $"{module.Schema}.{module.Name}, which uses a column that changes"));
+                    Visit(Name(user.Schema, user.Name));
+                }
+            }
+
+            ordered.Add(found[name]);
+        }
+
+        static string Name(string schema, string name) => $"{schema}\u0001{name}";
+    }
 
     /// <summary>A default the destination table gets as it is; defaults that draw from a sequence are left to the objects pass.</summary>
     private static string? PlainDefault(SyncColumn column) =>

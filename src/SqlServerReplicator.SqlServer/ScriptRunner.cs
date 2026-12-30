@@ -30,6 +30,11 @@ public sealed record ScriptRunResult(
 /// <summary>Runs a <see cref="ReplicationScript"/> step by step and reports progress.</summary>
 public sealed class ScriptRunner(ISqlConnectionFactory connections)
 {
+    private const int DeadlockVictim = 1205;
+
+    /// <summary>How often a step runs at most when deadlocks keep ending it.</summary>
+    private const int MaxAttempts = 5;
+
     public async Task<ScriptRunResult> RunAsync(
         ReplicationScript script,
         IReadOnlyDictionary<Guid, ServerRegistration> servers,
@@ -72,7 +77,7 @@ public sealed class ScriptRunner(ISqlConnectionFactory connections)
 
                 // A started step always runs to the end: stopping a replication procedure halfway can leave
                 // objects half-created. Cancellation takes effect between steps.
-                var messages = await ExecuteStepAsync(server, step, CancellationToken.None);
+                var messages = await ExecuteWithRetryAsync(server, step, log);
                 stopwatch.Stop();
                 foreach (var message in messages)
                 {
@@ -113,6 +118,37 @@ public sealed class ScriptRunner(ISqlConnectionFactory connections)
     /// <summary>Informational messages that only confuse users.</summary>
     private static bool IsNoise(string message) =>
         message.StartsWith("DBCC execution completed", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Runs a step, and again when SQL Server ends it to break a deadlock with another session. Replication's
+    /// procedures and SQL Server Agent all write to the same few tables in msdb and the distribution database, so
+    /// that happens on a busy server without anything being wrong. SQL Server rolled the step back, and asks for it
+    /// to be run again.
+    /// </summary>
+    private async Task<List<string>> ExecuteWithRetryAsync(ServerRegistration server, ScriptStep step, StringBuilder log)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await ExecuteStepAsync(server, step, CancellationToken.None);
+            }
+            catch (SqlException ex) when (attempt < MaxAttempts && IsDeadlock(ex))
+            {
+                log.AppendLine($"           Stopped by a deadlock with another session. Trying again ({attempt + 1} of {MaxAttempts}).");
+
+                // Longer each time and never quite the same: another setup that met this one would otherwise be back just when it is.
+                await Task.Delay(TimeSpan.FromSeconds(attempt * (0.75 + Random.Shared.NextDouble() / 2)));
+            }
+            catch (Exception ex) when (attempt > 1)
+            {
+                throw new InvalidOperationException(
+                    $"{SqlErrorTranslator.ToFriendlyMessage(ex)}\n\nThis step was run again, because a deadlock with another session had stopped it before.", ex);
+            }
+        }
+    }
+
+    private static bool IsDeadlock(SqlException exception) => exception.Errors.Cast<SqlError>().Any(e => e.Number == DeadlockVictim);
 
     private async Task<List<string>> ExecuteStepAsync(ServerRegistration server, ScriptStep step, CancellationToken cancellationToken)
     {

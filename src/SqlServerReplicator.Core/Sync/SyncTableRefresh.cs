@@ -11,6 +11,9 @@ public enum SyncTableCopyReason
 
     /// <summary>The destination's copy of the table is gone.</summary>
     Missing,
+
+    /// <summary>The source table was emptied with TRUNCATE TABLE, which Change Tracking doesn't record.</summary>
+    Truncated,
 }
 
 /// <summary>A table a run copies whole, so the destination gets it without copying everything again.</summary>
@@ -20,6 +23,7 @@ public sealed record SyncTableCopy(SyncTablePlan Plan, SyncTableCopyReason Reaso
     {
         SyncTableCopyReason.Added => $"Copied {Plan.DisplayName}, which was added to the group",
         SyncTableCopyReason.FilterChanged => $"Copied {Plan.DisplayName} again for its new row filter",
+        SyncTableCopyReason.Truncated => $"Copied {Plan.DisplayName} again, because it was emptied with TRUNCATE TABLE at the source",
         _ => $"Created {Plan.DisplayName} again and copied its rows, because the table was missing",
     };
 }

@@ -66,6 +66,18 @@ public class PeerToPeerTests
     }
 
     [Fact]
+    public void A_restored_node_gets_an_owner_that_exists_there()
+    {
+        var sql = PeerToPeerScriptBuilder.Build(Request()).Steps.Single(s => s.Sql.Contains("RESTORE DATABASE [Sales]")).Sql;
+
+        // Only once the restore worked: its failure doesn't end the batch.
+        var restored = sql.IndexOf("IF DATABASEPROPERTYEX(N'Sales', 'Status') = N'ONLINE'\nBEGIN\n", StringComparison.Ordinal);
+        Assert.True(restored > sql.IndexOf("RESTORE DATABASE [Sales]", StringComparison.Ordinal));
+        Assert.True(sql.IndexOf("ALTER AUTHORIZATION ON DATABASE::[Sales] TO ' + QUOTENAME(SUSER_SNAME(0x01))", StringComparison.Ordinal) > restored);
+        Assert.EndsWith("END;", sql);
+    }
+
+    [Fact]
     public void Each_node_gets_its_own_id_and_the_conflict_policy()
     {
         var script = PeerToPeerScriptBuilder.Build(Request());

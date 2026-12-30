@@ -67,13 +67,16 @@ public sealed record SyncObjectPlan
     /// <summary>Notes about objects that are gone and no longer wanted.</summary>
     public IReadOnlyList<SyncObjectRecord> Stale { get; init; } = [];
 
+    /// <summary>Copies the destination already had and that are the agent's from now on (see <see cref="SyncObjectPlanRequest.AlreadyInSync"/>).</summary>
+    public IReadOnlyList<SyncObjectRecord> Adopted { get; init; } = [];
+
     /// <summary>Objects the destination doesn't get, with the reason.</summary>
     public IReadOnlyList<SyncObjectIssue> Skipped { get; init; } = [];
 
     /// <summary>How many objects the destination should have from the source.</summary>
     public int Wanted { get; init; }
 
-    public bool HasWork => Drops.Count > 0 || Creates.Count > 0 || Stale.Count > 0;
+    public bool HasWork => Drops.Count > 0 || Creates.Count > 0 || Stale.Count > 0 || Adopted.Count > 0;
 }
 
 /// <summary>Which objects a pass deals with.</summary>
@@ -84,7 +87,8 @@ public enum SyncObjectStage
 
     /// <summary>
     /// Before a destination's tables are created: types and functions only, so computed columns
-    /// that use a function can be made. Nothing is dropped.
+    /// that use a function can be made. Nothing is dropped, except what stops a function being changed:
+    /// the pass after the copy makes that again.
     /// </summary>
     BeforeTables,
 }
@@ -100,14 +104,24 @@ public sealed record SyncObjectPlanRequest
     public required SyncObjectCatalog Source { get; init; }
     public required SyncObjectCatalog Destination { get; init; }
     public IReadOnlyList<SyncObjectRecord> Records { get; init; } = [];
+
+    /// <summary>What the agent made at this destination for other sync groups.</summary>
+    public IReadOnlyList<SyncObjectRecord> OtherRecords { get; init; } = [];
+
+    /// <summary>
+    /// The person said that the destination already has the source's data (a restored backup, say), so
+    /// objects there that are identical to the source's are copies of them.
+    /// </summary>
+    public bool AlreadyInSync { get; init; }
     public SyncObjectStage Stage { get; init; } = SyncObjectStage.All;
 }
 
 /// <summary>
 /// Works out what a destination needs so the objects a sync group copies match the source: what to
 /// create, what changed and is changed with it, and what the agent made earlier that the source no
-/// longer has (or the group no longer takes) and is dropped. Objects the agent didn't make are
-/// never dropped, but a same-named copy is brought in line with the source.
+/// longer has (or the group no longer takes) and is dropped. Objects the agent didn't make are never
+/// changed or dropped, whatever their name: they're reported instead. A copy whose source can't be read
+/// any more stays as it is.
 /// </summary>
 public static partial class SyncObjectPlanner
 {
@@ -124,7 +138,21 @@ public static partial class SyncObjectPlanner
 
     private sealed record Item(SyncObjectStep Step, int Rank);
 
-    public static SyncObjectPlan Plan(SyncObjectPlanRequest request) => new Planner(request).Run();
+    public static SyncObjectPlan Plan(SyncObjectPlanRequest request)
+    {
+        // Something at the destination can be in the way of a change. Then everything is planned again
+        // knowing that: one more object to move aside, or one change less, can matter to other objects.
+        var obstacles = new Obstacles();
+        while (true)
+        {
+            var planner = new Planner(request, obstacles);
+            var plan = planner.Run();
+            if (!planner.FindObstacles())
+            {
+                return plan;
+            }
+        }
+    }
 
     /// <summary>
     /// Before a destination's tables are emptied or recreated for a new copy: drops the foreign keys
@@ -197,6 +225,8 @@ public static partial class SyncObjectPlanner
     private static string DescribeOn(string what, string name, string schema, string table) => $"{what} {name} on {schema}.{table}";
 
     private static string Key(string schema, string name) => $"{schema}\u0001{name}".ToUpperInvariant();
+
+    private static string Key(SyncObjectRecord record) => $"{record.Kind}\u0001{Key(record.Schema, record.Name)}\u0001{record.Parent.ToUpperInvariant()}";
 
     private static string Parent(string schema, string table) => $"{schema}.{table}";
 
@@ -276,7 +306,20 @@ public static partial class SyncObjectPlanner
     private static IEnumerable<string> NamesIn(string? definition) =>
         definition is null ? [] : BracketedName().Matches(definition).Select(m => m.Groups[1].Value.Replace("]]", "]"));
 
-    private sealed class Planner(SyncObjectPlanRequest request)
+    /// <summary>Something at the destination that stops what it uses from being changed or dropped.</summary>
+    private sealed record Blocker(SyncObjectRecord Object, string Description, int Rank, SyncTablePart Part = SyncTablePart.None);
+
+    /// <summary>What earlier rounds of planning found in the way at the destination.</summary>
+    private sealed class Obstacles
+    {
+        /// <summary>Copies to drop and make again around a change, by key.</summary>
+        public Dictionary<string, Blocker> Moved { get; } = [];
+
+        /// <summary>Copies that can't be changed or dropped, by key, with the reason.</summary>
+        public Dictionary<string, string> Stuck { get; } = [];
+    }
+
+    private sealed class Planner(SyncObjectPlanRequest request, Obstacles obstacles)
     {
         private readonly SyncObjectOptions _options = request.Options;
         private readonly SyncObjectCatalog _source = request.Source;
@@ -287,11 +330,17 @@ public static partial class SyncObjectPlanner
         private readonly List<Item> _creates = [];
         private readonly List<SyncObjectIssue> _skipped = [];
         private readonly List<SyncObjectRecord> _wanted = [];
+        private readonly List<SyncObjectRecord> _adopted = [];
+
+        // Still at the source, but they can't be copied now: the copies made earlier stay as they are.
+        private readonly HashSet<string> _kept = [];
         private readonly HashSet<string> _schemas = new(StringComparer.OrdinalIgnoreCase);
 
-        // Modules the destination gets, by key, and the views changed in a way that drops their indexes and triggers.
+        // Modules the destination gets, by key; the views changed in a way that drops their indexes; and those
+        // of them that are dropped and made again, which drops their triggers too.
         private readonly Dictionary<string, SyncModule> _wantedModules = [];
         private readonly HashSet<string> _rebuiltViews = [];
+        private readonly HashSet<string> _remadeViews = [];
         private readonly List<SyncObjectRecord> _altered = [];
 
         private Dictionary<string, SyncTablePlan> _tables = [];
@@ -320,6 +369,7 @@ public static partial class SyncObjectPlanner
                 PlanCheckConstraints();
                 PlanDefaults();
                 PlanTriggers();
+                PutBackOnRebuiltViews();
                 PlanForeignKeys();
             }
 
@@ -329,7 +379,11 @@ public static partial class SyncObjectPlanner
                 PlanRemovals(stale);
             }
 
-            ResolveBlockers();
+            // What's in the way but isn't part of this stage is made again by the pass after the copy.
+            foreach (var blocker in obstacles.Moved.Values.Where(b => !IsDropped(b.Object)))
+            {
+                Drop(blocker.Object, blocker.Description, blocker.Rank, SyncObjectNote.Leave);
+            }
 
             var creates = _creates.Where(c => c.Rank != RankModule).ToList();
             var modules = _creates.Where(c => c.Rank == RankModule).ToList();
@@ -346,6 +400,7 @@ public static partial class SyncObjectPlanner
                 Drops = drops.OrderByDescending(d => d.Rank).Select(d => d.Step).ToList(),
                 Creates = creates.OrderBy(c => c.Rank).Select(c => c.Step).ToList(),
                 Stale = stale,
+                Adopted = _adopted,
                 Skipped = _skipped,
                 Wanted = _wanted.Count,
             };
@@ -353,9 +408,66 @@ public static partial class SyncObjectPlanner
 
         private bool IsOurs(SyncObjectRecord record) => request.Records.Any(record.Matches);
 
+        private bool IsDropped(SyncObjectRecord record) => _drops.Any(d => d.Step.Object.Matches(record));
+
+        private bool IsMoved(SyncObjectRecord record) => obstacles.Moved.ContainsKey(Key(record));
+
         private void Want(SyncObjectRecord record) => _wanted.Add(record);
 
-        private void Create(SyncObjectRecord record, string description, int rank, IReadOnlyList<string> statements, SyncModule? module = null)
+        private void Skip(string description, string reason) => _skipped.Add(new SyncObjectIssue(description, reason));
+
+        /// <summary>
+        /// Whether the object with this name at the destination is a copy, so the agent may change it. The
+        /// destination's own is left alone and reported. An identical one counts as a copy when the agent
+        /// made it for another group, or when the person said the destination already has the source's data:
+        /// then it's noted as the agent's, so later changes follow.
+        /// </summary>
+        private bool IsCopy(SyncObjectRecord record, string description, bool identical)
+        {
+            if (IsOurs(record))
+            {
+                return true;
+            }
+
+            var shared = request.OtherRecords.Any(record.Matches);
+            if (identical && (shared || request.AlreadyInSync))
+            {
+                _adopted.Add(record);
+                return true;
+            }
+
+            Skip(description,
+                shared ? "The Sync Agent already made a different one with this name for another sync group. Drop it there to copy this one."
+                : identical ? "The destination has its own, the same as the source's now, but changes at the source won't reach it. Drop it there to have the Sync Agent copy it."
+                : "The destination has its own with this name, which is left alone. Drop it there to copy this one.");
+            return false;
+        }
+
+        /// <summary>
+        /// The object is still at the source but can't be copied now (it was encrypted or disabled, say): it's
+        /// reported, and a copy made earlier stays as it is.
+        /// </summary>
+        private void Keep(SyncObjectRecord record, string description, string reason)
+        {
+            _kept.Add(Key(record));
+            Skip(description, IsOurs(record) && Find(record).Exists ? $"{reason} The copy at the destination stays as it is." : reason);
+        }
+
+        /// <summary>Whether something at the destination stops this copy being changed; then it's reported and stays as it is.</summary>
+        private bool IsStuck(SyncObjectRecord record, string description)
+        {
+            if (!obstacles.Stuck.TryGetValue(Key(record), out var reason))
+            {
+                return false;
+            }
+
+            _kept.Add(Key(record));
+            Skip(description, reason);
+            return true;
+        }
+
+        private void Create(
+            SyncObjectRecord record, string description, int rank, IReadOnlyList<string> statements, SyncModule? module = null, SyncObjectNote note = SyncObjectNote.Keep)
         {
             if (record.Parent.Length == 0)
             {
@@ -367,6 +479,7 @@ public static partial class SyncObjectPlanner
                 Object = record,
                 Description = description,
                 Statements = statements,
+                Note = note,
                 AnsiNulls = module?.UsesAnsiNulls ?? true,
                 QuotedIdentifier = module?.UsesQuotedIdentifier ?? true,
             }, rank));
@@ -381,6 +494,13 @@ public static partial class SyncObjectPlanner
             }
 
             _drops.Add(new Item(step, rank));
+        }
+
+        /// <summary>Drops a copy and makes it again.</summary>
+        private void Remake(SyncObjectRecord record, string description, int rank, string sql, string? dropStatement = null)
+        {
+            Drop(record, description, rank, SyncObjectNote.Leave, dropStatement);
+            Create(record, description, rank, [sql]);
         }
 
         private (string Schema, string Table)? DestinationOf(string schema, string table) =>
@@ -409,24 +529,32 @@ public static partial class SyncObjectPlanner
             foreach (var type in _source.Types.Where(t => _options.Takes(t.ObjectName)))
             {
                 var description = $"type {type.Schema}.{type.Name}";
+                var record = new SyncObjectRecord(SyncObjectKind.Type, type.Schema, type.Name);
                 if (type.Problem is { } problem)
                 {
-                    _skipped.Add(new SyncObjectIssue(description, problem));
+                    Keep(record, description, problem);
                     continue;
                 }
 
-                var record = new SyncObjectRecord(SyncObjectKind.Type, type.Schema, type.Name);
-                Want(record);
                 var sql = type.CreateSql();
                 if (!destination.TryGetValue(Key(type.Schema, type.Name), out var existing))
                 {
+                    Want(record);
                     Create(record, description, RankType, [sql]);
+                    continue;
                 }
-                else if (existing.CreateSql() != sql && _all)
+
+                var same = existing.CreateSql() == sql;
+                if (!IsCopy(record, description, same) || (!same && IsStuck(record, description)))
+                {
+                    continue;
+                }
+
+                Want(record);
+                if (!same && _all)
                 {
                     // Types can't be changed, only dropped and made again.
-                    Drop(record, description, RankType, SyncObjectNote.Leave);
-                    Create(record, description, RankType, [sql]);
+                    Remake(record, description, RankType, sql);
                 }
             }
         }
@@ -438,21 +566,27 @@ public static partial class SyncObjectPlanner
             {
                 var description = $"sequence {sequence.Schema}.{sequence.Name}";
                 var record = new SyncObjectRecord(SyncObjectKind.Sequence, sequence.Schema, sequence.Name);
-                Want(record);
                 var ranged = request.TwoWay ? RangeStart(sequence) : null;
-                destination.TryGetValue(Key(sequence.Schema, sequence.Name), out var existing);
-                if (existing is null)
+                if (!destination.TryGetValue(Key(sequence.Schema, sequence.Name), out var existing))
                 {
+                    Want(record);
                     Create(record, description, RankSequence, [sequence.CreateSql(ranged ?? sequence.NextValue())]);
                     continue;
                 }
 
-                if (!string.Equals(existing.TypeName, sequence.TypeName, StringComparison.OrdinalIgnoreCase))
+                // Its position doesn't make it a different sequence: the source's moves with every number taken.
+                var sameType = string.Equals(existing.TypeName, sequence.TypeName, StringComparison.OrdinalIgnoreCase);
+                if (!IsCopy(record, description, sameType && existing.Options() == sequence.Options()) || (!sameType && IsStuck(record, description)))
+                {
+                    continue;
+                }
+
+                Want(record);
+                if (!sameType)
                 {
                     // The type can't be changed: make it again, carrying on from where the copy was.
                     var start = ranged is { } r && existing.CurrentValue + sequence.Increment > r ? existing.CurrentValue + sequence.Increment : ranged ?? sequence.NextValue();
-                    Drop(record, description, RankSequence, SyncObjectNote.Leave);
-                    Create(record, description, RankSequence, [sequence.CreateSql(start)]);
+                    Remake(record, description, RankSequence, sequence.CreateSql(start));
                     continue;
                 }
 
@@ -492,15 +626,21 @@ public static partial class SyncObjectPlanner
             {
                 var description = $"synonym {synonym.Schema}.{synonym.Name}";
                 var record = new SyncObjectRecord(SyncObjectKind.Synonym, synonym.Schema, synonym.Name);
-                Want(record);
                 if (!destination.TryGetValue(Key(synonym.Schema, synonym.Name), out var existing))
                 {
+                    Want(record);
                     Create(record, description, RankSynonym, [synonym.CreateSql()]);
+                    continue;
                 }
-                else if (!string.Equals(existing.BaseObject, synonym.BaseObject, StringComparison.Ordinal))
+
+                var same = string.Equals(existing.BaseObject, synonym.BaseObject, StringComparison.Ordinal);
+                if (IsCopy(record, description, same))
                 {
-                    Drop(record, description, RankSynonym, SyncObjectNote.Leave);
-                    Create(record, description, RankSynonym, [synonym.CreateSql()]);
+                    Want(record);
+                    if (!same)
+                    {
+                        Remake(record, description, RankSynonym, synonym.CreateSql());
+                    }
                 }
             }
         }
@@ -516,65 +656,104 @@ public static partial class SyncObjectPlanner
                     continue;
                 }
 
-                var description = Describe(module);
-                if (module.Problem is { } problem)
-                {
-                    _skipped.Add(new SyncObjectIssue(description, problem));
-                    continue;
-                }
-
-                string desired;
-                try
-                {
-                    desired = SyncModuleScript.Build(module, alter: false);
-                }
-                catch (SyncObjectException ex)
-                {
-                    _skipped.Add(new SyncObjectIssue(description, ex.Message));
-                    continue;
-                }
-
                 var key = Key(module.Schema, module.Name);
                 var record = new SyncObjectRecord(module.Kind, module.Schema, module.Name);
-                Want(record);
-                _wantedModules[key] = module;
+                var description = Describe(module);
+                if (!TryBuild(module, record, description, out var desired))
+                {
+                    continue;
+                }
+
                 if (!_destinationModules.TryGetValue(key, out var existing))
                 {
+                    Want(record);
+                    _wantedModules[key] = module;
                     Create(record, description, RankModule, [desired], module);
+                    continue;
                 }
-                else if (existing.TypeCode != module.TypeCode)
+
+                var existingRecord = new SyncObjectRecord(existing.Kind, existing.Schema, existing.Name);
+                if (existing.TypeCode != module.TypeCode)
                 {
                     // ALTER can't turn one kind of module into another (a scalar function into a table-valued one, say).
-                    var existingRecord = new SyncObjectRecord(existing.Kind, existing.Schema, existing.Name);
-                    if (!IsOurs(existingRecord) && !IsOurs(record))
+                    if (!IsOurs(existingRecord))
                     {
-                        _skipped.Add(new SyncObjectIssue(description,
-                            $"The destination has its own {existing.Kind.DisplayName()} with this name. Drop it there to copy this one."));
-                        _wanted.Remove(record);
-                        _wantedModules.Remove(key);
-                        continue;
+                        Skip(description, $"The destination has its own {existing.Kind.DisplayName()} with this name. Drop it there to copy this one.");
                     }
-
-                    if (_all)
+                    else if (!IsStuck(existingRecord, description))
                     {
-                        Drop(existingRecord, Describe(existing), RankModule, existing.Kind == module.Kind ? SyncObjectNote.Leave : SyncObjectNote.Forget);
-                        Create(record, description, RankModule, [desired], module);
-                        if (module.Kind == SyncObjectKind.View || existing.Kind == SyncObjectKind.View)
+                        Want(record);
+                        _wantedModules[key] = module;
+                        if (_all)
                         {
-                            _rebuiltViews.Add(key);
+                            RemakeModule(existingRecord, Describe(existing), record, module, desired);
                         }
                     }
+
+                    continue;
                 }
-                else if (SyncModuleScript.Normalize(existing.Definition, existing.UsesQuotedIdentifier) != desired ||
-                         existing.UsesAnsiNulls != module.UsesAnsiNulls || existing.UsesQuotedIdentifier != module.UsesQuotedIdentifier)
+
+                var same = SameModule(existing, module, desired);
+                if (!IsCopy(record, description, same || SameModule(existing, module, SyncModuleScript.Normalize(module.Definition, module.UsesQuotedIdentifier))) ||
+                    (!same && IsStuck(record, description)))
+                {
+                    continue;
+                }
+
+                Want(record);
+                _wantedModules[key] = module;
+                if (IsMoved(record))
+                {
+                    RemakeModule(record, description, record, module, desired);
+                }
+                else if (!same)
                 {
                     Create(record, description, RankModule, [SyncModuleScript.Build(module, alter: true)], module);
                     _altered.Add(record);
                     if (module.Kind == SyncObjectKind.View)
                     {
-                        _rebuiltViews.Add(key); // ALTER VIEW drops the view's indexes.
+                        _rebuiltViews.Add(key); // ALTER VIEW drops the view's indexes, but not its triggers.
                     }
                 }
+            }
+        }
+
+        /// <summary>The statement that makes a module's copy, or false when it can't be copied, which is reported.</summary>
+        private bool TryBuild(
+            SyncModule module, SyncObjectRecord record, string description, out string sql, string? triggerSchema = null, string? triggerTable = null, bool guard = false)
+        {
+            sql = string.Empty;
+            var problem = module.Problem;
+            if (problem is null)
+            {
+                try
+                {
+                    sql = SyncModuleScript.Build(module, alter: false, triggerSchema, triggerTable, guard);
+                    return true;
+                }
+                catch (SyncObjectException ex)
+                {
+                    problem = ex.Message;
+                }
+            }
+
+            Keep(record, description, problem);
+            return false;
+        }
+
+        private static bool SameModule(SyncModule existing, SyncModule source, string? text) =>
+            text is not null && SyncModuleScript.Normalize(existing.Definition, existing.UsesQuotedIdentifier) == text &&
+            existing.UsesAnsiNulls == source.UsesAnsiNulls && existing.UsesQuotedIdentifier == source.UsesQuotedIdentifier;
+
+        private void RemakeModule(SyncObjectRecord existing, string existingDescription, SyncObjectRecord record, SyncModule module, string sql)
+        {
+            Drop(existing, existingDescription, RankModule, existing.Kind == record.Kind ? SyncObjectNote.Leave : SyncObjectNote.Forget);
+            Create(record, Describe(module), RankModule, [sql], module);
+            if (record.Kind == SyncObjectKind.View && existing.Kind == SyncObjectKind.View)
+            {
+                // Dropping a view drops its indexes and triggers.
+                _rebuiltViews.Add(Key(module.Schema, module.Name));
+                _remadeViews.Add(Key(module.Schema, module.Name));
             }
         }
 
@@ -620,13 +799,15 @@ public static partial class SyncObjectPlanner
                 var target = DestinationOf(index.TableSchema, index.TableName) ?? (onView ? (index.TableSchema, index.TableName) : null);
                 if (target is not { } t)
                 {
+                    KeepOnKeptView(SyncObjectKind.Index, index.Name, index.TableSchema, index.TableName);
                     continue;
                 }
 
                 var description = DescribeOn("index", index.Name, t.Schema, t.Table);
+                var record = new SyncObjectRecord(SyncObjectKind.Index, t.Schema, index.Name, Parent(t.Schema, t.Table));
                 if (index.Problem is { } problem)
                 {
-                    _skipped.Add(new SyncObjectIssue(description, problem));
+                    Keep(record, description, problem);
                     continue;
                 }
 
@@ -637,20 +818,72 @@ public static partial class SyncObjectPlanner
                     continue;
                 }
 
-                var record = new SyncObjectRecord(SyncObjectKind.Index, t.Schema, index.Name, Parent(t.Schema, t.Table));
-                Want(record);
                 var sql = (index with { TableSchema = t.Schema, TableName = t.Table }).CreateSql();
                 destination.TryGetValue($"{Key(t.Schema, t.Table)}\u0001{index.Name.ToUpperInvariant()}", out var existing);
+                var same = existing?.CreateSql() == sql;
+                if (existing is not null && !IsCopy(record, description, same))
+                {
+                    continue;
+                }
+
+                Want(record);
                 if (existing is null || (onView && _rebuiltViews.Contains(Key(t.Schema, t.Table))))
                 {
                     Create(record, description, RankIndex, [sql]);
                 }
-                else if (existing.CreateSql() != sql)
+                else if (!same)
                 {
-                    Drop(record, description, RankIndex, SyncObjectNote.Leave, existing.DropSql());
-                    Create(record, description, RankIndex, [sql]);
+                    Remake(record, description, RankIndex, sql, existing.DropSql());
                 }
             }
+        }
+
+        /// <summary>An index or trigger of a view whose copy stays as it is stays too.</summary>
+        private void KeepOnKeptView(SyncObjectKind kind, string name, string viewSchema, string viewName)
+        {
+            if (_kept.Contains(Key(new SyncObjectRecord(SyncObjectKind.View, viewSchema, viewName))))
+            {
+                _kept.Add(Key(new SyncObjectRecord(kind, viewSchema, name, Parent(viewSchema, viewName))));
+            }
+        }
+
+        /// <summary>
+        /// Changing a view at the destination drops its indexes, and making it again its triggers. The ones the
+        /// source has are planned with the others; the destination's own, and copies that stay as they are, are
+        /// put back from the destination's definitions.
+        /// </summary>
+        private void PutBackOnRebuiltViews()
+        {
+            foreach (var index in _destination.Indexes.Where(i => _rebuiltViews.Contains(Key(i.TableSchema, i.TableName))))
+            {
+                var record = new SyncObjectRecord(SyncObjectKind.Index, index.TableSchema, index.Name, Parent(index.TableSchema, index.TableName));
+                if (GoesWithItsView(record))
+                {
+                    Create(record, DescribeOn("index", index.Name, index.TableSchema, index.TableName), RankIndex, [index.CreateSql()], note: SyncObjectNote.Leave);
+                }
+            }
+
+            foreach (var trigger in _destinationTriggers.Values.Where(t => _remadeViews.Contains(Key(t.ParentSchema ?? "", t.ParentName ?? ""))))
+            {
+                var record = new SyncObjectRecord(SyncObjectKind.Trigger, trigger.Schema, trigger.Name, Parent(trigger.ParentSchema!, trigger.ParentName!));
+                if (!GoesWithItsView(record))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var create = SyncModuleScript.Build(trigger, alter: false);
+                    var off = $"DISABLE TRIGGER {Table(trigger.Schema, trigger.Name)} ON {Table(trigger.ParentSchema!, trigger.ParentName!)};";
+                    Create(record, Describe(trigger), RankTrigger, trigger.IsDisabled ? [create, off] : [create], trigger, SyncObjectNote.Leave);
+                }
+                catch (SyncObjectException ex)
+                {
+                    Skip(Describe(trigger), $"Its view had to be made again at the destination, which drops the trigger, and it couldn't be put back: {ex.Message}");
+                }
+            }
+
+            bool GoesWithItsView(SyncObjectRecord record) => !_wanted.Any(record.Matches) && (!IsOurs(record) || _kept.Contains(Key(record)));
         }
 
         private void PlanCheckConstraints()
@@ -672,24 +905,35 @@ public static partial class SyncObjectPlanner
 
                 var (schema, table) = DestinationOf(check.TableSchema, check.TableName)!.Value;
                 var description = DescribeOn("check constraint", check.Name, schema, table);
+                var record = new SyncObjectRecord(SyncObjectKind.CheckConstraint, schema, check.Name, Parent(schema, table));
+                if (check.Problem is { } problem)
+                {
+                    Keep(record, description, problem);
+                    continue;
+                }
+
                 if (Missing(plan, NamesIn(check.Definition)) is { Count: > 0 } missing)
                 {
                     _skipped.Add(new SyncObjectIssue(description, NotSynced(missing)));
                     continue;
                 }
 
-                var record = new SyncObjectRecord(SyncObjectKind.CheckConstraint, schema, check.Name, Parent(schema, table));
-                Want(record);
                 var sql = (check with { TableSchema = schema, TableName = table }).CreateSql();
-                destination.TryGetValue($"{Key(schema, table)}\u0001{check.Name.ToUpperInvariant()}", out var existing);
-                if (existing is null)
+                if (!destination.TryGetValue($"{Key(schema, table)}\u0001{check.Name.ToUpperInvariant()}", out var existing))
                 {
+                    Want(record);
                     Create(record, description, RankCheck, [sql]);
+                    continue;
                 }
-                else if (existing.CreateSql() != sql)
+
+                var same = existing.CreateSql() == sql;
+                if (IsCopy(record, description, same))
                 {
-                    Drop(record, description, RankCheck, SyncObjectNote.Leave);
-                    Create(record, description, RankCheck, [sql]);
+                    Want(record);
+                    if (!same || IsMoved(record))
+                    {
+                        Remake(record, description, RankCheck, sql);
+                    }
                 }
             }
         }
@@ -712,17 +956,25 @@ public static partial class SyncObjectPlanner
                 var (schema, table) = DestinationOf(@default.TableSchema, @default.TableName)!.Value;
                 var description = $"default of {schema}.{table}.{@default.Column}";
                 var record = new SyncObjectRecord(SyncObjectKind.Default, schema, @default.Name, Parent(schema, table));
-                Want(record);
                 var sql = (@default with { TableSchema = schema, TableName = table }).CreateSql();
-                destination.TryGetValue($"{Key(schema, table)}\u0001{@default.Column.ToUpperInvariant()}", out var existing);
-                if (existing is null)
+                if (!destination.TryGetValue($"{Key(schema, table)}\u0001{@default.Column.ToUpperInvariant()}", out var existing))
                 {
+                    Want(record);
                     Create(record, description, RankDefault, [sql]);
+                    continue;
                 }
-                else if (existing.Definition != @default.Definition)
+
+                // A column has one default, whatever its name.
+                var existingRecord = record with { Name = existing.Name };
+                var same = existing.Definition == @default.Definition && existingRecord.Matches(record);
+                if (IsCopy(existingRecord, description, same))
                 {
-                    Drop(record with { Name = existing.Name }, description, RankDefault, SyncObjectNote.Forget);
-                    Create(record, description, RankDefault, [sql]);
+                    Want(record);
+                    if (!same || IsMoved(existingRecord))
+                    {
+                        Drop(existingRecord, description, RankDefault, SyncObjectNote.Forget);
+                        Create(record, description, RankDefault, [sql]);
+                    }
                 }
             }
         }
@@ -740,16 +992,12 @@ public static partial class SyncObjectPlanner
                 var target = DestinationOf(trigger.ParentSchema!, trigger.ParentName!) ?? (onView ? (trigger.ParentSchema!, trigger.ParentName!) : null);
                 if (target is not { } t)
                 {
+                    KeepOnKeptView(SyncObjectKind.Trigger, trigger.Name, trigger.ParentSchema!, trigger.ParentName!);
                     continue;
                 }
 
                 var description = $"trigger {t.Schema}.{trigger.Name} on {t.Schema}.{t.Table}";
-                if (trigger.Problem is { } problem)
-                {
-                    _skipped.Add(new SyncObjectIssue(description, problem));
-                    continue;
-                }
-
+                var record = new SyncObjectRecord(SyncObjectKind.Trigger, t.Schema, trigger.Name, Parent(t.Schema, t.Table));
                 if (request.TwoWay && trigger.IsInsteadOf && !onView)
                 {
                     _skipped.Add(new SyncObjectIssue(description,
@@ -760,46 +1008,54 @@ public static partial class SyncObjectPlanner
                 // One-way copies get triggers switched off: what they do arrives with the synced rows.
                 var enabled = request.TwoWay && !trigger.IsDisabled;
                 var guard = request.TwoWay && !onView;
-                string desired;
-                try
+                if (!TryBuild(trigger, record, description, out var desired, t.Schema, t.Table, guard))
                 {
-                    desired = SyncModuleScript.Build(trigger, alter: false, t.Schema, t.Table, guard);
-                }
-                catch (SyncObjectException ex)
-                {
-                    _skipped.Add(new SyncObjectIssue(description, ex.Message));
                     continue;
                 }
 
-                var record = new SyncObjectRecord(SyncObjectKind.Trigger, t.Schema, trigger.Name, Parent(t.Schema, t.Table));
-                Want(record);
                 var table = Table(t.Schema, t.Table);
                 var name = Table(t.Schema, trigger.Name);
                 var switchOff = $"DISABLE TRIGGER {name} ON {table};";
                 var switchOn = $"ENABLE TRIGGER {name} ON {table};";
-                _destinationTriggers.TryGetValue(Key(t.Schema, trigger.Name), out var existing);
-                var rebuilt = onView && _rebuiltViews.Contains(Key(t.Schema, t.Table));
-                if (existing is null || rebuilt)
+                if (!_destinationTriggers.TryGetValue(Key(t.Schema, trigger.Name), out var existing))
                 {
+                    Want(record);
                     Create(record, description, RankTrigger, enabled ? [desired] : [desired, switchOff], trigger);
+                    continue;
                 }
-                else if (!string.Equals(existing.ParentSchema, t.Schema, StringComparison.OrdinalIgnoreCase) ||
+
+                if (!string.Equals(existing.ParentSchema, t.Schema, StringComparison.OrdinalIgnoreCase) ||
                          !string.Equals(existing.ParentName, t.Table, StringComparison.OrdinalIgnoreCase))
                 {
                     var existingRecord = new SyncObjectRecord(SyncObjectKind.Trigger, existing.Schema, existing.Name, Parent(existing.ParentSchema ?? existing.Schema, existing.ParentName ?? ""));
                     if (!IsOurs(existingRecord))
                     {
-                        _skipped.Add(new SyncObjectIssue(description,
-                            $"The destination has its own trigger with this name, on {existing.ParentSchema}.{existing.ParentName}."));
-                        _wanted.Remove(record);
+                        Skip(description,
+                            $"The destination has its own trigger with this name, on {existing.ParentSchema}.{existing.ParentName}. Drop it there to copy this one.");
                         continue;
                     }
 
+                    Want(record);
                     Drop(existingRecord, Describe(existing), RankTrigger, SyncObjectNote.Forget);
                     Create(record, description, RankTrigger, enabled ? [desired] : [desired, switchOff], trigger);
+                    continue;
                 }
-                else if (SyncModuleScript.Normalize(existing.Definition, existing.UsesQuotedIdentifier) != desired ||
-                         existing.UsesAnsiNulls != trigger.UsesAnsiNulls || existing.UsesQuotedIdentifier != trigger.UsesQuotedIdentifier)
+
+                // Identical to the source's, or already as the copy should be.
+                var same = SameModule(existing, trigger, desired);
+                var identical = (same || SameModule(existing, trigger, SyncModuleScript.Normalize(trigger.Definition, trigger.UsesQuotedIdentifier))) &&
+                                (existing.IsDisabled == trigger.IsDisabled || existing.IsDisabled != enabled);
+                if (!IsCopy(record, description, identical))
+                {
+                    continue;
+                }
+
+                Want(record);
+                if (onView && _remadeViews.Contains(Key(t.Schema, t.Table)))
+                {
+                    Create(record, description, RankTrigger, enabled ? [desired] : [desired, switchOff], trigger);
+                }
+                else if (!same)
                 {
                     // ALTER TRIGGER keeps a trigger switched off, so it's switched on again when it should be.
                     var alter = SyncModuleScript.Build(trigger, alter: true, t.Schema, t.Table, guard);
@@ -848,39 +1104,47 @@ public static partial class SyncObjectPlanner
                 }
 
                 var record = new SyncObjectRecord(SyncObjectKind.ForeignKey, schema, fk.Name, Parent(schema, table));
-                Want(record);
                 var sql = (fk with { TableSchema = schema, TableName = table, ReferencedSchema = referencedSchema, ReferencedTable = referencedTable }).CreateSql();
-                destination.TryGetValue($"{Key(schema, table)}\u0001{fk.Name.ToUpperInvariant()}", out var existing);
-                if (existing is null)
+                if (!destination.TryGetValue($"{Key(schema, table)}\u0001{fk.Name.ToUpperInvariant()}", out var existing))
                 {
+                    Want(record);
                     Create(record, description, RankForeignKey, [sql]);
+                    continue;
                 }
-                else if (existing.CreateSql() != sql)
+
+                var same = existing.CreateSql() == sql;
+                if (IsCopy(record, description, same))
                 {
-                    Drop(record, description, RankForeignKey, SyncObjectNote.Leave);
-                    Create(record, description, RankForeignKey, [sql]);
+                    Want(record);
+                    if (!same)
+                    {
+                        Remake(record, description, RankForeignKey, sql);
+                    }
                 }
             }
         }
 
-        /// <summary>Drops what the agent made that's no longer wanted, and forgets notes about objects that are gone.</summary>
+        /// <summary>
+        /// Drops what the agent made that the source no longer has or the group no longer takes, and forgets
+        /// notes about objects that are gone.
+        /// </summary>
         private void PlanRemovals(List<SyncObjectRecord> stale)
         {
             foreach (var record in request.Records)
             {
-                if (_wanted.Any(record.Matches) || _drops.Any(d => d.Step.Object.Matches(record)))
+                if (_wanted.Any(record.Matches) || IsDropped(record))
                 {
                     continue;
                 }
 
                 var (exists, description, rank, statement) = Find(record);
-                if (exists)
-                {
-                    Drop(record, description, rank, SyncObjectNote.Forget, statement);
-                }
-                else
+                if (!exists)
                 {
                     stale.Add(record);
+                }
+                else if (!_kept.Contains(Key(record)) && !IsStuck(record, description))
+                {
+                    Drop(record, description, rank, SyncObjectNote.Forget, statement);
                 }
             }
         }
@@ -919,120 +1183,151 @@ public static partial class SyncObjectPlanner
         }
 
         /// <summary>
-        /// Schema-bound views and functions at the destination stop what they use from being changed
-        /// or dropped, and anything that uses a type stops it being dropped. Those the destination gets
-        /// from the source anyway are dropped first and made again; any other means the change can't be made.
+        /// Looks for what stops the planned changes at the destination: schema-bound views and functions, check
+        /// constraints, defaults and computed columns that use a function or sequence, and anything that uses a
+        /// type. Copies the agent made are dropped first and made again; anything else means the change can't be
+        /// made. Returns true when it found something the plan doesn't take into account yet.
         /// </summary>
-        private void ResolveBlockers()
+        public bool FindObstacles()
         {
-            var changed = _drops.Where(d => d.Rank is RankModule or RankType)
+            // The blockers of a moved copy are among those of the change it's moved for.
+            var targets = _drops.Where(d => d.Rank is RankModule or RankType or RankSequence)
                 .Select(d => d.Step.Object)
+                .Where(o => !IsMoved(o))
                 .Concat(_altered)
                 .ToList();
-            if (changed.Count == 0)
+            var moved = new List<Blocker>();
+            var stuck = false;
+            foreach (var target in targets)
             {
-                return;
+                var comesBack = _altered.Any(target.Matches) || _creates.Any(c => c.Step.Object.Matches(target));
+                var blockers = Blockers(target);
+                if (blockers.FirstOrDefault(b => !CanMove(b)) is { } foreign)
+                {
+                    stuck |= obstacles.Stuck.TryAdd(Key(target), WhyStuck(target, foreign, comesBack));
+                }
+                else if (!comesBack && blockers.FirstOrDefault(b => StillUses(b, target)) is { } user)
+                {
+                    stuck |= obstacles.Stuck.TryAdd(Key(target), $"It's no longer copied, but {user.Description} still uses it, so it stays at the destination.");
+                }
+                else
+                {
+                    moved.AddRange(blockers.Where(b => !IsDropped(b.Object)));
+                }
             }
 
-            var handled = new HashSet<string>();
-            foreach (var target in changed)
+            if (stuck)
             {
-                var blockers = Blockers(target);
-                var foreign = blockers.FirstOrDefault(b => !_wantedModules.ContainsKey(Key(b.Schema, b.Name)) && !IsOurs(new SyncObjectRecord(b.Kind, b.Schema, b.Name)));
-                if (foreign is not null)
+                // Fewer changes than planned: what's in the way of the remaining ones is found again.
+                obstacles.Moved.Clear();
+                return true;
+            }
+
+            foreach (var blocker in moved)
+            {
+                obstacles.Moved[Key(blocker.Object)] = blocker;
+            }
+
+            return moved.Count > 0;
+        }
+
+        /// <summary>Whether the agent made something that's in the way, and can make it again.</summary>
+        private bool CanMove(Blocker blocker) =>
+            blocker.Part is SyncTablePart.None or SyncTablePart.CheckConstraint or SyncTablePart.Default &&
+            (IsOurs(blocker.Object) || _adopted.Any(blocker.Object.Matches)) && !_kept.Contains(Key(blocker.Object));
+
+        /// <summary>Whether something the destination gets uses <paramref name="target"/> at the source too.</summary>
+        private bool StillUses(Blocker blocker, SyncObjectRecord target)
+        {
+            if (!_wanted.Any(blocker.Object.Matches))
+            {
+                return false;
+            }
+
+            return _source.Dependencies.Any(d =>
+                d.Uses(target.Schema, target.Name) && d.UsesType == (target.Kind == SyncObjectKind.Type) && d.Part == blocker.Part &&
+                (d.Part == SyncTablePart.None
+                    ? d.IsOn(blocker.Object.Schema, blocker.Object.Name)
+                    : string.Equals(d.PartName, blocker.Object.Name, StringComparison.OrdinalIgnoreCase) &&
+                      DestinationOf(d.Schema, d.Name) is { } table && string.Equals(Parent(table.Schema, table.Table), blocker.Object.Parent, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        private string WhyStuck(SyncObjectRecord target, Blocker blocker, bool comesBack)
+        {
+            var what = target.Kind.DisplayName();
+            var start = $"It can't be {(comesBack ? "changed" : "dropped")} at the destination: ";
+            if (_kept.Contains(Key(blocker.Object)))
+            {
+                return $"{start}{blocker.Description} depends on it and can't be made again now.";
+            }
+
+            // Computed columns and plain defaults come with the table, so the agent has no say over them here.
+            if (blocker.Part == SyncTablePart.ComputedColumn || (blocker.Part == SyncTablePart.Default && target.Kind != SyncObjectKind.Sequence))
+            {
+                var part = blocker.Part == SyncTablePart.Default ? "default" : "column";
+                return $"{start}{blocker.Description} depends on it. " +
+                       (comesBack ? $"Make the change there by hand: drop the {part}, change the {what}, then add the {part} again." : $"Drop the {part} there to let it go.");
+            }
+
+            if (blocker.Part == SyncTablePart.Column)
+            {
+                return $"{start}{blocker.Description} depends on it. Give the column another type there first.";
+            }
+
+            var user = request.OtherRecords.Any(blocker.Object.Matches)
+                ? $"{blocker.Description}, made for another sync group,"
+                : $"the destination's own {blocker.Description}";
+            return $"{start}{user} depends on it. Drop that there to let the {what} be {(comesBack ? "changed" : "dropped")}.";
+        }
+
+        /// <summary>What stops <paramref name="target"/> being changed or dropped at the destination, and what stops that in turn.</summary>
+        private List<Blocker> Blockers(SyncObjectRecord target)
+        {
+            var result = new List<Blocker>();
+            var seen = new HashSet<string> { Key(target) };
+            var queue = new Queue<SyncObjectRecord>([target]);
+            while (queue.TryDequeue(out var used))
+            {
+                var isType = used.Kind == SyncObjectKind.Type;
+                foreach (var dependency in _destination.Dependencies.Where(d => d.Uses(used.Schema, used.Name) && d.UsesType == isType))
                 {
-                    var description = target.Kind == SyncObjectKind.Type ? $"type {target.Schema}.{target.Name}" : $"{target.Kind.DisplayName()} {target.Schema}.{target.Name}";
-                    _skipped.Add(new SyncObjectIssue(description,
-                        $"It can't be changed at the destination: the destination's own {Describe(foreign)} depends on it."));
-                    _drops.RemoveAll(d => d.Step.Object.Matches(target));
-                    _creates.RemoveAll(c => c.Step.Object.Matches(target));
-                    continue;
-                }
-
-                foreach (var blocker in blockers)
-                {
-                    var key = Key(blocker.Schema, blocker.Name);
-                    if (!handled.Add(key))
+                    if (dependency.Part != SyncTablePart.None)
                     {
-                        continue;
-                    }
-
-                    var record = new SyncObjectRecord(blocker.Kind, blocker.Schema, blocker.Name);
-                    if (!_drops.Any(d => d.Step.Object.Matches(record)))
-                    {
-                        Drop(record, Describe(blocker), RankModule, _wantedModules.ContainsKey(key) ? SyncObjectNote.Leave : SyncObjectNote.Forget);
-                    }
-
-                    if (_wantedModules.TryGetValue(key, out var wanted))
-                    {
-                        _creates.RemoveAll(c => c.Step.Object.Matches(record));
-                        Create(record, Describe(wanted), RankModule, [SyncModuleScript.Build(wanted, alter: false)], wanted);
-                        if (wanted.Kind == SyncObjectKind.View)
+                        var part = OnTable(dependency);
+                        if (seen.Add($"{part.Part}\u0001{Key(part.Object)}"))
                         {
-                            _rebuiltViews.Add(key);
+                            result.Add(part);
+                        }
+                    }
+                    else if (_destinationModules.TryGetValue(Key(dependency.Schema, dependency.Name), out var module) && (isType || module.IsSchemaBound))
+                    {
+                        var record = new SyncObjectRecord(module.Kind, module.Schema, module.Name);
+                        if (seen.Add(Key(record)))
+                        {
+                            result.Add(new Blocker(record, Describe(module), RankModule));
+                            queue.Enqueue(record);
                         }
                     }
                 }
             }
 
-            if (_rebuiltViews.Count > 0 && _all)
-            {
-                // Dropping or altering a view drops its indexes (and dropping it, its triggers): make them again.
-                RecreateOnRebuiltViews();
-            }
-        }
-
-        private void RecreateOnRebuiltViews()
-        {
-            foreach (var item in _wanted.ToList())
-            {
-                if (item.Kind is not (SyncObjectKind.Index or SyncObjectKind.Trigger) ||
-                    !_rebuiltViews.Contains(Key(item.Schema, item.Parent.Length > item.Schema.Length ? item.Parent[(item.Schema.Length + 1)..] : "")) ||
-                    _creates.Any(c => c.Step.Object.Matches(item)))
-                {
-                    continue;
-                }
-
-                if (item.Kind == SyncObjectKind.Index &&
-                    _source.Indexes.FirstOrDefault(i => string.Equals(i.Name, item.Name, StringComparison.OrdinalIgnoreCase) &&
-                                                        Key(i.TableSchema, i.TableName) == Key(item.Schema, item.Parent[(item.Schema.Length + 1)..])) is { } index)
-                {
-                    _drops.RemoveAll(d => d.Step.Object.Matches(item));
-                    Create(item, DescribeOn("index", index.Name, index.TableSchema, index.TableName), RankIndex, [index.CreateSql()]);
-                }
-                else if (item.Kind == SyncObjectKind.Trigger &&
-                         _source.Modules.FirstOrDefault(m => m.Kind == SyncObjectKind.Trigger && string.Equals(m.Name, item.Name, StringComparison.OrdinalIgnoreCase) &&
-                                                             Key(m.Schema, m.Name) == Key(item.Schema, item.Name)) is { } trigger)
-                {
-                    var sql = SyncModuleScript.Build(trigger, alter: false);
-                    var off = $"DISABLE TRIGGER {Table(trigger.Schema, trigger.Name)} ON {Table(trigger.ParentSchema ?? trigger.Schema, trigger.ParentName ?? "")};";
-                    Create(item, Describe(trigger), RankTrigger, request.TwoWay && !trigger.IsDisabled ? [sql] : [sql, off], trigger);
-                }
-            }
-        }
-
-        /// <summary>The destination's modules that stop <paramref name="target"/> being changed, and those that stop them.</summary>
-        private List<SyncModule> Blockers(SyncObjectRecord target)
-        {
-            var result = new List<SyncModule>();
-            var seen = new HashSet<string> { Key(target.Schema, target.Name) };
-            var queue = new Queue<(string Schema, string Name, bool IsType)>();
-            queue.Enqueue((target.Schema, target.Name, target.Kind == SyncObjectKind.Type));
-            while (queue.Count > 0)
-            {
-                var (schema, name, isType) = queue.Dequeue();
-                foreach (var dependency in _destination.Dependencies.Where(d => d.Uses(schema, name)))
-                {
-                    var key = Key(dependency.Schema, dependency.Name);
-                    if (_destinationModules.TryGetValue(key, out var module) && (isType || module.IsSchemaBound) && seen.Add(key))
-                    {
-                        result.Add(module);
-                        queue.Enqueue((module.Schema, module.Name, false));
-                    }
-                }
-            }
-
             return result;
+        }
+
+        /// <summary>The constraint, default or column of a table that uses something.</summary>
+        private static Blocker OnTable(SyncDependency dependency)
+        {
+            var (schema, table, name) = (dependency.Schema, dependency.Name, dependency.PartName);
+            var isCheck = dependency.Part == SyncTablePart.CheckConstraint;
+            var record = new SyncObjectRecord(isCheck ? SyncObjectKind.CheckConstraint : SyncObjectKind.Default, schema, name, Parent(schema, table));
+            var description = dependency.Part switch
+            {
+                SyncTablePart.CheckConstraint => DescribeOn("check constraint", name, schema, table),
+                SyncTablePart.Default => DescribeOn("default", name, schema, table),
+                SyncTablePart.ComputedColumn => DescribeOn("computed column", name, schema, table),
+                _ => DescribeOn("column", name, schema, table),
+            };
+            return new Blocker(record, description, isCheck ? RankCheck : RankDefault, dependency.Part);
         }
     }
 }

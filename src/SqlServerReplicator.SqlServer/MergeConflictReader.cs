@@ -15,6 +15,7 @@ public sealed class MergeConflictReader(ISqlConnectionFactory connections)
     {
         await using var connection = connections.Create(server, database);
         await connection.OpenAsync(cancellationToken);
+        var clock = await ServerClock.ReadAsync(connection, cancellationToken);
         await using var command = new SqlCommand(
             """
             IF OBJECT_ID(N'dbo.MSmerge_conflicts_info', N'U') IS NOT NULL
@@ -44,7 +45,7 @@ public sealed class MergeConflictReader(ISqlConnectionFactory connections)
                 OriginDatasourceId: row.Value("origin_datasource_id") as Guid?,
                 ConflictType: row.Int("conflict_type") ?? 0,
                 Reason: row.String("reason_text"),
-                Time: row.DateTime("MSrepl_create_time")));
+                Time: clock.At(row.DateTime("MSrepl_create_time"))));
         }
 
         return conflicts;
@@ -62,20 +63,17 @@ public sealed class MergeConflictReader(ISqlConnectionFactory connections)
             ?? throw new InvalidOperationException($"{conflict.QualifiedTable} has no ROWGUIDCOL column, so it isn't a merge article any more.");
         var sourceName = $"{TSql.QuoteName(conflict.SourceSchema)}.{TSql.QuoteName(conflict.SourceTable)}";
         var winning = await ReadRowAsync(connection,
-            $"SELECT TOP (1) * FROM {sourceName} WHERE {TSql.QuoteName(rowGuidColumn)} = @rowguid;", conflict, cancellationToken);
+            $"SELECT TOP (1) {SelectList(source)} FROM {sourceName} WHERE {TSql.QuoteName(rowGuidColumn)} = @rowguid;", conflict, cancellationToken);
 
         Dictionary<string, string?>? losing = null;
         var conflictColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (conflict.ConflictTable is { } conflictTable &&
             await ScalarAsync(connection, "SELECT OBJECT_ID(@name, N'U');", cancellationToken, ("@name", $"dbo.{TSql.QuoteName(conflictTable)}")) is not null)
         {
-            foreach (var column in await GetColumnsAsync(connection, "dbo", conflictTable, cancellationToken))
-            {
-                conflictColumns.Add(column.Name);
-            }
-
+            var stored = await GetColumnsAsync(connection, "dbo", conflictTable, cancellationToken);
+            conflictColumns.UnionWith(stored.Select(c => c.Name));
             losing = await ReadRowAsync(connection,
-                $"SELECT TOP (1) * FROM dbo.{TSql.QuoteName(conflictTable)} WHERE {TSql.QuoteName(rowGuidColumn)} = @rowguid" +
+                $"SELECT TOP (1) {SelectList(stored)} FROM dbo.{TSql.QuoteName(conflictTable)} WHERE {TSql.QuoteName(rowGuidColumn)} = @rowguid" +
                 (conflict.OriginDatasourceId is null ? ";" : " AND origin_datasource_id = @origin;"),
                 conflict, cancellationToken);
         }
@@ -89,15 +87,30 @@ public sealed class MergeConflictReader(ISqlConnectionFactory connections)
         return new MergeConflictDetail(conflict, rowGuidColumn, winning is not null, losing is not null, columns);
     }
 
-    private sealed record SourceColumn(string Name, bool IsRowGuid, bool IsIdentity, bool IsComputed, bool IsRowVersion);
+    private sealed record SourceColumn(string Name, bool IsRowGuid, bool IsIdentity, bool IsComputed, bool IsRowVersion, bool IsClrType, bool IsSystemType);
+
+    /// <summary>
+    /// The columns as this app can read them. Values of CLR types arrive as .NET objects that need the type's assembly,
+    /// which isn't here. SQL Server's own ones (geography, geometry, hierarchyid) become their text, such as
+    /// "POINT (4.9 52.4)"; types from a database's own assembly their bytes, which don't need that assembly to run.
+    /// </summary>
+    private static string SelectList(IEnumerable<SourceColumn> columns) => string.Join(", ", columns.Select(c =>
+    {
+        var name = TSql.QuoteName(c.Name);
+        return !c.IsClrType ? name
+            : c.IsSystemType ? $"CONVERT(nvarchar(max), {name}.ToString()) AS {name}"
+            : $"CONVERT(varbinary(max), {name}) AS {name}";
+    }));
 
     private static async Task<IReadOnlyList<SourceColumn>> GetColumnsAsync(SqlConnection connection, string schema, string table, CancellationToken cancellationToken)
     {
         await using var command = new SqlCommand(
             """
             SELECT c.name, c.is_rowguidcol, c.is_identity, c.is_computed,
-                   CAST(CASE WHEN c.system_type_id = 189 THEN 1 ELSE 0 END AS bit) AS is_rowversion
+                   CAST(CASE WHEN c.system_type_id = 189 THEN 1 ELSE 0 END AS bit) AS is_rowversion,
+                   t.is_assembly_type, CAST(CASE WHEN t.is_user_defined = 0 THEN 1 ELSE 0 END AS bit) AS is_system_type
             FROM sys.columns AS c
+            JOIN sys.types AS t ON t.user_type_id = c.user_type_id
             WHERE c.object_id = OBJECT_ID(QUOTENAME(@schema) + N'.' + QUOTENAME(@table))
             ORDER BY c.column_id;
             """, connection);
@@ -108,7 +121,8 @@ public sealed class MergeConflictReader(ISqlConnectionFactory connections)
         while (await reader.ReadAsync(cancellationToken))
         {
             var row = new ColumnMap(reader);
-            columns.Add(new SourceColumn(row.String("name")!, row.Bool("is_rowguidcol"), row.Bool("is_identity"), row.Bool("is_computed"), row.Bool("is_rowversion")));
+            columns.Add(new SourceColumn(row.String("name")!, row.Bool("is_rowguidcol"), row.Bool("is_identity"), row.Bool("is_computed"), row.Bool("is_rowversion"),
+                row.Bool("is_assembly_type"), row.Bool("is_system_type")));
         }
 
         return columns;

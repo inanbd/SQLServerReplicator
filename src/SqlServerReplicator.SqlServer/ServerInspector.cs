@@ -191,29 +191,32 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
             SELECT a.artid, a.name, OBJECT_SCHEMA_NAME(a.objid) AS source_schema, OBJECT_NAME(a.objid) AS source_table,
                    a.dest_owner, a.dest_table, CAST(a.filter_clause AS nvarchar(max)) AS filter_clause,
                    (SELECT COUNT(*) FROM dbo.syssubscriptions AS s WHERE s.artid = a.artid AND s.srvid >= 0) AS subscription_count,
-                   (SELECT COUNT(*) FROM sys.columns AS c WHERE c.object_id = a.objid) AS table_columns
+                   (SELECT COUNT(*) FROM sys.columns AS c WHERE c.object_id = a.objid) AS table_columns,
+                   CAST(CASE WHEN OBJECTPROPERTY(a.objid, 'IsUserTable') = 0 THEN 0 ELSE 1 END AS int) AS is_table
             FROM dbo.sysarticles AS a
             JOIN dbo.syspublications AS p ON p.pubid = a.pubid
             WHERE p.name = @publication
             ORDER BY source_schema, source_table;
 
-            SELECT ac.artid, c.name
-            FROM dbo.sysarticlecolumns AS ac
-            JOIN dbo.sysarticles AS a ON a.artid = ac.artid
+            -- SQL Server replicates a rowversion column with every article, but doesn't list it.
+            SELECT a.artid, c.name
+            FROM dbo.sysarticles AS a
             JOIN dbo.syspublications AS p ON p.pubid = a.pubid
-            JOIN sys.columns AS c ON c.object_id = a.objid AND c.column_id = ac.colid
+            JOIN sys.columns AS c ON c.object_id = a.objid
             WHERE p.name = @publication
-            ORDER BY ac.artid, c.column_id;
+              AND (c.system_type_id = TYPE_ID('timestamp') OR EXISTS (SELECT 1 FROM dbo.sysarticlecolumns AS ac WHERE ac.artid = a.artid AND ac.colid = c.column_id))
+            ORDER BY a.artid, c.column_id;
             """, connection);
         command.Parameters.Add(new SqlParameter("@publication", System.Data.SqlDbType.NVarChar, 128) { Value = publication });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
-        var rows = new List<(int Id, string Name, string Schema, string Table, string? DestSchema, string? DestTable, string? Filter, int Subscriptions, int TableColumns)>();
+        var rows = new List<(int Id, string Name, string Schema, string Table, string? DestSchema, string? DestTable, string? Filter, int Subscriptions, int TableColumns, bool IsTable)>();
         while (await reader.ReadAsync(cancellationToken))
         {
             var row = new ColumnMap(reader);
             rows.Add((row.Int("artid") ?? 0, row.String("name")!, row.String("source_schema") ?? "dbo", row.String("source_table") ?? row.String("name")!,
-                row.String("dest_owner"), row.String("dest_table"), row.String("filter_clause"), row.Int("subscription_count") ?? 0, row.Int("table_columns") ?? 0));
+                row.String("dest_owner"), row.String("dest_table"), row.String("filter_clause"), row.Int("subscription_count") ?? 0, row.Int("table_columns") ?? 0,
+                row.Int("is_table") != 0));
         }
 
         var columns = new Dictionary<int, List<string>>();
@@ -240,7 +243,8 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
                 DestinationTable: string.IsNullOrEmpty(r.DestTable) ? r.Table : r.DestTable,
                 RowFilter: string.IsNullOrWhiteSpace(r.Filter) ? null : r.Filter.Trim(),
                 Columns: published.Count > 0 && published.Count < r.TableColumns ? published : null,
-                SubscriptionCount: r.Subscriptions);
+                SubscriptionCount: r.Subscriptions,
+                IsTable: r.IsTable);
         }).ToList();
     }
 
@@ -418,6 +422,15 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
         var schemas = await SyncSchemaReader.ReadAsync(connection, tables, cancellationToken: cancellationToken);
         var dependencies = await SyncSchemaReader.ReadDependenciesAsync(connection, tables, cancellationToken: cancellationToken);
         return (schemas, dependencies);
+    }
+
+    /// <summary>A database's current Change Tracking version: changes made from now on have a later one. Null when it's off.</summary>
+    public async Task<long?> GetChangeTrackingVersionAsync(ServerRegistration server, string database, CancellationToken cancellationToken = default)
+    {
+        await using var connection = connections.Create(server, database);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand("SELECT CHANGE_TRACKING_CURRENT_VERSION();", connection);
+        return await command.ExecuteScalarAsync(cancellationToken) as long?;
     }
 
     /// <summary>
@@ -685,6 +698,29 @@ public sealed class ServerInspector(ISqlConnectionFactory connections)
         }
 
         return list;
+    }
+
+    /// <summary>
+    /// The server's details with a closer look at who owns <paramref name="database"/>. The list of databases only
+    /// knows the owner master has; after a restore that is whoever restored it, while the dbo user inside still is
+    /// the owner from the other server. The Log Reader Agent works as dbo, so that login has to exist here too.
+    /// (Two different logins that both exist are fine.)
+    /// </summary>
+    public async Task<ServerInfo> CheckDatabaseOwnerAsync(ServerRegistration server, ServerInfo info, string database, CancellationToken cancellationToken = default)
+    {
+        if (info.FindDatabase(database) is not { IsOnline: true, OwnerIsValid: true } known)
+        {
+            return info;
+        }
+
+        await using var connection = connections.Create(server, known.Name);
+        await connection.OpenAsync(cancellationToken);
+        var orphaned = await TryScalarAsync<int>(connection,
+            "SELECT COUNT(*) FROM sys.database_principals WHERE name = N'dbo' AND sid IS NOT NULL AND SUSER_SNAME(sid) IS NULL;", cancellationToken) > 0;
+        return !orphaned ? info : info with
+        {
+            Databases = info.Databases.Select(d => ReferenceEquals(d, known) ? d with { OwnerIsValid = false } : d).ToList(),
+        };
     }
 
     private static async Task<T?> TryScalarAsync<T>(SqlConnection connection, string sql, CancellationToken cancellationToken)

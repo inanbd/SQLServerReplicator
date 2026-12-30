@@ -38,7 +38,7 @@ public static class MonitorText
     public static string Describe(this AgentRunState state) => state switch
     {
         AgentRunState.Started => "Starting",
-        AgentRunState.Succeeded => "Last run succeeded",
+        AgentRunState.Succeeded => "Not running (last run succeeded)",
         AgentRunState.InProgress => "Running",
         AgentRunState.Idle => "Running (no new changes)",
         AgentRunState.Retrying => "Retrying after an error",
@@ -46,16 +46,39 @@ public static class MonitorText
         _ => "Not started yet",
     };
 
-    public static HealthLevel ToHealth(AgentRunState state, int warningFlags) => state switch
+    /// <param name="stopped">
+    /// An agent that should run all the time doesn't. Between two scheduled runs that is normal, but nothing starts a
+    /// continuous agent again by itself. Someone usually stopped it on purpose, so it counts as paused: not as a
+    /// problem to send alerts about, and not as healthy either, because no changes arrive.
+    /// </param>
+    public static HealthLevel ToHealth(AgentRunState state, int warningFlags, bool stopped = false) => state switch
     {
         AgentRunState.Failed => HealthLevel.Error,
         AgentRunState.Retrying => HealthLevel.Warning,
         _ when warningFlags != 0 => HealthLevel.Warning,
         AgentRunState.Unknown => HealthLevel.Unknown,
+        _ when stopped => HealthLevel.Paused,
         _ => HealthLevel.Healthy,
     };
 
-    /// <summary>Turns the monitor's warning bit mask into readable text.</summary>
+    private const string LogReaderStopped = "No new changes: the Log Reader Agent is stopped";
+
+    /// <summary>What the agents are doing, in a few words.</summary>
+    internal static string DescribeState(AgentRunState state, bool agentStopped, bool logReaderStopped) => state switch
+    {
+        AgentRunState.Failed or AgentRunState.Retrying or AgentRunState.Unknown => state.Describe(),
+        _ when agentStopped => logReaderStopped ? "Stopped, and so is the Log Reader Agent" : "Stopped",
+        _ when logReaderStopped => LogReaderStopped,
+        _ => state.Describe(),
+    };
+
+    /// <summary>
+    /// Turns the monitor's warning bit mask into readable text. The bits are the ones SQL Server uses
+    /// (warningbitstatus in msdb.dbo.MSreplmonthresholdmetrics), which aren't those on the documentation page of
+    /// sp_replmonitorhelpsubscription: there everything from the merge expiration on is one bit lower. Every
+    /// one of 16 (run time, fast connection), 32 (run time, slow connection), 64 (speed, fast connection) and
+    /// 128 (speed, slow connection) means slower than the threshold; "fast" is the network, not the merge.
+    /// </summary>
     public static string? DescribeWarnings(int flags)
     {
         if (flags == 0)
@@ -66,11 +89,8 @@ public static class MonitorText
         var parts = new List<string>();
         if ((flags & 1) != 0) parts.Add("subscription is close to expiring");
         if ((flags & 2) != 0) parts.Add("latency is above the threshold");
-        if ((flags & 4) != 0) parts.Add("merge subscription is close to expiring");
-        if ((flags & 8) != 0) parts.Add("merge run took less time than expected");
-        if ((flags & 16) != 0) parts.Add("merge run is slower than expected");
-        if ((flags & 32) != 0) parts.Add("merge delivery rate is above expected");
-        if ((flags & 64) != 0) parts.Add("merge delivery rate is below expected");
+        if ((flags & (4 | 8)) != 0) parts.Add("merge subscription is close to expiring");
+        if ((flags & (16 | 32 | 64 | 128)) != 0) parts.Add("merge is slower than its threshold");
         return parts.Count == 0 ? "warning raised by replication monitor" : string.Join("; ", parts);
     }
 
@@ -85,7 +105,7 @@ public static class MonitorText
 }
 
 /// <summary>The last message an agent wrote to its history.</summary>
-public sealed record AgentMessage(string AgentName, AgentRunState RunStatus, DateTime? Time, string? Comments, string? ErrorText);
+public sealed record AgentMessage(string AgentName, AgentRunState RunStatus, DateTimeOffset? Time, string? Comments, string? ErrorText);
 
 public sealed record PublicationStatus
 {
@@ -100,17 +120,27 @@ public sealed record PublicationStatus
     public int? WorstLatencySeconds { get; init; }
     public int? AverageLatencySeconds { get; init; }
     public int SubscriptionCount { get; init; }
-    public DateTime? LastSync { get; init; }
+    public DateTimeOffset? LastSync { get; init; }
     public string? SnapshotAgentName { get; init; }
     public string? LogReaderAgentName { get; init; }
     public AgentMessage? SnapshotAgentMessage { get; init; }
     public AgentMessage? LogReaderAgentMessage { get; init; }
 
+    /// <summary>The Log Reader Agent is set to run continuously, but isn't running: new changes don't leave the publisher.</summary>
+    public bool LogReaderStopped { get; init; }
+
+    /// <summary>The agents of all its subscriptions are set to run continuously, but none of them is running.</summary>
+    public bool AgentsStopped { get; init; }
+
+    public string StateText => AgentsStopped && Status is not (AgentRunState.Failed or AgentRunState.Retrying or AgentRunState.Unknown)
+        ? LogReaderStopped ? "Its subscriptions and the Log Reader Agent are stopped" : "Its subscriptions are stopped"
+        : MonitorText.DescribeState(Status, agentStopped: false, LogReaderStopped);
+
     public HealthLevel Health
     {
         get
         {
-            var health = MonitorText.ToHealth(Status, WarningFlags);
+            var health = MonitorText.ToHealth(Status, WarningFlags, AgentsStopped || LogReaderStopped);
             if (LogReaderAgentMessage?.RunStatus == AgentRunState.Failed || SnapshotAgentMessage?.RunStatus == AgentRunState.Failed)
             {
                 return HealthLevel.Error;
@@ -137,11 +167,22 @@ public sealed record SubscriptionStatus
     public AgentRunState Status { get; init; }
     public int WarningFlags { get; init; }
     public int? LatencySeconds { get; init; }
-    public DateTime? LastSync { get; init; }
+    public DateTimeOffset? LastSync { get; init; }
     public string? AgentName { get; init; }
     public AgentMessage? LastMessage { get; init; }
 
-    public HealthLevel Health => MonitorText.ToHealth(Status, WarningFlags);
+    /// <summary>Its agent is set to run continuously, but isn't running. Unknown for pull subscriptions, whose jobs are at the subscriber.</summary>
+    public bool AgentStopped { get; init; }
+
+    /// <summary>The publication's Log Reader Agent is set to run continuously, but isn't running.</summary>
+    public bool LogReaderStopped { get; init; }
+
+    public string StateText => MonitorText.DescribeState(Status, AgentStopped, LogReaderStopped);
+
+    public HealthLevel Health => MonitorText.ToHealth(Status, WarningFlags, AgentStopped || LogReaderStopped);
+
+    /// <summary>The <see cref="PublicationStatus.Key"/> of its publication.</summary>
+    public string PublicationKey => $"{Publisher}|{PublisherDatabase}|{Publication}".ToUpperInvariant();
 
     public string Key => $"{Publisher}|{PublisherDatabase}|{Publication}|{Subscriber}|{SubscriberDatabase}".ToUpperInvariant();
 }
@@ -189,4 +230,32 @@ public sealed record ReplicationOverview(
 
     /// <summary>The Sync Agents on other servers this app manages.</summary>
     public IReadOnlyList<RemoteAgentHealth> RemoteAgents { get; init; } = [];
+
+    /// <summary>Everything together, for the top of the dashboard.</summary>
+    public OverviewSummary Summarize()
+    {
+        var items = Publications.Select(p => p.Health)
+            .Concat(Subscriptions.Select(s => s.Health))
+            .Concat(Syncs.Select(s => s.Health))
+            .ToList();
+        var agents = RemoteAgents.Select(a => a.Health).Append(SyncAgent?.Health ?? HealthLevel.Unknown).ToList();
+        int Count(HealthLevel level) => items.Count(h => h == level);
+        var healthy = Count(HealthLevel.Healthy);
+        var paused = Count(HealthLevel.Paused);
+        var warnings = Count(HealthLevel.Warning) + agents.Count(h => h == HealthLevel.Warning);
+        var errors = Count(HealthLevel.Error) + Problems.Count + agents.Count(h => h == HealthLevel.Error);
+
+        var (level, headline) = (errors, warnings, paused, items.Count) switch
+        {
+            ( > 0, _, _, _) => (HealthLevel.Error, errors == 1 ? "1 problem needs your attention" : $"{errors} problems need your attention"),
+            (_, > 0, _, _) => (HealthLevel.Warning, warnings == 1 ? "Running, with 1 warning" : $"Running, with {warnings} warnings"),
+            (_, _, > 0, _) => (HealthLevel.Paused, healthy == 0 ? "Replication is paused" : $"Running, with {paused} paused"),
+            (_, _, _, > 0) => (HealthLevel.Healthy, "Everything is running smoothly"),
+            _ => (HealthLevel.Unknown, "No replication yet"),
+        };
+        return new OverviewSummary(level, headline, healthy, warnings, errors, paused);
+    }
 }
+
+/// <summary>The state of all replication and synchronization in one badge and one sentence.</summary>
+public sealed record OverviewSummary(HealthLevel Health, string Headline, int Healthy, int Warnings, int Errors, int Paused);

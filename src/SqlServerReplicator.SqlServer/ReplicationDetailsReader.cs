@@ -182,6 +182,7 @@ public sealed class ReplicationDetailsReader(ISqlConnectionFactory connections)
                 """,
         };
 
+        var clock = await ServerClock.ReadAsync(connection, cancellationToken);
         var entries = new List<AgentHistoryEntry>();
         await using var command = new SqlCommand(sql, connection) { CommandTimeout = 60 };
         command.Parameters.Add(new SqlParameter("@count", SqlDbType.Int) { Value = count });
@@ -191,7 +192,7 @@ public sealed class ReplicationDetailsReader(ISqlConnectionFactory connections)
         {
             var row = new ColumnMap(reader);
             entries.Add(new AgentHistoryEntry(
-                row.DateTime("time") ?? DateTime.MinValue,
+                clock.At(row.DateTime("time")) ?? DateTimeOffset.MinValue,
                 (AgentRunState)(row.Int("runstatus") ?? 0),
                 row.String("comments")?.Trim(),
                 row.Int("duration"),
@@ -217,6 +218,7 @@ public sealed class ReplicationDetailsReader(ISqlConnectionFactory connections)
             WHERE a.name = @agent
             ORDER BY s.start_time DESC;
             """;
+        var clock = await ServerClock.ReadAsync(connection, cancellationToken);
         var sessions = new List<MergeSession>();
         await using var command = new SqlCommand(sql, connection) { CommandTimeout = 60 };
         command.Parameters.Add(new SqlParameter("@count", SqlDbType.Int) { Value = count });
@@ -226,7 +228,7 @@ public sealed class ReplicationDetailsReader(ISqlConnectionFactory connections)
         {
             var row = new ColumnMap(reader);
             sessions.Add(new MergeSession(
-                row.DateTime("start_time") ?? DateTime.MinValue,
+                clock.At(row.DateTime("start_time")) ?? DateTimeOffset.MinValue,
                 row.Int("duration") ?? 0,
                 (AgentRunState)(row.Int("runstatus") ?? 0),
                 row.Int("uploaded") ?? 0,

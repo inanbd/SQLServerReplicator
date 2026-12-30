@@ -1,4 +1,5 @@
 using System.IO;
+using SqlServerReplicator.Sync.Agent;
 using SqlServerReplicator.Sync.Control;
 
 namespace SqlServerReplicator.App.Services;
@@ -28,7 +29,7 @@ public sealed class AgentPackageService(ServerCatalog catalog, DialogService dia
                 "The server that holds the agent's control database isn't in your server list any more. Add it again on the Servers page.");
             join = AgentPackage.CreateJoin(agent.Registration, server);
         }
-        catch (InvalidOperationException ex)
+        catch (Exception ex) when (ex is InvalidOperationException or AgentUnavailableException)
         {
             dialogs.ShowError("The package can't be made", ex.Message);
             return null;

@@ -47,7 +47,7 @@ public static class ServerAlertCatalog
             (14163, "Replication Warning: Long merge over dialup connection (Threshold: mergeslowrunduration)"),
             (14164, "Replication Warning: Slow merge over LAN connection (Threshold: mergefastrunspeed)"),
             (14165, "Replication Warning: Slow merge over dialup connection (Threshold: mergeslowrunspeed)"),
-        ], "Merge runs slowly", "A merge synchronization took longer, or moved rows more slowly, than its threshold.", false),
+        ], "Merge runs slowly", "A merge that runs on a schedule took longer than its threshold (10 minutes unless changed), or a merge moved rows more slowly than a speed set in Replication Monitor.", false),
     ];
 
     public static ServerAlertDefinition Get(ServerAlertKind kind) => All.Single(a => a.Kind == kind);
@@ -89,8 +89,8 @@ public sealed record ServerAlertRequest
     public IReadOnlyCollection<ServerAlertKind> Alerts { get; init; } = [];
 
     /// <summary>
-    /// Distribution databases on this server. The delay and expiration warnings are raised only for
-    /// publications whose threshold is set to alert, so those thresholds are switched on here.
+    /// Distribution databases on this server. The delay, expiration and slow merge warnings are raised only
+    /// for publications whose threshold is set to alert, so those thresholds are switched on here.
     /// </summary>
     public IReadOnlyList<string> DistributionDatabases { get; init; } = [];
 
@@ -201,10 +201,11 @@ public static class ServerAlertScriptBuilder
         steps.Add(StepFactory.Sql(r.Server, "msdb", $"Create the operator '{r.OperatorName}' ({OperatorEmail(r)})", OperatorSql(r)));
         steps.Add(StepFactory.Sql(r.Server, "msdb", $"Email {DescribeCount(r.Alerts.Count)} to '{r.OperatorName}'", AlertsSql(r)));
 
-        var metrics = ThresholdMetrics(r.Alerts);
-        foreach (var database in metrics.Count > 0 ? r.DistributionDatabases : [])
+        foreach (var database in r.Alerts.Any(NeedsThreshold) ? r.DistributionDatabases : [])
         {
-            steps.Add(StepFactory.Sql(r.Server, database, $"Raise the {DescribeMetrics(r.Alerts)} for every publication in {database}", ThresholdsSql(metrics)));
+            // One publication SQL Server refuses must not keep the other servers from getting their alerts.
+            steps.Add(StepFactory.Sql(r.Server, database, $"Raise the {DescribeThresholds(r.Alerts)} for every publication in {database}",
+                ThresholdsSql(r.Alerts), continueOnError: true));
         }
 
         if (r.SendTestEmail)
@@ -371,51 +372,116 @@ public static class ServerAlertScriptBuilder
         return sql.ToString().TrimEnd();
     }
 
-    /// <summary>Monitor threshold metrics: 1 is subscription expiration, 2 is transactional latency.</summary>
-    private static IReadOnlyList<int> ThresholdMetrics(IReadOnlyCollection<ServerAlertKind> alerts) =>
-        new[] { (ServerAlertKind.SubscriptionExpiring, 1), (ServerAlertKind.DelayAboveThreshold, 2) }
-            .Where(m => alerts.Contains(m.Item1))
-            .Select(m => m.Item2)
-            .ToList();
+    /// <summary>How long a merge may take before it counts as slow, unless someone chose a time in Replication Monitor.</summary>
+    public const int SlowMergeSeconds = 600;
+
+    /// <summary>The same for subscribers on a slow connection (dial-up, in SQL Server's words).</summary>
+    public const int SlowMergeSecondsOnSlowConnections = 1800;
+
+    /// <summary>These alerts are raised only for publications whose threshold says so, at the distributor.</summary>
+    public static bool NeedsThreshold(ServerAlertKind kind) =>
+        kind is ServerAlertKind.DelayAboveThreshold or ServerAlertKind.SubscriptionExpiring or ServerAlertKind.SlowMerge;
 
     /// <summary>
-    /// Sets "alert" on the thresholds of every publication in the distribution database. Publishers
-    /// are named through MSreplservers where it exists (newer versions) and sys.servers otherwise.
+    /// Sets "alert" on the thresholds of every publication in the distribution database. Which ones a
+    /// publication has depends on its type (msdb.dbo.MSreplmonthresholdmetrics), and SQL Server refuses the others:
+    /// 1 expiration and 2 latency for transactional (only 1 for snapshot); 4 expiration, 5 and 6 run time on slow and
+    /// fast connections, 7 and 8 rows per second on fast and slow connections for merge. Publishers are named
+    /// through MSreplservers where it exists (newer versions) and sys.servers otherwise.
     /// </summary>
-    private static string ThresholdsSql(IReadOnlyList<int> metrics)
+    private static string ThresholdsSql(IReadOnlyCollection<ServerAlertKind> alerts)
     {
-        var calls = string.Concat(metrics.Select(metric =>
-            (metric == 2 ? "    IF @type = 0\n    " : "    ") +
+        static string Change(int metric, string value = "") =>
             "EXEC sys.sp_replmonitorchangepublicationthreshold @publisher = @publisher, @publisher_db = @publisher_db, @publication = @publication, " +
-            $"@metric_id = {metric}, @shouldalert = 1;\n"));
+            $"@metric_id = {metric}, {value}@shouldalert = 1;\n";
+
+        var calls = new System.Text.StringBuilder();
+        if (alerts.Contains(ServerAlertKind.SubscriptionExpiring))
+        {
+            calls.Append(
+                "        IF @type = 2\n" +
+                "            " + Change(4) +
+                "        ELSE\n" +
+                "            " + Change(1));
+        }
+
+        if (alerts.Contains(ServerAlertKind.DelayAboveThreshold))
+        {
+            calls.Append(
+                "        IF @type = 0\n" +
+                "            " + Change(2));
+        }
+
+        if (alerts.Contains(ServerAlertKind.SlowMerge))
+        {
+            // SQL Server has no values of its own for these. The time is a safe choice only for Merge Agents that
+            // start and finish: a continuous one counts as a single run that never ends, so it would always be "slow".
+            // (Jobs of pull subscriptions are at the subscriber, where this can't see them.) A good speed depends on
+            // the rows and the network, so only one that somebody chose is used.
+            string UseValue(int metric, int? seconds) =>
+                $"            SET @value = (SELECT CONVERT(int, value) FROM dbo.MSpublicationthresholds WHERE publication_id = @id AND metric_id = {metric});\n" +
+                (seconds is null ? string.Empty : $"            IF @value IS NULL AND @scheduled = 1 SET @value = {seconds};\n") +
+                "            IF @value IS NOT NULL\n" +
+                "                " + Change(metric, "@value = @value, ");
+
+            calls.Append(
+                "        IF @type = 2\n" +
+                "        BEGIN\n" +
+                "            SELECT @scheduled = CASE WHEN COUNT(*) > 0 AND COUNT(*) = SUM(CASE WHEN s.command NOT LIKE N'%-Continuous%' THEN 1 ELSE 0 END) THEN 1 ELSE 0 END\n" +
+                "            FROM @publications AS p\n" +
+                "            JOIN dbo.MSmerge_agents AS a ON a.publisher_id = p.publisher_id AND a.publisher_db = p.publisher_db AND a.publication = p.publication\n" +
+                "            LEFT JOIN msdb.dbo.sysjobsteps AS s ON s.job_id = a.job_id AND s.subsystem = N'Merge'\n" +
+                "            WHERE p.publication_id = @id;\n" +
+                UseValue(6, SlowMergeSeconds) +
+                UseValue(5, SlowMergeSecondsOnSlowConnections) +
+                UseValue(7, null) +
+                UseValue(8, null) +
+                "            IF NOT EXISTS (SELECT 1 FROM dbo.MSpublicationthresholds WHERE publication_id = @id AND metric_id BETWEEN 5 AND 8 AND isenabled = 1 AND shouldalert = 1)\n" +
+                "                PRINT N'No slow merge warning for ' + @publication + N': it has no Merge Agents on a schedule, or some run continuously or at the subscriber, and then the length of a run says nothing. Set a merge speed for it in Replication Monitor, then set up the alerts again.';\n" +
+                "        END;\n");
+        }
+
         return
-            "DECLARE @publications TABLE (publisher sysname, publisher_db sysname, publication sysname, publication_type int);\n" +
+            "DECLARE @publications TABLE (publication_id int, publisher_id int, publisher sysname, publisher_db sysname, publication sysname, publication_type int);\n" +
             "IF OBJECT_ID(N'dbo.MSreplservers') IS NOT NULL\n" +
-            "    INSERT @publications SELECT s.srvname, p.publisher_db, p.publication, p.publication_type\n" +
+            "    INSERT @publications SELECT p.publication_id, p.publisher_id, s.srvname, p.publisher_db, p.publication, p.publication_type\n" +
             "    FROM dbo.MSpublications AS p JOIN dbo.MSreplservers AS s ON s.srvid = p.publisher_id;\n" +
             "ELSE\n" +
-            "    INSERT @publications SELECT s.name, p.publisher_db, p.publication, p.publication_type\n" +
+            "    INSERT @publications SELECT p.publication_id, p.publisher_id, s.name, p.publisher_db, p.publication, p.publication_type\n" +
             "    FROM dbo.MSpublications AS p JOIN sys.servers AS s ON s.server_id = p.publisher_id;\n" +
-            "DECLARE @publisher sysname, @publisher_db sysname, @publication sysname, @type int;\n" +
-            "DECLARE publications CURSOR LOCAL FAST_FORWARD FOR SELECT publisher, publisher_db, publication, publication_type FROM @publications;\n" +
+            "DECLARE @id int, @publisher sysname, @publisher_db sysname, @publication sysname, @type int, @value int, @scheduled bit, @refused nvarchar(1500);\n" +
+            "DECLARE publications CURSOR LOCAL FAST_FORWARD FOR SELECT publication_id, publisher, publisher_db, publication, publication_type FROM @publications;\n" +
             "OPEN publications;\n" +
-            "FETCH NEXT FROM publications INTO @publisher, @publisher_db, @publication, @type;\n" +
+            "FETCH NEXT FROM publications INTO @id, @publisher, @publisher_db, @publication, @type;\n" +
             "WHILE @@FETCH_STATUS = 0\n" +
             "BEGIN\n" +
+            "    BEGIN TRY\n" +
             calls +
-            "    FETCH NEXT FROM publications INTO @publisher, @publisher_db, @publication, @type;\n" +
+            "    END TRY\n" +
+            "    BEGIN CATCH\n" +
+            "        SET @refused = CONCAT(@refused + N' ', @publication, N' (', @publisher_db, N'): ', ERROR_MESSAGE());\n" +
+            "    END CATCH;\n" +
+            "    FETCH NEXT FROM publications INTO @id, @publisher, @publisher_db, @publication, @type;\n" +
             "END\n" +
             "CLOSE publications;\n" +
-            "DEALLOCATE publications;";
+            "DEALLOCATE publications;\n" +
+            "IF @refused IS NOT NULL\n" +
+            "    RAISERROR(N'These publications raise no warning yet; the others do. %s', 16, 1, @refused);";
     }
 
     private static string DescribeCount(int count) => count == 1 ? "1 kind of replication alert" : $"{count} kinds of replication alerts";
 
-    private static string DescribeMetrics(IReadOnlyCollection<ServerAlertKind> alerts) =>
-        (alerts.Contains(ServerAlertKind.DelayAboveThreshold), alerts.Contains(ServerAlertKind.SubscriptionExpiring)) switch
-        {
-            (true, true) => "delay and expiration warnings",
-            (true, false) => "delay warning",
-            _ => "expiration warning",
-        };
+    private static string DescribeThresholds(IReadOnlyCollection<ServerAlertKind> alerts)
+    {
+        var names = new[]
+            {
+                (Kind: ServerAlertKind.DelayAboveThreshold, Name: "delay"),
+                (Kind: ServerAlertKind.SubscriptionExpiring, Name: "expiration"),
+                (Kind: ServerAlertKind.SlowMerge, Name: "slow merge"),
+            }
+            .Where(t => alerts.Contains(t.Kind))
+            .Select(t => t.Name)
+            .ToList();
+        return names.Count == 1 ? $"{names[0]} warning" : $"{string.Join(", ", names.SkipLast(1))} and {names[^1]} warnings";
+    }
 }

@@ -85,7 +85,17 @@ internal static class AccessibleNames
             return;
         }
 
-        if (field is ContentControl control)
+        if (field is Wpf.Ui.Controls.TitleBarButton caption)
+        {
+            // The window's own buttons show only an icon.
+            AutomationProperties.SetName(caption, caption.ButtonType.ToString());
+        }
+        else if (field.TemplatedParent is Wpf.Ui.Controls.CardExpander { Header: DependencyObject header } && FirstText(header) is { } expanderTitle)
+        {
+            // The button that opens a card: it's named by the card's title.
+            AutomationProperties.SetLabeledBy(field, expanderTitle);
+        }
+        else if (field is ContentControl control)
         {
             // Buttons, check boxes and radio buttons with text as content are named by it already. Ones that hold a
             // panel (a title with a description under it) aren't: they're named by their first text, the title.

@@ -10,6 +10,9 @@ public partial class MessageWindow
     private MessageWindow()
     {
         InitializeComponent();
+
+        // A long message can be scrolled with the keyboard too; a short one is no stop for the Tab key.
+        Loaded += (_, _) => MessageScroll.Focusable = MessageScroll.ScrollableHeight > 0;
     }
 
     public static bool Show(Window? owner, string title, string message, MessageKind kind, string primaryText, string? cancelText, bool destructive)
@@ -33,8 +36,8 @@ public partial class MessageWindow
         {
             MessageKind.Warning => (SymbolRegular.Warning24, "SystemFillColorCautionBrush"),
             MessageKind.Error => (SymbolRegular.ErrorCircle24, "SystemFillColorCriticalBrush"),
-            MessageKind.Question => (SymbolRegular.QuestionCircle24, "SystemAccentColorPrimaryBrush"),
-            _ => (SymbolRegular.Info24, "SystemAccentColorPrimaryBrush"),
+            MessageKind.Question => (SymbolRegular.QuestionCircle24, "AccentTextFillColorPrimaryBrush"),
+            _ => (SymbolRegular.Info24, "AccentTextFillColorPrimaryBrush"),
         };
         window.KindIcon.SetResourceReference(ForegroundProperty, brushKey);
 

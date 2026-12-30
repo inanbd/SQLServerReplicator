@@ -4,6 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
     Width="500"
+    MinHeight="0"
     ExtendsContentIntoTitleBar="True"
     ResizeMode="NoResize"
     ShowInTaskbar="False"
@@ -26,8 +27,10 @@
             <ui:SymbolIcon x:Name="KindIcon" Margin="0,2,16,0" VerticalAlignment="Top" FontSize="32" Filled="True" Symbol="Info24" />
             <StackPanel Grid.Column="1">
                 <TextBlock x:Name="HeadingText" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" />
-                <TextBlock x:Name="MessageText" Margin="0,8,0,0" FontSize="14" TextWrapping="Wrap"
-                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                <ScrollViewer x:Name="MessageScroll" MaxHeight="420" Margin="0,8,0,0" Focusable="False" VerticalScrollBarVisibility="Auto">
+                    <TextBlock x:Name="MessageText" FontSize="14" TextWrapping="Wrap"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                </ScrollViewer>
             </StackPanel>
         </Grid>
 

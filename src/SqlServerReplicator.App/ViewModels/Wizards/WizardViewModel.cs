@@ -231,10 +231,15 @@ public abstract partial class WizardStep : ObservableObject
     [ObservableProperty]
     private string? _error;
 
+    private int _loads;
+
     public WizardViewModel? Wizard { get; internal set; }
 
     internal async Task EnterAsync()
     {
+        // What went wrong last time may no longer apply: another server or database can be chosen by now. A step that
+        // still can't load its data says so again.
+        Error = null;
         Validate();
         await OnEnterAsync();
         Validate();
@@ -256,6 +261,8 @@ public abstract partial class WizardStep : ObservableObject
     /// <summary>Runs a load operation with a spinner and turns failures into a readable error.</summary>
     protected async Task<bool> LoadAsync(string text, Func<Task> action)
     {
+        // Choosing another server while the first one is slow to answer starts a second load. Only the latest one counts.
+        var load = ++_loads;
         IsLoading = true;
         LoadingText = text;
         Error = null;
@@ -267,13 +274,20 @@ public abstract partial class WizardStep : ObservableObject
         }
         catch (Exception ex)
         {
-            Error = SqlErrorTranslator.ToFriendlyMessage(ex);
+            if (load == _loads)
+            {
+                Error = SqlErrorTranslator.ToFriendlyMessage(ex);
+            }
+
             return false;
         }
         finally
         {
-            IsLoading = false;
-            Validate();
+            if (load == _loads)
+            {
+                IsLoading = false;
+                Validate();
+            }
         }
     }
 

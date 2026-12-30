@@ -46,6 +46,9 @@ public sealed partial class RemoteAgentHandle : ObservableObject, ISyncAgentHand
     /// <summary>An agent that hasn't reported for this long is taken as not running.</summary>
     public static readonly TimeSpan LateAfter = TimeSpan.FromMinutes(2);
 
+    /// <summary>What screen readers hear for it in its list.</summary>
+    public override string ToString() => Name;
+
     private readonly ServerCatalog _catalog;
     private readonly ISqlConnectionFactory _connections;
     private ControlAgentClient? _client;
@@ -98,7 +101,24 @@ public sealed partial class RemoteAgentHandle : ObservableObject, ISyncAgentHand
 
     public string ControlText => $"{Registration.ControlDatabase} on {ControlServer?.EffectiveName ?? "a server no longer in your list"}";
 
-    public string Fingerprint => AgentKey.FromBase64(Registration.Key).Fingerprint;
+    /// <summary>Empty when this computer can't read the agent's key.</summary>
+    public string Fingerprint
+    {
+        get
+        {
+            try
+            {
+                return AgentKey.Of(Registration).Fingerprint;
+            }
+            catch (AgentUnavailableException)
+            {
+                return string.Empty;
+            }
+        }
+    }
+
+    /// <summary>The agent's key is there; without it the app can only show that the agent is registered, and remove it.</summary>
+    public bool HasKey => Fingerprint.Length > 0;
 
     public AgentStatus? Status => Snapshot?.Status;
 
@@ -228,7 +248,7 @@ public sealed partial class RemoteAgentHandle : ObservableObject, ISyncAgentHand
             if (_client is null || !ReferenceEquals(server, _clientServer) || _client.Control.Database != Registration.ControlDatabase)
             {
                 _client = new ControlAgentClient(new ControlDatabase(_connections, server, Registration.ControlDatabase), Registration.Id,
-                    AgentKey.FromBase64(Registration.Key), $@"{Environment.UserDomainName}\{Environment.UserName} on {Environment.MachineName}");
+                    AgentKey.Of(Registration), $@"{Environment.UserDomainName}\{Environment.UserName} on {Environment.MachineName}");
                 _clientServer = server;
             }
 
@@ -237,6 +257,9 @@ public sealed partial class RemoteAgentHandle : ObservableObject, ISyncAgentHand
     }
 
     public ISyncAgentClient Client => ControlClient;
+
+    /// <summary>The next request uses the key and database of the new registration.</summary>
+    partial void OnRegistrationChanged(RemoteAgentRegistration value) => _client = null;
 
     public async Task<AgentStatus?> RefreshAsync(CancellationToken cancellationToken = default)
     {
@@ -289,6 +312,7 @@ public sealed partial class AgentDirectory : ObservableObject
     private readonly ServerCatalog _catalog;
     private readonly ISqlConnectionFactory _connections;
     private readonly AppSettings _settings;
+    private readonly HashSet<Guid> _delivering = [];
     private (EmailSettings, bool, bool)? _pushedAlerts;
 
     public AgentDirectory(
@@ -355,6 +379,11 @@ public sealed partial class AgentDirectory : ObservableObject
     {
         await _repository.DeleteAsync(agent.Id);
         Remote.Remove(agent);
+        foreach (var change in Undelivered(agent))
+        {
+            await _settings.SetUndeliveredAsync(change, false);
+        }
+
         Refreshed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -396,17 +425,63 @@ public sealed partial class AgentDirectory : ObservableObject
     /// </summary>
     public async Task PushAlertsAsync()
     {
-        foreach (var agent in Remote.Where(a => a.EmailAlerts && a.ControlServer is not null).ToList())
+        foreach (var agent in Remote.Where(a => a.EmailAlerts).ToList())
         {
-            try
+            await DeliverAlertsAsync(agent);
+        }
+    }
+
+    private async Task DeliverAlertsAsync(RemoteAgentHandle agent)
+    {
+        try
+        {
+            await agent.ControlClient.SetAlertsAsync(agent.EmailAlerts ? AgentAlerts : null);
+            await _settings.SetUndeliveredAsync(AlertsChange(agent), false);
+            agent.ActionMessage = null;
+        }
+        catch (Exception ex) when (ex is AgentUnavailableException or AgentRequestException)
+        {
+            await _settings.SetUndeliveredAsync(AlertsChange(agent), ex is AgentUnavailableException);
+            agent.ActionMessage = $"'{agent.Name}' still has the old email settings: {ex.Message}";
+        }
+    }
+
+    private static string AlertsChange(RemoteAgentHandle agent) => $"{agent.Id}|alerts";
+
+    private static string ServerChange(RemoteAgentHandle agent, Guid serverId) => $"{agent.Id}|{serverId}";
+
+    private List<string> Undelivered(RemoteAgentHandle agent) =>
+        _settings.UndeliveredAgentChanges.Where(c => c.StartsWith($"{agent.Id}|", StringComparison.Ordinal)).ToList();
+
+    /// <summary>Sends what was changed while the agent's control database couldn't be reached, once it can be again.</summary>
+    private async Task DeliverAsync(RemoteAgentHandle agent)
+    {
+        if (!agent.IsAvailable || agent.Status is not { } status || !_delivering.Add(agent.Id))
+        {
+            return;
+        }
+
+        try
+        {
+            foreach (var change in Undelivered(agent))
             {
-                await agent.ControlClient.SetAlertsAsync(AgentAlerts);
-                agent.ActionMessage = null;
+                if (change == AlertsChange(agent))
+                {
+                    await DeliverAlertsAsync(agent);
+                }
+                else if (Guid.TryParse(change[(change.IndexOf('|') + 1)..], out var id) && _catalog.Find(id) is { } server && status.Servers.Any(s => s.Id == id))
+                {
+                    await DeliverServerAsync(agent, server);
+                }
+                else
+                {
+                    await _settings.SetUndeliveredAsync(change, false);
+                }
             }
-            catch (Exception ex) when (ex is AgentUnavailableException or AgentRequestException)
-            {
-                agent.ActionMessage = $"'{agent.Name}' still has the old email settings: {ex.Message}";
-            }
+        }
+        finally
+        {
+            _delivering.Remove(agent.Id);
         }
     }
 
@@ -414,33 +489,61 @@ public sealed partial class AgentDirectory : ObservableObject
     public async Task SetEmailAlertsAsync(RemoteAgentHandle agent, bool on)
     {
         await SaveAsync(agent, agent.Registration with { EmailAlerts = on });
+        await _settings.SetUndeliveredAsync(AlertsChange(agent), true);
         await RunAsync(agent, async () =>
         {
             await agent.ControlClient.SetAlertsAsync(on ? AgentAlerts : null);
+            await _settings.SetUndeliveredAsync(AlertsChange(agent), false);
             return on
                 ? $"'{agent.Name}' emails its alerts to {string.Join(", ", _settings.Alerts.Email.Recipients)}."
                 : $"'{agent.Name}' no longer emails its alerts.";
-        }, "The change is saved in this app but hasn't reached the agent");
+        }, "The change is saved in this app and reaches the agent when its control database can be reached");
     }
 
     /// <summary>
-    /// Writes an agent's settings again after they were changed outside the app: the groups it last
-    /// reported, with the servers from the server list.
+    /// What writing an agent's settings again would write, from the agent as it is now. Null when nothing can be written;
+    /// the agent's message then says why.
     /// </summary>
-    public Task RepairAsync(RemoteAgentHandle agent) => RunAsync(agent, async () =>
+    public async Task<SettingsRepair?> PlanRepairAsync(RemoteAgentHandle agent)
     {
-        var groups = agent.Status?.Groups.Select(g => g.Group).ToList() ?? [];
-        var ids = groups.SelectMany(g => g.Members.Select(m => m.ServerId).Append(g.SourceServerId)).Distinct().ToList();
-        var servers = ids.Select(_catalog.Find).OfType<ServerRegistration>().ToList();
-        if (servers.Count < ids.Count)
+        agent.IsBusy = true;
+        try
         {
-            return "Some of the agent's groups use servers that aren't in your server list. Add them on the Servers page, then try again.";
+            await agent.RefreshAsync();
+            if (agent.Problem is { } problem || agent.Snapshot is not { } snapshot)
+            {
+                agent.ActionMessage = $"The settings weren't written: {agent.Problem ?? "the agent's control database couldn't be read."}";
+                return null;
+            }
+
+            agent.ActionMessage = null;
+            return SettingsRepair.Plan(snapshot, _catalog.Find);
+        }
+        catch (AgentRequestException ex)
+        {
+            agent.ActionMessage = ex.Message;
+            return null;
+        }
+        finally
+        {
+            agent.IsBusy = false;
+        }
+    }
+
+    /// <summary>
+    /// Writes an agent's settings again after they were changed outside the app: exactly the groups the person was shown,
+    /// whatever the control database says by now.
+    /// </summary>
+    public Task RepairAsync(RemoteAgentHandle agent, SettingsRepair repair) => RunAsync(agent, async () =>
+    {
+        // Another console may have written them while the person was reading.
+        if ((await agent.ControlClient.GetSnapshotAsync()).SettingsProblem is null)
+        {
+            return "The agent's settings are in order again. Nothing had to be written.";
         }
 
-        await agent.ControlClient.ResetAsync(groups, servers, agent.EmailAlerts ? AgentAlerts : null);
-        return groups.Count == 0
-            ? "Settings written again. The agent picks them up within a minute."
-            : $"Settings written again, with {groups.Count} sync group(s). The agent picks them up within a minute.";
+        await agent.ControlClient.ResetAsync(repair.Groups, repair.Servers, agent.EmailAlerts ? AgentAlerts : null);
+        return $"Settings written again, with {repair.Groups.Count} sync group(s). The agent picks them up within a minute.";
     }, "The settings couldn't be written");
 
     /// <summary>
@@ -513,7 +616,11 @@ public sealed partial class AgentDirectory : ObservableObject
     private RemoteAgentHandle Add(RemoteAgentRegistration registration)
     {
         var handle = new RemoteAgentHandle(registration, _catalog, _connections);
-        handle.Refreshed += (_, _) => Refreshed?.Invoke(this, EventArgs.Empty);
+        handle.Refreshed += async (_, _) =>
+        {
+            Refreshed?.Invoke(this, EventArgs.Empty);
+            await DeliverAsync(handle);
+        };
         var index = 0;
         while (index < Remote.Count && string.Compare(Remote[index].Name, registration.Name, StringComparison.CurrentCultureIgnoreCase) < 0)
         {
@@ -536,16 +643,31 @@ public sealed partial class AgentDirectory : ObservableObject
     /// </summary>
     private async Task PushServerAsync(ServerRegistration server)
     {
-        foreach (var agent in Remote.Where(a => a.Status?.Servers.Any(s => s.Id == server.Id) == true).ToList())
+        foreach (var agent in Remote.ToList())
         {
-            try
+            if (agent.Status is not { } status)
             {
-                await agent.ControlClient.UpdateServerAsync(server);
+                // Not checked yet, or out of reach: whether it uses the server shows when it can be read.
+                await _settings.SetUndeliveredAsync(ServerChange(agent, server.Id), true);
             }
-            catch (Exception ex) when (ex is AgentUnavailableException or AgentRequestException)
+            else if (status.Servers.Any(s => s.Id == server.Id))
             {
-                agent.ActionMessage = $"'{agent.Name}' still uses the old sign-in for {server.EffectiveName}: {ex.Message}";
+                await DeliverServerAsync(agent, server);
             }
+        }
+    }
+
+    private async Task DeliverServerAsync(RemoteAgentHandle agent, ServerRegistration server)
+    {
+        try
+        {
+            await agent.ControlClient.UpdateServerAsync(server);
+            await _settings.SetUndeliveredAsync(ServerChange(agent, server.Id), false);
+        }
+        catch (Exception ex) when (ex is AgentUnavailableException or AgentRequestException)
+        {
+            await _settings.SetUndeliveredAsync(ServerChange(agent, server.Id), ex is AgentUnavailableException);
+            agent.ActionMessage = $"'{agent.Name}' still uses the old sign-in for {server.EffectiveName}: {ex.Message}";
         }
     }
 }

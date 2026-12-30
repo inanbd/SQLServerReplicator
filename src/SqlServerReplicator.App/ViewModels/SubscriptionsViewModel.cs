@@ -62,11 +62,18 @@ public sealed partial class SubscriptionsViewModel : ObservableObject, IPageView
 
     public bool IsEmpty => Items.Count == 0;
 
+    private bool _isRebuilding;
+
     partial void OnSearchTextChanged(string? value) => View.Refresh();
 
     // The overview refresh replaces the rows; the details are reloaded then too, without clearing them first.
-    partial void OnSelectedChanged(SubscriptionRow? oldValue, SubscriptionRow? newValue) =>
-        _ = LoadDetailsAsync(newValue, clear: oldValue?.Status.Key != newValue?.Status.Key);
+    partial void OnSelectedChanged(SubscriptionRow? oldValue, SubscriptionRow? newValue)
+    {
+        if (!_isRebuilding)
+        {
+            _ = LoadDetailsAsync(newValue, clear: oldValue?.Status.Key != newValue?.Status.Key);
+        }
+    }
 
     private async Task LoadDetailsAsync(SubscriptionRow? row, bool clear)
     {
@@ -165,13 +172,19 @@ public sealed partial class SubscriptionsViewModel : ObservableObject, IPageView
     private void Rebuild()
     {
         var selectedKey = Selected?.Status.Key;
+        var wasEmpty = Items.Count == 0;
+
+        // Emptying the list makes it select nothing for a moment, which isn't a choice of the user's.
+        _isRebuilding = true;
         Items.Clear();
         foreach (var subscription in _overview.Current.Subscriptions)
         {
             Items.Add(new SubscriptionRow(subscription));
         }
 
-        Selected = Items.FirstOrDefault(i => i.Status.Key == selectedKey) ?? Items.FirstOrDefault();
+        Selected = ListSelection.Restore<SubscriptionRow>(View, wasEmpty, i => i.Status.Key == selectedKey);
+        _isRebuilding = false;
+        _ = LoadDetailsAsync(Selected, clear: selectedKey != Selected?.Status.Key);
         OnPropertyChanged(nameof(IsEmpty));
     }
 

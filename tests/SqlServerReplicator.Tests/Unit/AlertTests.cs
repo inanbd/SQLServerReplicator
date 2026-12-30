@@ -96,6 +96,51 @@ public class AlertMonitorTests
     }
 
     [Fact]
+    public void A_failure_that_comes_back_and_lasts_is_reported_when_the_quiet_period_ends()
+    {
+        var monitor = new AlertMonitor();
+        var options = new AlertOptions();
+        var reported = new List<(double Minute, AlertLevel Level)>();
+        void At(double minute, AgentRunState state) =>
+            reported.AddRange(monitor.Process(Overview(Subscription(state)), options, Start.AddMinutes(minute)).Select(a => (minute, a.Level)));
+
+        At(0, AgentRunState.Failed);
+        At(2, AgentRunState.Idle);
+        for (var minute = 5; minute <= 600; minute++)
+        {
+            At(minute, AgentRunState.Failed);
+        }
+
+        At(601, AgentRunState.Idle);
+        Assert.Equal([(0, AlertLevel.Error), (2, AlertLevel.Recovered), (15, AlertLevel.Error), (601, AlertLevel.Recovered)], reported);
+    }
+
+    [Fact]
+    public void A_warning_that_got_worse_unreported_still_reports_its_recovery()
+    {
+        var monitor = new AlertMonitor();
+        var options = new AlertOptions { IncludeWarnings = true };
+        var (failed, warning, working) = (Overview(Subscription(AgentRunState.Failed)), Overview(Subscription(AgentRunState.Idle, warnings: 2)), Overview(Subscription(AgentRunState.Idle)));
+
+        Assert.Equal(AlertLevel.Error, Assert.Single(monitor.Process(failed, options, Start)).Level);
+        Assert.Equal(AlertLevel.Recovered, Assert.Single(monitor.Process(working, options, Start.AddMinutes(1))).Level);
+        Assert.Equal(AlertLevel.Warning, Assert.Single(monitor.Process(warning, options, Start.AddMinutes(2))).Level);
+        Assert.Empty(monitor.Process(failed, options, Start.AddMinutes(3))); // Too soon after the first failure.
+        Assert.Equal(AlertLevel.Recovered, Assert.Single(monitor.Process(working, options, Start.AddMinutes(4))).Level);
+    }
+
+    [Fact]
+    public void A_clock_that_is_set_back_does_not_keep_a_failure_quiet()
+    {
+        var monitor = new AlertMonitor();
+        var options = new AlertOptions();
+        Assert.Single(monitor.Process(Overview(Subscription(AgentRunState.Failed)), options, Start.AddDays(1)));
+        Assert.Single(monitor.Process(Overview(Subscription(AgentRunState.Idle)), options, Start.AddDays(1).AddMinutes(1)));
+
+        Assert.Equal(AlertLevel.Error, Assert.Single(monitor.Process(Overview(Subscription(AgentRunState.Failed)), options, Start)).Level);
+    }
+
+    [Fact]
     public void Warnings_are_reported_only_when_asked_for()
     {
         var latency = Subscription(AgentRunState.Idle, warnings: 2);
@@ -408,9 +453,51 @@ public class ServerAlertScriptTests
         var none = ServerAlertScriptBuilder.BuildSteps(Request with { Alerts = [ServerAlertKind.AgentFailure] });
 
         Assert.Contains("@metric_id = 1, @shouldalert = 1", both[^1].Sql);
-        Assert.Contains("IF @type = 0\n    EXEC sys.sp_replmonitorchangepublicationthreshold", both[^1].Sql);
+        Assert.Matches(@"IF @type = 0\n +EXEC sys\.sp_replmonitorchangepublicationthreshold [^;]*@metric_id = 2, @shouldalert = 1;", both[^1].Sql);
         Assert.Contains("delay and expiration warnings", both[^1].Description);
+        Assert.DoesNotContain("@metric_id = 6", both[^1].Sql);
         Assert.DoesNotContain(none, s => s.Sql.Contains("sp_replmonitorchangepublicationthreshold"));
+    }
+
+    [Fact]
+    public void Merge_publications_have_an_expiration_threshold_of_their_own()
+    {
+        var sql = ServerAlertScriptBuilder.BuildSteps(Request with { Alerts = [ServerAlertKind.SubscriptionExpiring] })[^1].Sql;
+
+        // SQL Server refuses metric 1 for a merge publication, and metric 4 for any other.
+        Assert.Matches(@"IF @type = 2\n +EXEC [^;]*@metric_id = 4, @shouldalert = 1;\n +ELSE\n +EXEC [^;]*@metric_id = 1, @shouldalert = 1;", sql);
+    }
+
+    [Fact]
+    public void Slow_merge_switches_on_the_merge_thresholds()
+    {
+        var step = ServerAlertScriptBuilder.BuildSteps(Request with { Alerts = [ServerAlertKind.SlowMerge] })[^1];
+
+        Assert.Equal("Raise the slow merge warning for every publication in distribution", step.Description);
+        Assert.DoesNotContain("@metric_id = 1,", step.Sql);
+        foreach (var metric in new[] { 5, 6, 7, 8 })
+        {
+            Assert.Contains($"@metric_id = {metric}, @value = @value, @shouldalert = 1;", step.Sql);
+        }
+
+        // A run time is only assumed for agents on a schedule; a speed never is.
+        Assert.Contains("IF @value IS NULL AND @scheduled = 1 SET @value = 600;", step.Sql);
+        Assert.Contains("IF @value IS NULL AND @scheduled = 1 SET @value = 1800;", step.Sql);
+        Assert.Equal(2, step.Sql.Split("@scheduled = 1 SET").Length - 1);
+        Assert.Contains("NOT LIKE N'%-Continuous%'", step.Sql);
+    }
+
+    [Fact]
+    public void A_refused_threshold_does_not_stop_the_other_publications_or_servers()
+    {
+        var steps = ServerAlertScriptBuilder.BuildSteps(Request with { SendTestEmail = true });
+
+        var thresholds = Assert.Single(steps, s => s.Sql.Contains("sp_replmonitorchangepublicationthreshold"));
+        Assert.True(thresholds.ContinueOnError);
+        Assert.Contains("END CATCH", thresholds.Sql);
+        Assert.EndsWith("16, 1, @refused);", thresholds.Sql);
+        Assert.Contains("sp_send_dbmail", steps[^1].Sql);
+        Assert.All(steps.Where(s => s != thresholds), s => Assert.False(s.ContinueOnError));
     }
 
     [Fact]

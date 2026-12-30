@@ -84,14 +84,14 @@ public sealed record ColumnInfo(
     /// <summary>
     /// Columns a column filter must keep. Always the primary key; for merge replication also NOT NULL
     /// columns without a default, because rows inserted at a subscriber without them could not be
-    /// inserted at the publisher.
+    /// inserted at the publisher; for the others a rowversion, which SQL Server puts into every article.
     /// </summary>
     public bool IsRequiredFor(ReplicationType type) =>
-        IsPrimaryKey || (type == ReplicationType.Merge && IsNeededForInserts);
+        IsPrimaryKey || (type == ReplicationType.Merge ? IsNeededForInserts : IsRowVersion);
 
-    private bool IsNeededForInserts =>
-        !IsNullable && !HasDefault && !IsIdentity && !IsComputed &&
-        TypeName is not ("timestamp" or "rowversion");
+    public bool IsRowVersion => TypeName is "timestamp" or "rowversion";
+
+    private bool IsNeededForInserts => !IsNullable && !HasDefault && !IsIdentity && !IsComputed && !IsRowVersion;
 }
 
 /// <summary>An article (table) that is already part of a snapshot or transactional publication.</summary>
@@ -103,7 +103,8 @@ public sealed record ArticleInfo(
     string DestinationTable,
     string? RowFilter,
     IReadOnlyList<string>? Columns,
-    int SubscriptionCount)
+    int SubscriptionCount,
+    bool IsTable = true)
 {
     public string QualifiedName => $"{SourceSchema}.{SourceTable}";
 

@@ -8,10 +8,10 @@ public sealed class PublicationRow(PublicationStatus status)
     public string Location => $"{Status.Publisher} · {Status.PublisherDatabase}";
     public string TypeText => Status.Type.DisplayName();
     public HealthLevel Health => Status.Health;
-    public string StateText => Status.Status.Describe();
+    public string StateText => Status.StateText;
     public string? WarningText => MonitorText.DescribeWarnings(Status.WarningFlags);
     public int? Latency => Status.WorstLatencySeconds;
-    public DateTime? LastSync => Status.LastSync;
+    public DateTimeOffset? LastSync => Status.LastSync;
     public int SubscriptionCount => Status.SubscriptionCount;
     public string SubscriptionText => Status.SubscriptionCount == 1 ? "1 subscriber" : $"{Status.SubscriptionCount} subscribers";
     /// <summary>Has a Log Reader Agent (transactional and peer-to-peer publications).</summary>
@@ -36,7 +36,7 @@ public sealed class PublicationRow(PublicationStatus status)
         (Status.SnapshotAgentMessage?.RunStatus == AgentRunState.Failed ? Status.SnapshotAgentMessage.Comments : null);
 
     internal static string? Format(AgentMessage? message) =>
-        message is null ? null : $"{message.Comments}{(message.Time is { } t ? $"  ({t:g})" : string.Empty)}";
+        message is null ? null : $"{message.Comments}{(message.Time is { } t ? $"  ({t.LocalDateTime:g})" : string.Empty)}";
 }
 
 /// <summary>A subscription as shown in lists, with ready-to-display text.</summary>
@@ -46,17 +46,19 @@ public sealed class SubscriptionRow(SubscriptionStatus status)
     public string Name => $"{Status.Subscriber} · {Status.SubscriberDatabase}";
     public string Source => $"{Status.Publication} — {Status.Publisher} · {Status.PublisherDatabase}";
     public string TypeText => $"{Status.Type.DisplayName()}, {(Status.Kind == SubscriptionKind.Push ? "push" : "pull")}";
-    public string AgentText => Status.Type.SubscriptionAgentName();
 
     /// <summary>Links between peer-to-peer nodes are managed from the publication (remove the node instead).</summary>
     public bool IsPeerToPeer => Status.Type == ReplicationType.PeerToPeer;
     public bool CanReinitialize => !IsPeerToPeer;
     public bool CanRemove => !IsPeerToPeer;
     public HealthLevel Health => Status.Health;
-    public string StateText => Status.Status.Describe();
+    public string StateText => Status.StateText;
+
+    /// <summary>The state with the agent it is about, unless the text already names another one.</summary>
+    public string AgentStateText => Status is { LogReaderStopped: true, AgentStopped: false } ? StateText : $"{StateText} ({Status.Type.SubscriptionAgentName()})";
     public string? WarningText => MonitorText.DescribeWarnings(Status.WarningFlags);
     public int? Latency => Status.LatencySeconds;
-    public DateTime? LastSync => Status.LastSync;
+    public DateTimeOffset? LastSync => Status.LastSync;
     public string? LastMessage => PublicationRow.Format(Status.LastMessage);
 
     public string? ErrorText =>

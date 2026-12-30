@@ -12,7 +12,8 @@ public sealed class ReplicationMonitor(ISqlConnectionFactory connections)
         await using var connection = connections.Create(distributor, distributionDatabase);
         await connection.OpenAsync(cancellationToken);
 
-        var messages = await ReadAgentMessagesAsync(connection, cancellationToken);
+        var clock = await ServerClock.ReadAsync(connection, cancellationToken);
+        var messages = await ReadAgentMessagesAsync(connection, clock, cancellationToken);
         AgentMessage? MessageFor(string? agent) =>
             agent is not null && messages.TryGetValue(agent, out var m) ? m : null;
 
@@ -46,7 +47,7 @@ public sealed class ReplicationMonitor(ISqlConnectionFactory connections)
                     WorstLatencySeconds = row.Int("worst_latency"),
                     AverageLatencySeconds = row.Int("average_latency"),
                     SubscriptionCount = row.Int("subscriptioncount") ?? 0,
-                    LastSync = row.DateTime("last_distsync"),
+                    LastSync = clock.At(row.DateTime("last_distsync")),
                     SnapshotAgentName = snapshotAgent,
                     LogReaderAgentName = logReader,
                     SnapshotAgentMessage = MessageFor(snapshotAgent),
@@ -80,14 +81,86 @@ public sealed class ReplicationMonitor(ISqlConnectionFactory connections)
                     Status = (AgentRunState)(row.Int("status") ?? 0),
                     WarningFlags = row.Int("warning") ?? 0,
                     LatencySeconds = row.Int("latency"),
-                    LastSync = row.DateTime("last_distsync"),
+                    LastSync = clock.At(row.DateTime("last_distsync")),
                     AgentName = agent,
                     LastMessage = MessageFor(agent),
                 });
             }
         }
 
-        return (publications, subscriptions);
+        var stopped = await ReadStoppedAgentsAsync(connection, messages, cancellationToken);
+        return stopped.Count == 0 ? (publications, subscriptions) : MarkStoppedAgents(publications, subscriptions, stopped);
+    }
+
+    /// <summary>
+    /// Says which publications and subscriptions wait for an agent that should be running. The monitor procedures give an
+    /// agent that someone stopped the same status as one between two scheduled runs.
+    /// </summary>
+    internal static (IReadOnlyList<PublicationStatus> Publications, IReadOnlyList<SubscriptionStatus> Subscriptions) MarkStoppedAgents(
+        IReadOnlyList<PublicationStatus> publications, IReadOnlyList<SubscriptionStatus> subscriptions, IReadOnlySet<string> stoppedAgents)
+    {
+        bool IsStopped(string? agent) => agent is not null && stoppedAgents.Contains(agent);
+
+        // The database's log reader may be listed for a snapshot publication too, which doesn't use it.
+        var withoutLogReader = publications
+            .Where(p => p.Type is ReplicationType.Transactional or ReplicationType.PeerToPeer && IsStopped(p.LogReaderAgentName))
+            .Select(p => p.Key)
+            .ToHashSet(StringComparer.Ordinal);
+        var marked = subscriptions
+            .Select(s => s with { AgentStopped = IsStopped(s.AgentName), LogReaderStopped = withoutLogReader.Contains(s.PublicationKey) })
+            .ToList();
+
+        // Its own status doesn't tell: that is the one of its busiest agent, and the Log Reader Agent counts as one of them.
+        var withoutRunningSubscriptions = marked.GroupBy(s => s.PublicationKey).Where(g => g.All(s => s.AgentStopped)).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+        return (publications.Select(p => p with
+        {
+            LogReaderStopped = withoutLogReader.Contains(p.Key),
+            AgentsStopped = withoutRunningSubscriptions.Contains(p.Key),
+        }).ToList(), marked);
+    }
+
+    /// <summary>
+    /// The agents set to run continuously whose job isn't running, or whose last message is that they ended. Jobs of pull
+    /// subscriptions are at the subscriber, so nothing is known about those here.
+    /// </summary>
+    private static async Task<HashSet<string>> ReadStoppedAgentsAsync(
+        SqlConnection connection, IReadOnlyDictionary<string, AgentMessage> messages, CancellationToken cancellationToken)
+    {
+        const string sql =
+            """
+            SELECT a.name,
+                   CASE WHEN EXISTS (SELECT 1 FROM msdb.dbo.sysjobactivity AS ja
+                                     WHERE ja.job_id = a.job_id AND ja.session_id = (SELECT MAX(session_id) FROM msdb.dbo.syssessions)
+                                       AND ja.start_execution_date IS NOT NULL AND ja.stop_execution_date IS NULL) THEN 1 ELSE 0 END AS is_running
+            FROM (SELECT name, job_id FROM dbo.MSdistribution_agents
+                  UNION ALL SELECT name, job_id FROM dbo.MSlogreader_agents
+                  UNION ALL SELECT name, job_id FROM dbo.MSmerge_agents) AS a
+            WHERE EXISTS (SELECT 1 FROM msdb.dbo.sysjobsteps AS s
+                          WHERE s.job_id = a.job_id AND s.subsystem IN (N'Distribution', N'LogReader', N'Merge')
+                            AND s.command COLLATE Latin1_General_CI_AS LIKE N'%-Continuous%');
+            """;
+
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            await using var command = new SqlCommand(sql, connection) { CommandTimeout = 60 };
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var row = new ColumnMap(reader);
+                if (row.String("name") is { } name &&
+                    (!row.Bool("is_running") || (messages.TryGetValue(name, out var message) && message.RunStatus == AgentRunState.Succeeded)))
+                {
+                    result.Add(name);
+                }
+            }
+        }
+        catch (SqlException)
+        {
+            // Reading the jobs needs rights in msdb. Without them a stopped agent shows as "Not running (last run succeeded)".
+        }
+
+        return result;
     }
 
     private static string PeerKey(string? publisher, string? database, string? publication) =>
@@ -128,7 +201,7 @@ public sealed class ReplicationMonitor(ISqlConnectionFactory connections)
     }
 
     /// <summary>The newest history entry of every agent, keyed by agent (job) name.</summary>
-    private static async Task<Dictionary<string, AgentMessage>> ReadAgentMessagesAsync(SqlConnection connection, CancellationToken cancellationToken)
+    private static async Task<Dictionary<string, AgentMessage>> ReadAgentMessagesAsync(SqlConnection connection, ServerClock clock, CancellationToken cancellationToken)
     {
         const string sql =
             """
@@ -169,7 +242,7 @@ public sealed class ReplicationMonitor(ISqlConnectionFactory connections)
                     continue;
                 }
 
-                result[name] = new AgentMessage(name, (AgentRunState)(row.Int("runstatus") ?? 0), row.DateTime("time"),
+                result[name] = new AgentMessage(name, (AgentRunState)(row.Int("runstatus") ?? 0), clock.At(row.DateTime("time")),
                     AgentErrorHints.Explain(row.String("comments")), AgentErrorHints.Explain(row.String("error_text")));
             }
         }

@@ -21,7 +21,10 @@ public enum SyncConflictPolicy
     /// <summary>The destination's version wins.</summary>
     DestinationWins,
 
-    /// <summary>The most recent change wins, by the servers' commit times. Ties go to the source.</summary>
+    /// <summary>
+    /// The most recent change wins, by the servers' commit times. Ties go to the source. A change that came to the
+    /// source from another destination counts from when it was made there, not from when it was synced.
+    /// </summary>
     LatestChangeWins,
 }
 
@@ -68,9 +71,20 @@ public sealed record SyncMember
 
     /// <summary>
     /// The member's number in the group, from 1. In two-way groups it picks the member's own range of
-    /// identity values, so rows inserted in different places never get the same number.
+    /// identity values, so rows inserted in different places never get the same number
+    /// (see <see cref="SyncMemberNumbers"/>).
     /// </summary>
     public int Index { get; init; } = 1;
+
+    /// <summary>
+    /// For <see cref="SyncInitialization.AlreadyInSync"/>: the source's Change Tracking version when the person
+    /// said the destination has the same data. Changes after it are synced, however long it takes until the
+    /// agent's first run. Null: from that first run on.
+    /// </summary>
+    public long? StartVersion { get; init; }
+
+    /// <summary>The same for the destination's own changes, in two-way groups.</summary>
+    public long? OwnStartVersion { get; init; }
 
     public DateTimeOffset CreatedUtc { get; init; } = DateTimeOffset.UtcNow;
 
@@ -158,9 +172,6 @@ public sealed record SyncGroup
     /// <summary>Both conditions, each in brackets so OR inside either one keeps its meaning.</summary>
     public static string CombineFilters(string? group, string member) =>
         string.IsNullOrWhiteSpace(group) ? member.Trim() : $"({group.Trim()}) AND ({member.Trim()})";
-
-    /// <summary>The next free member number.</summary>
-    public int NextMemberIndex => Members.Count == 0 ? 1 : Members.Max(m => m.Index) + 1;
 }
 
 public static class SyncText

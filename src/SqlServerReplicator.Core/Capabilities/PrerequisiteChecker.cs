@@ -57,7 +57,7 @@ public static class PrerequisiteChecker
                 "Your login can't see the service status (VIEW SERVER STATE permission). Make sure SQL Server Agent is running."));
         }
 
-        if (!server.Distributor.IsInstalled)
+        if (server.NeedsDistribution)
         {
             var distribute = ReplicationCapabilities.CanDistribute(server);
             checks.Add(server.IsSysAdmin && distribute.IsSupported
@@ -104,7 +104,7 @@ public static class PrerequisiteChecker
                 if (!db.OwnerIsValid)
                 {
                     checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, $"Database '{database}' has an invalid owner",
-                        "Its owner login no longer exists (common after restoring from another server). Replication can't enable publishing until the owner is fixed.",
+                        "Its owner login doesn't exist on this server (common after restoring from another server). The Log Reader Agent works as the owner, so no changes would be sent until the owner is fixed.",
                         MaintenanceScriptBuilder.FixDatabaseOwner(target, database)));
                 }
 
@@ -179,25 +179,8 @@ public static class PrerequisiteChecker
     /// <summary>True when the address the user typed resolves to the same name SQL Server reports.</summary>
     public static bool AddressMatchesName(string address, string serverName)
     {
-        static string Normalize(string value)
-        {
-            var v = value.Trim();
-            if (v.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase))
-            {
-                v = v[4..];
-            }
-
-            var comma = v.IndexOf(',');
-            if (comma >= 0)
-            {
-                v = v[..comma];
-            }
-
-            return v.ToUpperInvariant();
-        }
-
-        var a = Normalize(address);
-        var n = Normalize(serverName);
+        var a = ServerAddress.WithoutPort(address).ToUpperInvariant();
+        var n = ServerAddress.WithoutPort(serverName).ToUpperInvariant();
         if (a == n)
         {
             return true;

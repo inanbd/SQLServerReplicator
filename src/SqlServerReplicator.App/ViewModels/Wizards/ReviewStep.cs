@@ -1,5 +1,4 @@
-﻿using System.IO;
-using System.Windows;
+﻿using System.Windows;
 using SqlServerReplicator.App.Services;
 using SqlServerReplicator.Core.Capabilities;
 using SqlServerReplicator.Core.Scripting;
@@ -89,15 +88,9 @@ public sealed partial class ReviewStep(string actionText, Func<Task<ReviewConten
     [RelayCommand]
     private void SaveScript()
     {
-        if (Script is null)
+        if (Script is not null)
         {
-            return;
-        }
-
-        var path = dialogs.AskSaveFile("replication-script.sql", "SQL script (*.sql)|*.sql|All files (*.*)|*.*");
-        if (path is not null)
-        {
-            File.WriteAllText(path, Script.ToSqlCmdScript());
+            dialogs.SaveScript("replication-script.sql", Script.ToSqlCmdScript());
         }
     }
 }

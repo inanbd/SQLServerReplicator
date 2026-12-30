@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
+using SqlServerReplicator.Core.Sync;
+using SqlServerReplicator.Sync.Agent;
 
 namespace SqlServerReplicator.Sync.Control;
 
@@ -50,6 +52,21 @@ public sealed class AgentKey
         }
 
         return new AgentKey(bytes);
+    }
+
+    /// <summary>A registered agent's key. Without it nothing can be signed for the agent, so the message says how to get it back.</summary>
+    public static AgentKey Of(RemoteAgentRegistration agent)
+    {
+        try
+        {
+            return FromBase64(agent.Key);
+        }
+        catch (ControlSecurityException ex)
+        {
+            throw new AgentUnavailableException(
+                $"The key of '{agent.Name}' can't be read: it was saved by another Windows account or on another computer. The agent keeps running its " +
+                "sync groups. To manage it from here again, open a setup file that has its key, or remove the agent and add it again.", ex);
+        }
     }
 
     public string ToBase64() => Convert.ToBase64String(_secret);

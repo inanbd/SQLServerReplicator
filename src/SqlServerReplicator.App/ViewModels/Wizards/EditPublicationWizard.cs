@@ -16,6 +16,7 @@ public sealed class EditPublicationWizard : WizardViewModel
     private readonly ReplicationType _type;
     private readonly TablesStep _tables;
     private IReadOnlyList<ArticleInfo> _currentArticles = [];
+    private IReadOnlyList<ArticleInfo> _otherArticles = [];
 
     public EditPublicationWizard(WizardContext context, ServerRegistration server, string database, string publication, ReplicationType type)
         : base($"Change publication '{publication}'", $"{server.EffectiveName} · {database} · {type.DisplayName()} replication")
@@ -36,7 +37,11 @@ public sealed class EditPublicationWizard : WizardViewModel
 
     private async Task<IReadOnlyList<ArticleSelection>> LoadCurrentAsync()
     {
-        _currentArticles = await WizardHelpers.OffUiThread(() => _context.Inspector.GetArticlesAsync(_server, _database, _publication));
+        // Publications made with other tools can also hold procedures and indexed views. The wizard doesn't list those,
+        // so it must not take their absence from the chosen tables as a wish to remove them.
+        var articles = await WizardHelpers.OffUiThread(() => _context.Inspector.GetArticlesAsync(_server, _database, _publication));
+        _currentArticles = articles.Where(a => a.IsTable).ToList();
+        _otherArticles = articles.Where(a => !a.IsTable).ToList();
         return _currentArticles.Select(a => a.ToSelection()).ToList();
     }
 
@@ -80,6 +85,11 @@ public sealed class EditPublicationWizard : WizardViewModel
         if (plan.Removed.Count > 0)
         {
             summary.Add(new("Tables to stop replicating", WizardHelpers.DescribeNames(plan.Removed.Select(a => a.QualifiedName).ToList())));
+        }
+
+        if (_otherArticles.Count > 0)
+        {
+            summary.Add(new("Stays as it is", WizardHelpers.DescribeNames(_otherArticles.Select(a => a.QualifiedName).ToList()) + " (not tables)"));
         }
 
         summary.Add(new("Subscribers",

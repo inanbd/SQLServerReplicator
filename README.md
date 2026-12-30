@@ -9,7 +9,7 @@ cryptic agent error. SQL Server Replicator turns that into short guided wizards.
 servers before anything runs, shows you the exact T-SQL it will execute, and then gives you one
 dashboard for everything you have replicated.
 
-> **Status: milestone 4 (version 0.4).** Transactional, snapshot, merge and peer-to-peer
+> **Status: version 0.6.** Transactional, snapshot, merge and peer-to-peer
 > replication on native SQL Server replication, with remote distributors, detailed monitoring
 > and alerts, plus the **Sync Engine**: one-way and two-way sync built on Change Tracking, which
 > also works for Express and Azure SQL Database sources. Sync Agents can now run on other
@@ -21,7 +21,7 @@ dashboard for everything you have replicated.
 | Area | What it does |
 | --- | --- |
 | **Servers** | Register any number of SQL Server instances (Windows, SQL login or Microsoft Entra ID sign-in). The app reads each server's version, edition, SQL Server Agent status and replication role, and explains what that server can and can't do. |
-| **Dashboard** | Health of every publication and subscription across all servers on one page, with problems listed first in plain language. It refreshes automatically (every 30 seconds by default). |
+| **Dashboard** | Health of every publication and subscription across all servers on one page, with problems listed first in plain language. Replication that someone stopped shows as paused. It refreshes automatically (every 30 seconds by default). |
 | **Set up distribution** | Turns a server into its own distributor, or connects it to a distributor on another server that several publishers share. It suggests a snapshot folder, creates the database master key that SQL Server recommends, and checks the distributor's version and administrative password before anything changes. |
 | **New publication** | Pick a database, a replication type (transactional, snapshot or merge) and the tables, with optional row and column filters. Tables that can't be used are shown with the reason, for example "transactional replication needs a primary key". For merge, choose who wins conflicts and how long subscribers may stay offline. |
 | **Change publication** | Add or remove tables and change row and column filters of a publication that is already running, without recreating it. |
@@ -29,13 +29,13 @@ dashboard for everything you have replicated.
 | **New subscription** | Send one publication to one or many subscribers, as push or pull, creating the destination databases if needed. |
 | **Replicate databases** | The bulk wizard: replicate several databases to one or more servers in a single run, with destination names from a pattern such as `{Database}_Copy`. Choose continuous copies, scheduled full copies or the Sync Engine; a source that can't publish gets the Sync Engine automatically. |
 | **Sync Engine** | Keeps tables in sync without a distributor or SQL Server Agent, so it works with every edition, Express and Azure SQL Database included. **One-way** groups keep read-only copies up to date, with optional row and column filters. **Two-way** groups let the source and every destination change the data; you choose who wins when the same row changes in two places, and each destination gets its own range of identity values. Changes are found with SQL Server Change Tracking and copied every few seconds to once a day. |
-| **Procedures, views and other objects** | Sync groups can also copy procedures, functions, views, triggers, user-defined types, sequences and synonyms, and the tables' indexes, check constraints and foreign keys. The wizard lists the source's objects with the ones that belong with the chosen tables ticked, and can take objects created later too. The Sync Agent keeps them up to date: changes at the source reach the destinations on the next run, and objects dropped at the source are dropped there too, if the agent made them. Triggers are copied switched off to one-way destinations; two-way destinations keep them on, and they skip the changes the Sync Engine brings from other databases. |
+| **Procedures, views and other objects** | Sync groups can also copy procedures, functions, views, triggers, user-defined types, sequences and synonyms, and the tables' indexes, check constraints and foreign keys. The wizard lists the source's objects with the ones that belong with the chosen tables ticked, and can take objects created later too. The Sync Agent keeps them up to date: changes at the source reach the destinations on the next run, and objects dropped at the source are dropped there too, if the agent made them. An object the destination already has under the same name is left alone and reported, unless it's identical and the destination was added as already having the data. Triggers are copied switched off to one-way destinations; two-way destinations keep them on, and they skip the changes the Sync Engine brings from other databases. |
 | **Column changes** | When columns are added, changed, renamed or dropped at the source, the next run makes the same change at the destinations and fills new columns in from the source, without copying the tables again. Indexes, constraints and views that use a changed column are put back afterwards. Only columns that came from the source are changed: columns added at a destination are left alone. The Sync page history lists each change, for example "Added column Discount to dbo.Orders". A new primary key or identity column still needs a new copy, and the run says so. |
 | **Edit sync groups and destinations** | From the Sync page, change a group's name, schedule, how long changes are kept, who wins conflicts, and its tables and row and column filters, without copying everything again: each destination's next run copies only the tables that were added or whose row filter changed, deleting the rows that no longer match. One destination can also be paused on its own, run on its own schedule, get row filters of its own on top of the group's (one-way groups), or move to another database. |
 | **Sync Agent** | A Windows service on this computer that runs the sync groups, also while the app is closed. The app installs, updates, starts and removes it, with one Windows administrator prompt (Settings → Sync Agent on this computer). While it runs, the app's icon stays in the notification area, with the agent's state and a menu to open the app or the Sync page; closing the window leaves it there. The app starts with Windows to keep the icon up (Settings → Start with Windows). |
 | **Sync Agents on other servers** | Run sync groups on a Windows server that stays on, and manage it from the app like the local one. A wizard sets up a **control database** on any SQL Server you choose and saves a package for the server; run its `Install.cmd` there as an administrator. The agent reads its settings from, and reports to, that database, so no new ports are opened. It can email its own alerts, even when nobody has the app open. |
 | **Move your setup** | Export your servers, the Sync Agents on other servers, this computer's sync groups and the alert settings to one file, with the passwords encrypted under a passphrase. Import it on another computer and choose what to take. Sync groups moved this way carry on where they stopped. |
-| **Updates** | Install with `Setup.exe`, for your Windows account and without an administrator. New versions come from a web address or file share you choose: the app checks by itself, downloads only what changed and updates when it restarts (Settings → Updates). |
+| **Updates** | Install with `Setup.exe`, for your Windows account and without an administrator. New versions come from a web address or file share you choose: the app checks by itself, downloads only what changed and updates when you restart it from Settings → Updates, or open it after exiting it. |
 | **Sync page** | Every sync group and destination with its state, the next run, rows copied, where its objects stand and the last error. Sync now, pause a group or one destination, edit a group or a destination, move a destination, copy one again, add or remove destinations, choose the objects a group copies, and review the rows that lost a two-way conflict. |
 | **Monitoring** | For each publication and subscription: the agent's recent history, changes waiting at the distributor, a chart of the delivery delay, merge sessions, and **Measure delay now**, which times each leg of a change's trip with a tracer token. |
 | **Conflicts** | For merge: each conflict's winning and losing versions side by side. Keep the winner, or swap in the losing version everywhere. For two-way sync groups: every losing change, with its values, until you dismiss it. |
@@ -46,8 +46,9 @@ dashboard for everything you have replicated.
 Every wizard ends with a **Review** page that shows the exact T-SQL, step by step, before
 anything changes. You can copy it, or save it as a SQLCMD script to run yourself or keep for change
 control. Passwords are never shown: in the preview they appear as `********`, and in a saved script
-they become SQLCMD variables you fill in when you run it. **Apply** runs the steps one at a time
-with live progress, and you can stop between steps.
+they become SQLCMD variables you fill in when you run it. The script says how to type quotes in them,
+and what to do for Azure SQL Database. **Apply** runs the steps one at a time with live progress, and
+you can stop between steps.
 
 ## Requirements
 
@@ -73,7 +74,6 @@ with live progress, and you can stop between steps.
 | SQL Server 2016, 2017, 2019, 2022, 2025: Enterprise, Standard, Developer | Yes | Push and pull |
 | SQL Server Express | No (SQL Server limitation) | Push only |
 | Azure SQL Managed Instance | Transactional and snapshot | Push and pull |
-
 | Azure SQL Database | No (SQL Server limitation) | Push only |
 
 Peer-to-peer needs Enterprise or Developer edition on every node. Last-writer-wins conflict
@@ -105,8 +105,9 @@ another server.
 - For the Sync Engine, the account you connect with needs permission to turn on Change Tracking
   and snapshot isolation at the source (`db_owner` is enough), and to create tables at the
   destinations.
-- To copy procedures, views and other objects, the Sync Agent's sign-in needs to see their T-SQL
-  at the source (`VIEW DEFINITION`) and to create and change them at the destinations (`db_owner`,
+- To copy procedures, views and other objects, the Sync Agent's sign-in needs `VIEW DEFINITION` on the
+  source database to see their T-SQL (without it the copies stay as they are, and the Sync page says
+  so), and to create and change them at the destinations (`db_owner`,
   or the `CREATE` and `ALTER` permissions for each kind of object, and `REFERENCES` for foreign
   keys). Permissions granted on the objects aren't copied.
 - The account you connect with needs `sysadmin` to set up distribution, and `db_owner` on the
@@ -146,7 +147,7 @@ servers.
 updates, an https address or a file share:
 
 ```powershell
-./build/pack.ps1 -Version 0.6.0 -UpdateSource \\fileserver\share\Replicator -Upload
+./build/pack.ps1 -Version 0.6.1 -UpdateSource \\fileserver\share\Replicator -Upload
 ```
 
 It fetches the latest release from that location, so the new one gets a small delta package,
@@ -207,11 +208,14 @@ Windows account, so the file is useless on another machine or account.
 The Sync Agent keeps its own store in `%ProgramData%\SQL Server Replicator\Agent\agent.db`: the
 sync groups, the servers they use, where each destination stands and the recent runs. Its copies
 of the passwords are encrypted with DPAPI for the system account, and only the system and the
-administrators can open the folder. In the databases, the Sync Engine adds a `replicator` schema:
+administrators can open the folder. If the folder belongs to somebody else, the agent doesn't start
+and tells you what to do. In the databases, the Sync Engine adds a `replicator` schema:
 `replicator.sync_state` at each destination records how far it has synced (and which of its
 columns came from the source, and each table's row filter),
-`replicator.sync_objects` there lists the objects the agent made (it only ever drops those), and
-`replicator.sync_conflicts` at the source of a two-way group keeps the losing changes.
+`replicator.sync_objects` there lists the objects the agent made (it only ever changes or drops those), and
+`replicator.sync_conflicts` at the source of a two-way group keeps the losing changes. Where the
+latest change wins, `replicator.sync_change_times` at the source notes when changes were made at
+the destinations.
 
 A Sync Agent on another server keeps the same store on that server. How it reaches its control
 database (with its password and its key, encrypted for its own account) is in its settings file

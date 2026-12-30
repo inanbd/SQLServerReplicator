@@ -93,7 +93,7 @@ public sealed partial class ServerItemViewModel(ServerRegistration registration)
 
     public IReadOnlyList<DatabaseInfo> UserDatabases => Info?.Databases.Where(d => d.IsUserDatabase).ToList() ?? [];
 
-    public bool CanSetUpDistribution => Info is not null && !Info.Distributor.IsInstalled && ReplicationCapabilities.CanDistribute(Info).IsSupported;
+    public bool CanSetUpDistribution => Info is { NeedsDistribution: true } && ReplicationCapabilities.CanDistribute(Info).IsSupported;
 
     public bool CanStopUsingDistributor => Info?.UsesRemoteDistributor == true;
 
@@ -178,10 +178,31 @@ public sealed partial class ServersViewModel : ObservableObject, IPageViewModel
             _checkedOnce = true;
             await CheckAllAsync();
         }
+        else
+        {
+            await CheckChangedAsync();
+        }
+    }
+
+    /// <summary>
+    /// Checks the servers again whose facts are out of date: running a script on a server drops them, because it can
+    /// change its roles. Without this the page would go on showing, and deciding by, how the server was before.
+    /// </summary>
+    private Task CheckChangedAsync() => Task.WhenAll(Items
+        .Where(i => i.State == ConnectionState.Online && _catalog.GetCachedInfo(i.Registration.Id) is null)
+        .ToList()
+        .Select(CheckAsync));
+
+    /// <summary>Runs a wizard opened from this page, then shows what it changed.</summary>
+    private async Task RunWizardAsync(Task<bool> wizard)
+    {
+        await wizard;
+        await CheckChangedAsync();
     }
 
     private void Sync()
     {
+        var wasEmpty = Items.Count == 0;
         foreach (var removed in Items.Where(i => _catalog.Find(i.Registration.Id) is null).ToList())
         {
             Items.Remove(removed);
@@ -201,7 +222,7 @@ public sealed partial class ServersViewModel : ObservableObject, IPageViewModel
         }
 
         View.Refresh();
-        Selected ??= Items.FirstOrDefault();
+        Selected ??= ListSelection.Restore<ServerItemViewModel>(View, wasEmpty, _ => false);
         OnPropertyChanged(nameof(IsEmpty));
     }
 
@@ -252,6 +273,7 @@ public sealed partial class ServersViewModel : ObservableObject, IPageViewModel
         if (server is not null)
         {
             var item = Items.FirstOrDefault(i => i.Registration.Id == server.Id);
+            SearchText = string.Empty; // The new server has to be in the list, whatever was searched for before.
             Selected = item;
             await CheckAsync(item);
             _toast.Show("Server added", $"{server.EffectiveName} was added.");
@@ -294,11 +316,11 @@ public sealed partial class ServersViewModel : ObservableObject, IPageViewModel
     }
 
     [RelayCommand]
-    private Task SetUpDistributionAsync(ServerItemViewModel? item) => _launcher.SetUpDistributionAsync(item?.Registration);
+    private Task SetUpDistributionAsync(ServerItemViewModel? item) => RunWizardAsync(_launcher.SetUpDistributionAsync(item?.Registration));
 
     /// <summary>Has SQL Server Agent on this server email when replication fails.</summary>
     [RelayCommand]
-    private Task SetUpEmailAlertsAsync(ServerItemViewModel? item) => _launcher.SetUpServerAlertsAsync(item?.Registration);
+    private Task SetUpEmailAlertsAsync(ServerItemViewModel? item) => RunWizardAsync(_launcher.SetUpServerAlertsAsync(item?.Registration));
 
     /// <summary>Stops a publisher from using its remote distributor, for example to move it to another one.</summary>
     [RelayCommand]
@@ -366,11 +388,11 @@ public sealed partial class ServersViewModel : ObservableObject, IPageViewModel
     }
 
     [RelayCommand]
-    private Task ReplicateFromAsync(ServerItemViewModel? item) => _launcher.ReplicateDatabasesAsync(item?.Registration);
+    private Task ReplicateFromAsync(ServerItemViewModel? item) => RunWizardAsync(_launcher.ReplicateDatabasesAsync(item?.Registration));
 
     [RelayCommand]
-    private Task NewPublicationAsync(ServerItemViewModel? item) => _launcher.NewPublicationAsync(item?.Registration);
+    private Task NewPublicationAsync(ServerItemViewModel? item) => RunWizardAsync(_launcher.NewPublicationAsync(item?.Registration));
 
     [RelayCommand]
-    private Task NewSyncGroupAsync(ServerItemViewModel? item) => _launcher.NewSyncGroupAsync(item?.Registration);
+    private Task NewSyncGroupAsync(ServerItemViewModel? item) => RunWizardAsync(_launcher.NewSyncGroupAsync(item?.Registration));
 }

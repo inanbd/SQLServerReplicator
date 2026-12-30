@@ -145,6 +145,44 @@ run. Running it on Windows 11 with SQL Server 2025 Standard found, and 0.4.1 fix
 - The installer, an update from 0.4.0 to 0.4.1 (a 567 KB delta), the agent's update and the
   uninstall were all tried for real; the uninstall keeps your data.
 
+## Version 0.6.1: fixes from a full test
+
+No new features: the whole app was tested against SQL Server 2025, and what went wrong was fixed.
+
+- **Two-way groups**: a run that fails or is stopped no longer leaves an identity counter in another
+  database's range. A failure on one side loses no changes and no conflicts, and changes users make
+  while a new copy commits reach the source. *Latest change wins* goes by when a change was made,
+  not when it was synced.
+- **Rows that move**: a row moved to a new parent keeps the rows below it when the old parent is deleted
+  with `ON DELETE CASCADE`, tables that point at each other sync, and a deleted row's unique value
+  can be used again in the same run.
+- **`TRUNCATE TABLE` is noticed**: one-way groups copy the table again, two-way groups stop and ask.
+- **Column changes**: a column that takes an old column's name gets its own values, columns a failed run
+  didn't fill in are filled in by the next one, and a narrowed column waits for the rows to fit. A
+  row that doesn't fit is named with its table, column and key.
+- **Destinations that already have the data** get the tables and columns they lack and every change
+  since they were added, also after a move.
+- **Objects**: the destination's own objects with a wanted name are left alone and reported, copies stay
+  when their source can't be read, and renamed or moved modules are followed.
+- **Many tables**: a run's version check takes one query, not one per table.
+- **Sync Agent**: a failed update puts the old version back, every group gets its turn while first copies
+  run, two people editing a group keep each other's changes, and requests the agent refuses are
+  shown.
+- **Native replication**: subscribers of publications without `immediate_sync` get added and changed
+  tables, setting up distribution again does what an unfinished setup left out, a step stopped by a
+  deadlock runs again, and replication someone stopped shows as paused.
+- **Merge conflicts** can be settled in tables with computed columns, without touching the conflicts of
+  other subscribers.
+- **The app**: lists are read again after every action, a refresh never selects another item in place of
+  the chosen one, and saved SQLCMD scripts run as they are in sqlcmd.
+
+### Known limits of 0.6.1
+
+- On SQL Server 2025, a `db_owner` who isn't a sysadmin may be unable to start a snapshot, because the
+  connection to the distributor doesn't trust the server's certificate.
+- Pull agents run at the subscriber, so the app can't see when someone stopped one.
+- Rows that an older version lost aren't found by themselves; *Copy again* brings them back.
+
 ## Version 0.6: column changes, editing and the tray icon
 
 - **Column changes without copying again**: columns added, changed, renamed or dropped at the
@@ -211,7 +249,8 @@ run. Running it on Windows 11 with SQL Server 2025 Standard found, and 0.4.1 fix
   that can't be altered are dropped and made again, with schema-bound views and functions in the
   way moved aside and made again. Objects dropped at the source are dropped at the destinations
   only if the agent made them: it notes each one in `replicator.sync_objects`, and never touches
-  the destination's own objects.
+  the destination's own objects. At a destination added as already having the data, identical objects
+  are noted as the agent's, so later changes follow.
 - **Triggers by direction**: one-way copies get them switched off, because what they do at the
   source arrives with the synced rows. Two-way copies keep them on, with a first line that skips
   the changes the Sync Engine applies (it marks its own sessions with `SESSION_CONTEXT`), so a
@@ -234,6 +273,13 @@ run. Running it on Windows 11 with SQL Server 2025 Standard found, and 0.4.1 fix
   destinations still uses its source name. Triggers are moved to the renamed tables.
 - At the source of a two-way group, triggers still run for changes that come from destinations
   (only the copies at destinations skip the Sync Engine's changes).
+- A function used by a computed column or a plain default at a destination can't be changed there; the
+  Sync page names the column.
+- An object encrypted at the source after it was copied keeps its last copy.
+- With `ON DELETE CASCADE` keys, a row moved to a new parent that also takes over a unique value of the
+  deleted parent loses the rows below it at the destination (*Copy again* brings them back).
+- A table emptied with `TRUNCATE TABLE` between adding a destination that already has the data and its
+  first run isn't noticed.
 - Permissions, users, roles, statistics, full-text indexes and partitioning aren't copied.
 - A one-way copy's sequence follows the source's position at most every six hours (or on the
   next object change), not with every number taken.

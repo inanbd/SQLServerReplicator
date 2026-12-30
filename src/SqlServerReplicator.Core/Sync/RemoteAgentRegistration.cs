@@ -25,7 +25,7 @@ public sealed record RemoteAgentRegistration
     /// <summary>The password made for a SQL login or contained user; null for a Windows account.</summary>
     public string? Password { get; init; }
 
-    /// <summary>The agent's key (32 bytes, base64).</summary>
+    /// <summary>The agent's key (32 bytes, base64); empty when this Windows account can't decrypt the stored one.</summary>
     public required string Key { get; init; }
 
     /// <summary>The agent emails its own alerts, with this app's email settings.</summary>

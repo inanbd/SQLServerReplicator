@@ -84,6 +84,9 @@ public sealed class SyncObjectPass(TimeProvider? time = null)
         }
         catch (Exception ex) when (ex is SqlException or InvalidOperationException or SyncObjectException)
         {
+            // A statement stopped halfway ends in an error too, but stopping isn't a problem to report.
+            cancellationToken.ThrowIfCancellationRequested();
+
             // Reading the catalogs failed (permissions, say): report it and try again on the next run.
             var status = new SyncObjectStatus
             {
@@ -101,6 +104,7 @@ public sealed class SyncObjectPass(TimeProvider? time = null)
     /// check constraints and schema-bound views and functions the agent made on them, then makes the
     /// types and functions the tables' computed columns may need. Problems are left for the pass after the copy.
     /// </summary>
+    /// <exception cref="SyncSetupException">What would be dropped couldn't be made again.</exception>
     public async Task PrepareForCopyAsync(
         SqlConnection source, SqlConnection destination, SyncGroup group, SyncMember member, IReadOnlyList<SyncTablePlan> tables,
         CancellationToken cancellationToken)
@@ -110,11 +114,18 @@ public sealed class SyncObjectPass(TimeProvider? time = null)
         if (records.Count > 0)
         {
             var catalog = await SyncObjectReader.ReadAsync(destination, DestinationTables(tables), cancellationToken);
-            foreach (var step in SyncObjectPlanner.BeforeCopy(tables, catalog, records))
+            var steps = SyncObjectPlanner.BeforeCopy(tables, catalog, records);
+            if (steps.Count > 0 && group.CopiesObjects && !await SyncObjectReader.CanReadDefinitionsAsync(source, null, cancellationToken))
+            {
+                throw new SyncSetupException(
+                    $"{CantReadDefinitions(source)} Without it the constraints and views the Sync Agent has to move out of the way for the copy couldn't be made again, so nothing was copied.");
+            }
+
+            foreach (var step in steps)
             {
                 try
                 {
-                    await RunStepAsync(destination, step, 0, cancellationToken);
+                    await RunStepAsync(destination, step, group.Id, member.Id, cancellationToken);
                 }
                 catch (StepException ex)
                 {
@@ -124,30 +135,53 @@ public sealed class SyncObjectPass(TimeProvider? time = null)
             }
         }
 
-        if (group.CopiesObjects)
+        await PrepareForColumnsAsync(source, destination, group, member, tables, cancellationToken);
+    }
+
+    /// <summary>
+    /// Makes the types and functions that the tables' computed columns and defaults may need, before columns are
+    /// added or changed. Problems are left for the pass after the run.
+    /// </summary>
+    public async Task PrepareForColumnsAsync(
+        SqlConnection source, SqlConnection destination, SyncGroup group, SyncMember member, IReadOnlyList<SyncTablePlan> tables,
+        CancellationToken cancellationToken)
+    {
+        if (!group.CopiesObjects)
         {
-            try
-            {
-                await ApplyAsync(source, destination, group, member, tables, SyncObjectStage.BeforeTables, cancellationToken);
-            }
-            catch (Exception ex) when (ex is SqlException or StepException)
-            {
-                // The pass after the copy tries again and reports what's wrong.
-            }
+            return;
+        }
+
+        try
+        {
+            await ApplyAsync(source, destination, group, member, tables, SyncObjectStage.BeforeTables, cancellationToken);
+        }
+        catch (Exception ex) when (ex is SqlException or StepException or SyncObjectException)
+        {
+            // The pass after the run tries again and reports what's wrong.
         }
     }
+
+    private static string CantReadDefinitions(SqlConnection source) =>
+        $"The source's sign-in may not see how the objects in {source.Database} are defined. Give it the VIEW DEFINITION permission on that database.";
 
     private static List<(string, string)> DestinationTables(IReadOnlyList<SyncTablePlan> tables) =>
         tables.Select(t => (t.Selection.EffectiveDestinationSchema, t.Selection.EffectiveDestinationTable)).ToList();
 
     private static string OptionsKey(SyncGroup group, SyncMember member, IReadOnlyList<SyncTablePlan> tables) =>
-        $"{group.Objects?.Key()}|{group.Direction}|{member.Index}|" +
+        $"{group.Objects?.Key()}|{group.Direction}|{member.Index}|{member.Initialization}|" +
         string.Join(",", tables.Select(t => $"{t.Source.Schema}.{t.Source.Name}>{t.Selection.EffectiveDestinationSchema}.{t.Selection.EffectiveDestinationTable}:{t.Selection.DescribeFilters()}"));
 
     private async Task<SyncObjectStatus> ApplyAsync(
         SqlConnection source, SqlConnection destination, SyncGroup group, SyncMember member, IReadOnlyList<SyncTablePlan> tables,
         SyncObjectStage stage, CancellationToken cancellationToken)
     {
+        // Without the permission, objects are missing or have no T-SQL, as if they had been dropped or emptied.
+        // Taking away the copies of a group that no longer copies objects needs nothing from the source.
+        if (group.CopiesObjects && !await SyncObjectReader.CanReadDefinitionsAsync(source, null, cancellationToken))
+        {
+            throw new SyncObjectException($"{CantReadDefinitions(source)} Until then, the copies at the destination stay as they are.");
+        }
+
         var sourceCatalog = await SyncObjectReader.ReadAsync(source, tables.Select(t => (t.Source.Schema, t.Source.Name)).ToList(), cancellationToken);
         var destinationCatalog = await SyncObjectReader.ReadAsync(destination, DestinationTables(tables), cancellationToken);
         var records = await SyncObjectReader.ReadRecordsAsync(destination, group.Id, member.Id, cancellationToken);
@@ -160,6 +194,8 @@ public sealed class SyncObjectPass(TimeProvider? time = null)
             Source = sourceCatalog,
             Destination = destinationCatalog,
             Records = records,
+            OtherRecords = await SyncObjectReader.ReadOtherRecordsAsync(destination, group.Id, member.Id, cancellationToken),
+            AlreadyInSync = member.Initialization == SyncInitialization.AlreadyInSync,
             Stage = stage,
         });
         return await ApplyPlanAsync(destination, plan, group.Id, member.Id, cancellationToken);
@@ -180,48 +216,52 @@ public sealed class SyncObjectPass(TimeProvider? time = null)
             }
         }
 
+        foreach (var record in plan.Adopted)
+        {
+            await NoteAsync(destination, null, record, SyncObjectNote.Keep, groupId, memberId, cancellationToken);
+        }
+
+        var stillThere = new List<SyncObjectRecord>();
         foreach (var step in plan.Drops)
         {
             try
             {
-                await RunStepAsync(destination, step, 0, cancellationToken);
-                await NoteAsync(destination, step, groupId, memberId, cancellationToken);
+                await RunStepAsync(destination, step, groupId, memberId, cancellationToken);
                 dropped++;
             }
             catch (StepException ex)
             {
                 failed.Add(new SyncObjectIssue(step.Description, $"It couldn't be dropped: {Message(ex.Error)}"));
+                stillThere.Add(step.Object);
             }
         }
 
         foreach (var record in plan.Stale)
         {
-            await NoteAsync(destination, new SyncObjectStep { Object = record, Description = "", Statements = [], Note = SyncObjectNote.Forget },
-                groupId, memberId, cancellationToken);
+            await NoteAsync(destination, null, record, SyncObjectNote.Forget, groupId, memberId, cancellationToken);
         }
 
         // Objects that need others are made after them; whatever still fails is tried again while
-        // each round makes something new (a view over a view the ordering couldn't see, say).
-        var pending = plan.Creates.Select(s => (Step: s, Done: 0, Error: (string?)null)).ToList();
+        // each round makes something new (a view over a view the ordering couldn't see, say). What couldn't be
+        // dropped can't be made again and is reported already.
+        var pending = plan.Creates.Where(s => !stillThere.Any(s.Object.Matches)).Select(s => (Step: s, Error: (string?)null)).ToList();
         bool progress;
         do
         {
             progress = false;
             for (var i = 0; i < pending.Count; i++)
             {
-                var (step, done, _) = pending[i];
+                var step = pending[i].Step;
                 try
                 {
-                    done = await RunStepAsync(destination, step, done, cancellationToken);
-                    await NoteAsync(destination, step, groupId, memberId, cancellationToken);
+                    await RunStepAsync(destination, step, groupId, memberId, cancellationToken);
                     pending.RemoveAt(i--);
                     applied++;
                     progress = true;
                 }
                 catch (StepException ex)
                 {
-                    pending[i] = (step, ex.Done, Message(ex.Error));
-                    progress |= ex.Done > done;
+                    pending[i] = (step, Message(ex.Error));
                 }
             }
         }
@@ -239,17 +279,16 @@ public sealed class SyncObjectPass(TimeProvider? time = null)
         };
     }
 
-    private sealed class StepException(SqlException error, int done) : Exception(error.Message, error)
+    private sealed class StepException(SqlException error) : Exception(error.Message, error)
     {
         public SqlException Error { get; } = error;
-        public int Done { get; } = done;
     }
 
     /// <summary>
-    /// Runs a step's statements from <paramref name="from"/> on, with the settings a module keeps.
-    /// Returns how many have run; a failure says how many had run before it.
+    /// Runs a step's statements, with the settings a module keeps, and notes what happened, all or
+    /// nothing: the note is what tells the agent's objects from the destination's own.
     /// </summary>
-    private static async Task<int> RunStepAsync(SqlConnection connection, SyncObjectStep step, int from, CancellationToken cancellationToken)
+    private static async Task RunStepAsync(SqlConnection connection, SyncObjectStep step, Guid groupId, Guid memberId, CancellationToken cancellationToken)
     {
         var settings = !step.AnsiNulls || !step.QuotedIdentifier;
         if (settings)
@@ -257,19 +296,20 @@ public sealed class SyncObjectPass(TimeProvider? time = null)
             await ExecAsync(connection, $"SET ANSI_NULLS {(step.AnsiNulls ? "ON" : "OFF")}; SET QUOTED_IDENTIFIER {(step.QuotedIdentifier ? "ON" : "OFF")};", cancellationToken);
         }
 
-        var done = from;
         try
         {
-            for (; done < step.Statements.Count; done++)
+            await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+            foreach (var statement in step.Statements)
             {
-                await ExecAsync(connection, step.Statements[done], cancellationToken);
+                await ExecAsync(connection, statement, cancellationToken, transaction);
             }
 
-            return done;
+            await NoteAsync(connection, transaction, step.Object, step.Note, groupId, memberId, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
         }
         catch (SqlException ex)
         {
-            throw new StepException(ex, done);
+            throw new StepException(ex);
         }
         finally
         {
@@ -280,29 +320,30 @@ public sealed class SyncObjectPass(TimeProvider? time = null)
         }
     }
 
-    private static async Task NoteAsync(SqlConnection connection, SyncObjectStep step, Guid groupId, Guid memberId, CancellationToken cancellationToken)
+    private static async Task NoteAsync(
+        SqlConnection connection, SqlTransaction? transaction, SyncObjectRecord record, SyncObjectNote note, Guid groupId, Guid memberId, CancellationToken cancellationToken)
     {
-        if (step.Note == SyncObjectNote.Leave)
+        if (note == SyncObjectNote.Leave)
         {
             return;
         }
 
-        await using var command = new SqlCommand(step.Note == SyncObjectNote.Keep ? SyncObjectSql.WriteRecord : SyncObjectSql.DeleteRecord, connection)
+        await using var command = new SqlCommand(note == SyncObjectNote.Keep ? SyncObjectSql.WriteRecord : SyncObjectSql.DeleteRecord, connection, transaction)
         {
             CommandTimeout = CommandTimeoutSeconds,
         };
         command.Parameters.Add(new SqlParameter("@group", SqlDbType.UniqueIdentifier) { Value = groupId });
         command.Parameters.Add(new SqlParameter("@member", SqlDbType.UniqueIdentifier) { Value = memberId });
-        command.Parameters.Add(new SqlParameter("@kind", SqlDbType.VarChar, 20) { Value = step.Object.Kind.ToString() });
-        command.Parameters.Add(new SqlParameter("@schema", SqlDbType.NVarChar, 128) { Value = step.Object.Schema });
-        command.Parameters.Add(new SqlParameter("@name", SqlDbType.NVarChar, 128) { Value = step.Object.Name });
-        command.Parameters.Add(new SqlParameter("@parent", SqlDbType.NVarChar, 300) { Value = step.Object.Parent });
+        command.Parameters.Add(new SqlParameter("@kind", SqlDbType.VarChar, 20) { Value = record.Kind.ToString() });
+        command.Parameters.Add(new SqlParameter("@schema", SqlDbType.NVarChar, 128) { Value = record.Schema });
+        command.Parameters.Add(new SqlParameter("@name", SqlDbType.NVarChar, 128) { Value = record.Name });
+        command.Parameters.Add(new SqlParameter("@parent", SqlDbType.NVarChar, 300) { Value = record.Parent });
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private static async Task ExecAsync(SqlConnection connection, string sql, CancellationToken cancellationToken)
+    private static async Task ExecAsync(SqlConnection connection, string sql, CancellationToken cancellationToken, SqlTransaction? transaction = null)
     {
-        await using var command = new SqlCommand(sql, connection) { CommandTimeout = CommandTimeoutSeconds };
+        await using var command = new SqlCommand(sql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 

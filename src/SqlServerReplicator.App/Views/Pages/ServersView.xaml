@@ -90,7 +90,7 @@
                                         <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource SystemFillColorCriticalBrush}" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding State}" Value="{x:Static vm:ConnectionState.Checking}">
-                                        <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                                        <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
                                     </DataTrigger>
                                 </DataTemplate.Triggers>
                             </DataTemplate>

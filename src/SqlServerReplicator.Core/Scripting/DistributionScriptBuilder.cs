@@ -2,11 +2,13 @@ namespace SqlServerReplicator.Core.Scripting;
 
 public sealed record DistributionSetupRequest
 {
+    public const string DefaultDatabase = "distribution";
+
     public required ScriptTarget Server { get; init; }
 
     /// <summary>The server's <c>@@SERVERNAME</c>.</summary>
     public required string ReplicationName { get; init; }
-    public string DistributionDatabase { get; init; } = "distribution";
+    public string DistributionDatabase { get; init; } = DefaultDatabase;
 
     /// <summary>Where the snapshot agent writes files. Use a UNC share if pull subscriptions will be used.</summary>
     public required string SnapshotFolder { get; init; }
@@ -23,7 +25,10 @@ public sealed record DistributionSetupRequest
     public bool CreateMasterKey { get; init; } = true;
 }
 
-/// <summary>Configures a server as its own distributor (the most common setup).</summary>
+/// <summary>
+/// Configures a server as its own distributor (the most common setup). Each step does nothing when its part is
+/// there already, so a setup that stopped halfway can be run again.
+/// </summary>
 public static class DistributionScriptBuilder
 {
     public static ReplicationScript Build(DistributionSetupRequest request)
@@ -31,9 +36,12 @@ public static class DistributionScriptBuilder
         var s = request.Server;
         var script = new ReplicationScript($"Set up distribution on {s.DisplayName}");
 
-        script.Add(StepFactory.Exec(s, "master", $"Make {s.DisplayName} its own distributor",
+        script.Add(StepFactory.Build(s, "master", $"Make {s.DisplayName} its own distributor",
+        [
+            "IF NOT EXISTS (SELECT 1 FROM sys.servers WHERE is_distributor = 1)",
             new ProcCall("sys.sp_adddistributor")
-                .Arg("distributor", request.ReplicationName)));
+                .Arg("distributor", request.ReplicationName),
+        ]));
 
         var createDb = new ProcCall("sys.sp_adddistributiondb")
             .Arg("database", request.DistributionDatabase);
@@ -53,7 +61,11 @@ public static class DistributionScriptBuilder
             .Arg("max_distretention", request.MaxRetentionHours)
             .Arg("history_retention", request.HistoryRetentionHours)
             .Arg("security_mode", 1);
-        script.Add(StepFactory.Exec(s, "master", $"Create the distribution database '{request.DistributionDatabase}'", createDb));
+        script.Add(StepFactory.Build(s, "master", $"Create the distribution database '{request.DistributionDatabase}'",
+        [
+            $"IF NOT EXISTS (SELECT 1 FROM msdb.dbo.MSdistributiondbs WHERE name = {TSql.Literal(request.DistributionDatabase)})",
+            createDb,
+        ]));
 
         if (request.CreateMasterKey)
         {
@@ -76,7 +88,9 @@ public static class DistributionScriptBuilder
                 EXEC sys.sp_addextendedproperty N'SnapshotFolder', {folder}, N'user', N'dbo', N'table', N'UIProperties';
             """));
 
-        script.Add(StepFactory.Exec(s, "master", $"Allow {s.DisplayName} to publish through this distributor",
+        script.Add(StepFactory.Build(s, "master", $"Allow {s.DisplayName} to publish through this distributor",
+        [
+            $"IF NOT EXISTS (SELECT 1 FROM msdb.dbo.MSdistpublishers WHERE UPPER(name) = UPPER({TSql.Literal(request.ReplicationName)}))",
             new ProcCall("sys.sp_adddistpublisher")
                 .Arg("publisher", request.ReplicationName)
                 .Arg("distribution_db", request.DistributionDatabase)
@@ -84,7 +98,8 @@ public static class DistributionScriptBuilder
                 .Arg("working_directory", request.SnapshotFolder)
                 .TrueFalse("trusted", false)
                 .Arg("thirdparty_flag", 0)
-                .Arg("publisher_type", "MSSQLSERVER")));
+                .Arg("publisher_type", "MSSQLSERVER"),
+        ]));
 
         return script;
     }

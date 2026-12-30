@@ -1,4 +1,3 @@
-using System.IO;
 using System.Windows;
 using SqlServerReplicator.App.Services;
 using SqlServerReplicator.Core.Abstractions;
@@ -44,15 +43,9 @@ public sealed partial class ActivityViewModel(IActivityLog log, DialogService di
     [RelayCommand]
     private void SaveScript()
     {
-        if (Selected?.Script is not { } script)
+        if (Selected?.Script is { } script)
         {
-            return;
-        }
-
-        var path = dialogs.AskSaveFile($"activity-{Selected.Timestamp.LocalDateTime:yyyyMMdd-HHmmss}.sql", "SQL script (*.sql)|*.sql|All files (*.*)|*.*");
-        if (path is not null)
-        {
-            File.WriteAllText(path, script);
+            dialogs.SaveScript($"activity-{Selected.Timestamp.LocalDateTime:yyyyMMdd-HHmmss}.sql", script);
         }
     }
 

@@ -214,6 +214,46 @@ public sealed class TwoWaySyncIntegrationTests(SqlServerFixture sql)
     }
 
     [Fact]
+    public async Task The_latest_change_wins_by_when_it_was_made_not_by_when_it_was_synced()
+    {
+        await using var test = await TwoWayTest.StartAsync(sql, SyncConflictPolicy.LatestChangeWins, memberCount: 2);
+        var (one, two) = (test.Members[0], test.Members[1]);
+        var engine = test.Engine;
+        async Task<SyncRunResult> SyncAsync(SyncMember member)
+        {
+            var run = await engine.SyncAsync(test.Group, member, sql.Servers);
+            Assert.True(run.Succeeded, run.Error);
+            return run;
+        }
+
+        Assert.True((await engine.InitializeAsync(test.Group, one, sql.Servers)).Succeeded);
+        Assert.True((await engine.InitializeAsync(test.Group, two, sql.Servers)).Succeeded);
+
+        // One changes the rows before two does, but its changes only reach the source after that.
+        await test.AtMemberAsync(one, "UPDATE dbo.Orders SET Amount = 900 WHERE Id = 1; UPDATE dbo.Tags SET Label = N'first' WHERE Code = 'A'; DELETE dbo.Tags WHERE Code = 'C';");
+        await Task.Delay(100);
+        await test.AtMemberAsync(two, "UPDATE dbo.Orders SET Amount = 1100 WHERE Id = 1; UPDATE dbo.Tags SET Label = N'kept' WHERE Code = 'C';");
+        Assert.Equal(0, (await SyncAsync(one)).Conflicts);
+        var run = await SyncAsync(two);
+        Assert.Equal(2, run.Conflicts);
+        Assert.Equal(1100m, await test.SourceScalarAsync<decimal>("SELECT Amount FROM dbo.Orders WHERE Id = 1"));
+        Assert.Equal("kept", await test.SourceScalarAsync<string>("SELECT Label FROM dbo.Tags WHERE Code = 'C'"));
+        await test.AssertSameAsync(two);
+        await SyncAsync(one);
+        await test.AssertSameAsync(one);
+
+        // A change at the source after one from a member counts from when it was made there.
+        await test.AtMemberAsync(one, "UPDATE dbo.Tags SET Label = N'from one' WHERE Code = 'A';");
+        await SyncAsync(one);
+        await test.AtMemberAsync(two, "UPDATE dbo.Tags SET Label = N'from two' WHERE Code = 'A';");
+        await Task.Delay(100);
+        await test.AtSourceAsync("UPDATE dbo.Tags SET Label = N'from the source' WHERE Code = 'A';");
+        Assert.Equal(1, (await SyncAsync(two)).Conflicts);
+        Assert.Equal("from the source", await test.SourceScalarAsync<string>("SELECT Label FROM dbo.Tags WHERE Code = 'A'"));
+        await test.AssertSameAsync(two);
+    }
+
+    [Fact]
     public async Task Changes_from_one_member_reach_the_others()
     {
         await using var test = await TwoWayTest.StartAsync(sql, SyncConflictPolicy.SourceWins, memberCount: 2);

@@ -16,6 +16,10 @@ public static class Program
     {
         VelopackApp.Build()
             .SetArgs(args)
+
+            // Applying a waiting update closes every copy of the app, also one that is changing a server right now. Opening
+            // the app again must only bring that one forward; the update waits for a start with no copy running.
+            .SetAutoApplyOnStartup(!Services.SingleInstance.IsRunning())
             .OnBeforeUninstallFastCallback(_ => Services.WindowsStartup.Set(false))
             .OnRestarted(version => UpdatedTo = version.ToString())
             .Run();

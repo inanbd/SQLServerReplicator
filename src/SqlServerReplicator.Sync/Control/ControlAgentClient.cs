@@ -26,6 +26,19 @@ public sealed record RemoteAgentSnapshot(ControlAgentRow Row, AgentConfig? Confi
     /// writes new settings.
     /// </summary>
     public string? SettingsProblem { get; init; }
+
+    /// <summary>What the agent itself last reported; null when it never did or the report can't be read. Reports aren't signed.</summary>
+    public AgentStatus? Reported { get; init; }
+
+    /// <summary>The latest requests sent to the agent, newest first.</summary>
+    public IReadOnlyList<SentRequest> Requests { get; init; } = [];
+
+    /// <summary>
+    /// The latest request for a destination (or its whole group), when the agent refused it or never got it in time.
+    /// Asking again settles an older refusal.
+    /// </summary>
+    public SentRequest? FindRefused(Guid groupId, Guid memberId) =>
+        Requests.FirstOrDefault(r => r.GroupId == groupId && (r.MemberId is null || r.MemberId == memberId)) is { Refusal.Length: > 0 } latest ? latest : null;
 }
 
 /// <summary>
@@ -37,6 +50,9 @@ public sealed class ControlAgentClient(ControlDatabase control, Guid agentId, Ag
     : ISyncAgentClient
 {
     private const int MaxAttempts = 5;
+
+    /// <summary>Requests are only kept to look back at; the agent refuses them after minutes.</summary>
+    private static readonly TimeSpan CommandRetention = TimeSpan.FromDays(30);
     private readonly TimeProvider _time = time ?? TimeProvider.System;
 
     public Guid AgentId { get; } = agentId;
@@ -58,26 +74,42 @@ public sealed class ControlAgentClient(ControlDatabase control, Guid agentId, Ag
                 problem = ex.Message;
             }
 
-            AgentStatus? reported = null;
-            if (row.Report?.Status is { } json)
+            var reported = ReadReport(row);
+            var commands = await Control.GetRecentCommandsAsync(AgentId, cancellationToken);
+            return new RemoteAgentSnapshot(row, config, Merge(row, config, reported))
             {
-                try
-                {
-                    reported = JsonSerializer.Deserialize<AgentStatus>(json, AgentProtocol.Json);
-                }
-                catch (JsonException)
-                {
-                    // An unreadable report is shown as no report; the settings still are.
-                }
-            }
-
-            return new RemoteAgentSnapshot(row, config, Merge(row, config, reported)) { SettingsProblem = problem };
+                SettingsProblem = problem,
+                Reported = reported,
+                Requests = SentRequest.Read(commands, key, AgentId),
+            };
         });
+
+    /// <summary>The status the agent wrote; an unreadable one counts as none.</summary>
+    private static AgentStatus? ReadReport(ControlAgentRow row)
+    {
+        if (row.Report?.Status is not { } json)
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<AgentStatus>(json, AgentProtocol.Json) is { Agent: not null, Groups: not null, Servers: not null } status &&
+                   status.Groups.All(g => g is { Group: not null, Members: not null })
+                ? status
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     public async Task<AgentStatus> GetStatusAsync(CancellationToken cancellationToken = default) =>
         (await GetSnapshotAsync(cancellationToken)).Status;
 
-    public Task<SyncGroup> SaveGroupAsync(SyncGroup group, IEnumerable<ServerRegistration> servers, CancellationToken cancellationToken = default)
+    public Task<SyncGroup> SaveGroupAsync(
+        SyncGroup group, IEnumerable<ServerRegistration> servers, CancellationToken cancellationToken = default, SyncGroup? editedFrom = null)
     {
         SyncGroupRules.Validate(group);
         var sent = servers.ToList();
@@ -88,16 +120,25 @@ public sealed class ControlAgentClient(ControlDatabase control, Guid agentId, Ag
 
         return CallAsync(async () =>
         {
+            var saved = group;
             await ChangeAsync(config =>
             {
-                SyncGroupRules.CheckChange(config.FindGroup(group.Id), group);
+                var current = config.FindGroup(group.Id);
+                if (editedFrom is not null)
+                {
+                    // On the settings as they are now, which may hold what another console changed since the edit started.
+                    saved = SyncGroupMerge.Merge(editedFrom, group, current);
+                    SyncGroupRules.Validate(saved);
+                }
+
+                SyncGroupRules.CheckChange(current, saved);
                 var known = config.Servers.ToDictionary(s => s.Id);
                 foreach (var server in sent)
                 {
                     known[server.Id] = Seal(server, known.GetValueOrDefault(server.Id));
                 }
 
-                foreach (var id in group.Members.Select(m => m.ServerId).Append(group.SourceServerId))
+                foreach (var id in saved.Members.Select(m => m.ServerId).Append(saved.SourceServerId))
                 {
                     if (!known.ContainsKey(id))
                     {
@@ -105,10 +146,10 @@ public sealed class ControlAgentClient(ControlDatabase control, Guid agentId, Ag
                     }
                 }
 
-                var groups = config.Groups.Where(g => g.Id != group.Id).Append(group).ToList();
+                var groups = config.Groups.Where(g => g.Id != saved.Id).Append(saved).ToList();
                 return config with { Groups = groups, Servers = UsedServers(groups, known.Values) };
             }, cancellationToken);
-            return group;
+            return saved;
         });
     }
 
@@ -191,9 +232,9 @@ public sealed class ControlAgentClient(ControlDatabase control, Guid agentId, Ag
     private Task SendCommandAsync(Guid groupId, Guid? memberId, AgentCommandKind kind, bool recreateTables, CancellationToken cancellationToken) =>
         CallAsync(async () =>
         {
-            var row = await Control.GetConfigAsync(AgentId, cancellationToken)
+            var row = await Control.GetAgentAsync(AgentId, cancellationToken)
                       ?? throw new AgentUnavailableException("This agent isn't in the control database any more. Someone may have removed it.");
-            var config = OpenConfig(row.Revision, row.Config, row.Signature);
+            var config = OpenConfig(row.ConfigRevision, row.Config, row.ConfigSignature);
             var group = FindGroup(config, groupId);
             if (kind == AgentCommandKind.SyncNow && group.IsPaused)
             {
@@ -210,6 +251,14 @@ public sealed class ControlAgentClient(ControlDatabase control, Guid agentId, Ag
                 throw new AgentRequestException($"{pausedMember.Database} is paused. Resume it to sync.");
             }
 
+            // The agent would refuse this later, when nobody is waiting for the answer any more.
+            if (kind == AgentCommandKind.SyncNow && memberId is { } stopped && group.FindMember(stopped) is { } stoppedMember &&
+                ReadReport(row)?.Groups.FirstOrDefault(g => g.Group.Id == groupId)?.Members.FirstOrDefault(m => m.MemberId == stopped)
+                    is { State: SyncMemberState.NeedsReinitialization })
+            {
+                throw new AgentRequestException($"{stoppedMember.Database} must be copied again before it can sync. Choose \"Copy the data again\".");
+            }
+
             var command = new AgentCommand
             {
                 AgentId = AgentId,
@@ -221,6 +270,15 @@ public sealed class ControlAgentClient(ControlDatabase control, Guid agentId, Ag
             };
             var (json, signature) = ControlDocument.Sign(command, key);
             await Control.AddCommandAsync(AgentId, json, signature, cancellationToken);
+            try
+            {
+                // Only consoles may delete, and this is the only time one writes here.
+                await Control.PruneCommandsAsync(AgentId, _time.GetUtcNow() - CommandRetention, cancellationToken);
+            }
+            catch (SqlException)
+            {
+                // The request is sent; old ones go another time.
+            }
         });
 
     private async Task<AgentConfig> ChangeAsync(Func<AgentConfig, AgentConfig> change, CancellationToken cancellationToken, bool readCurrent = true)

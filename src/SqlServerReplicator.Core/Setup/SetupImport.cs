@@ -147,9 +147,12 @@ public sealed class SetupImportPlan
         foreach (var agent in content.RemoteAgents)
         {
             var control = content.Servers.FirstOrDefault(s => s.Id == agent.ControlServerId);
+            var here = target.RemoteAgents.FirstOrDefault(a => a.Id == agent.Id);
+
+            // One whose key this computer can't read is here in name only: the file brings its key back.
             string? problem =
-                target.RemoteAgents.Any(a => a.Id == agent.Id) ? "Already in this app."
-                : target.RemoteAgents.Any(a => string.Equals(a.Name, agent.Name, StringComparison.CurrentCultureIgnoreCase)) ? $"This app has another agent called '{agent.Name}'."
+                here is { Key.Length: > 0 } ? "Already in this app."
+                : target.RemoteAgents.Any(a => a.Id != agent.Id && string.Equals(a.Name, agent.Name, StringComparison.CurrentCultureIgnoreCase)) ? $"This app has another agent called '{agent.Name}'."
                 : agent.Key.Length == 0 ? "Its key is only in the file with the passphrase. Open the file with its passphrase to bring it in."
                 : !Known(agent.ControlServerId) ? "The server of its control database isn't in the file."
                 : null;

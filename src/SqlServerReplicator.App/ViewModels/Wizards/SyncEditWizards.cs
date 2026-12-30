@@ -124,7 +124,7 @@ public sealed class EditSyncGroupWizard : WizardViewModel
 
     protected override Task OnFollowUpAsync() => ShowSyncPage?.Invoke() ?? Task.CompletedTask;
 
-    private FinalAction Handover() => SyncEditHelpers.Handover(_agent, () => _planned);
+    private FinalAction Handover() => SyncEditHelpers.Handover(_agent, _group, () => _planned);
 
     private async Task<ReviewContent> BuildAsync()
     {
@@ -272,7 +272,7 @@ public sealed class EditSyncGroupWizard : WizardViewModel
             if (group.Objects is { ForeignKeys: true } && newRows.Where(t => t.HasRowFilter).Select(t => t.QualifiedName).ToList() is { Count: > 0 } filtered)
             {
                 checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "Foreign keys to filtered tables are dropped at the destinations",
-                    $"Rows a foreign key to {WizardHelpers.DescribeNames(filtered)} needs may no longer be there, so the Sync Agent drops the foreign keys it copied that point at them, as for tables filtered from the start."));
+                    $"Rows a foreign key to {WizardHelpers.ListNames(filtered)} needs may no longer be there, so the Sync Agent drops the foreign keys it copied that point at them, as for tables filtered from the start."));
             }
         }
 
@@ -468,7 +468,7 @@ public sealed class EditSyncDestinationWizard : WizardViewModel
 
     protected override Task OnFollowUpAsync() => ShowSyncPage?.Invoke() ?? Task.CompletedTask;
 
-    private FinalAction Handover() => SyncEditHelpers.Handover(_agent, () => _planned);
+    private FinalAction Handover() => SyncEditHelpers.Handover(_agent, _group, () => _planned);
 
     private async Task<ReviewContent> BuildAsync()
     {
@@ -515,7 +515,7 @@ public sealed class EditSyncDestinationWizard : WizardViewModel
             if (_group.Objects is { ForeignKeys: true } && changed.Where(i => i.Trimmed.Length > 0).Select(i => i.Name).ToList() is { Count: > 0 } filtered)
             {
                 checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "Foreign keys to filtered tables are dropped at this destination",
-                    $"Rows a foreign key to {WizardHelpers.DescribeNames(filtered)} needs may not be there, so the Sync Agent drops the foreign keys it copied there that point at them. The group's other destinations keep theirs."));
+                    $"Rows a foreign key to {WizardHelpers.ListNames(filtered)} needs may not be there, so the Sync Agent drops the foreign keys it copied there that point at them. The group's other destinations keep theirs."));
             }
         }
 
@@ -569,14 +569,14 @@ internal static class SyncEditHelpers
 
     public static string AgentName(ISyncAgentHandle agent) => agent.RemoteId is null ? "The Sync Agent" : $"The Sync Agent '{agent.Name}'";
 
-    /// <summary>Hands a changed group to the agent that runs it.</summary>
-    public static FinalAction Handover(ISyncAgentHandle agent, Func<SyncGroup?> planned) => new(
+    /// <summary>Hands a changed group to the agent that runs it. <paramref name="editedFrom"/>: the group as it was when the wizard opened.</summary>
+    public static FinalAction Handover(ISyncAgentHandle agent, SyncGroup editedFrom, Func<SyncGroup?> planned) => new(
         agent.RemoteId is null ? "Hand the change to the Sync Agent" : $"Hand the change to the Sync Agent '{agent.Name}'",
         agent.Location,
         async cancellationToken =>
         {
             var group = planned() ?? throw new InvalidOperationException("The plan is missing. Go back to Review and try again.");
-            await agent.Client.SaveGroupAsync(group, [], cancellationToken);
+            await agent.Client.SaveGroupAsync(group, [], cancellationToken, editedFrom);
         },
         "The Sync Agent didn't take the change. Check the Sync Agent in Settings.");
 }

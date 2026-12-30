@@ -40,8 +40,9 @@ public sealed class AgentClient(AgentClientOptions? options = null) : ISyncAgent
         SendAsync<AgentStatus>(AgentProtocol.Operations.Status, null, cancellationToken);
 
     /// <summary>Creates or replaces a group and starts syncing it.</summary>
-    public Task<SyncGroup> SaveGroupAsync(SyncGroup group, IEnumerable<ServerRegistration> servers, CancellationToken cancellationToken = default) =>
-        SendAsync<SyncGroup>(AgentProtocol.Operations.SaveGroup, new SaveGroupRequest(group, servers.ToList()), cancellationToken);
+    public Task<SyncGroup> SaveGroupAsync(
+        SyncGroup group, IEnumerable<ServerRegistration> servers, CancellationToken cancellationToken = default, SyncGroup? editedFrom = null) =>
+        SendAsync<SyncGroup>(AgentProtocol.Operations.SaveGroup, new SaveGroupRequest(group, servers.ToList(), editedFrom), cancellationToken);
 
     /// <summary>Stops syncing a group and forgets it. The databases are left as they are.</summary>
     public Task DeleteGroupAsync(Guid groupId, CancellationToken cancellationToken = default) =>

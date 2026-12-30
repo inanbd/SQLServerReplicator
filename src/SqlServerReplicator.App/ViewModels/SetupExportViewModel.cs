@@ -105,7 +105,8 @@ public sealed partial class SetupExportViewModel(
                 parts.Add("the alert settings");
             }
 
-            Message = $"Saved {string.Join(", ", parts)} to {Path.GetFileName(path)}. " + (IncludeSecrets
+            var saved = parts.Count == 1 ? parts[0] : $"{string.Join(", ", parts.SkipLast(1))} and {parts[^1]}";
+            Message = $"Saved {saved} to {Path.GetFileName(path)}. " + (IncludeSecrets
                 ? "The passwords and keys in it can only be opened with your passphrase: keep the two apart."
                 : "Passwords and keys were left out.");
             Passphrase = string.Empty;

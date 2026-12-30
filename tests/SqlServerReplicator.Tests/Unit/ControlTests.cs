@@ -109,6 +109,88 @@ public sealed class ControlTests
     }
 
     [Fact]
+    public void What_became_of_a_request_is_read_from_the_newest_one()
+    {
+        var key = AgentKey.Generate();
+        var (group, one, two) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        long id = 0;
+        ControlCommandOutcome Sent(Guid? member, int minutesAgo, string? error = null, bool done = true, AgentKey? signedWith = null, Guid? agent = null)
+        {
+            var (json, signature) = ControlDocument.Sign(
+                new AgentCommand { AgentId = agent ?? AgentId, IssuedUtc = DateTimeOffset.UtcNow, Kind = AgentCommandKind.SyncNow, GroupId = group, MemberId = member }, signedWith ?? key);
+            return new ControlCommandOutcome(new ControlCommandRow(++id, json, signature), DateTimeOffset.UtcNow.AddMinutes(-minutesAgo), TimeSpan.FromMinutes(minutesAgo), done, error);
+        }
+
+        RemoteAgentSnapshot Snapshot(params ControlCommandOutcome[] newestFirst) =>
+            new(new ControlAgentRow { AgentId = AgentId, Name = "Branch" }, null, new AgentStatus(null!, [], [])) { Requests = SentRequest.Read(newestFirst, key, AgentId) };
+
+        var refused = Snapshot(Sent(one, 5, "It must be copied again."));
+        Assert.Equal("It must be copied again.", refused.FindRefused(group, one)!.Refusal);
+        Assert.Null(refused.FindRefused(group, two));
+        Assert.Null(refused.FindRefused(Guid.NewGuid(), one));
+
+        // A request for the whole group counts for each destination; a newer one settles an older refusal.
+        Assert.NotNull(Snapshot(Sent(null, 5, "Expired.")).FindRefused(group, two));
+        Assert.Null(Snapshot(Sent(null, 1), Sent(one, 5, "Expired.")).FindRefused(group, one));
+        Assert.Null(Snapshot(Sent(one, 1), Sent(null, 5, "Expired.")).FindRefused(group, one));
+        Assert.NotNull(Snapshot(Sent(one, 1), Sent(null, 5, "Expired.")).FindRefused(group, two));
+
+        // Never picked up: said once the agent wouldn't take it any more.
+        Assert.Null(Snapshot(Sent(one, 14, done: false)).FindRefused(group, one));
+        Assert.Contains("didn't pick up", Snapshot(Sent(one, 16, done: false)).FindRefused(group, one)!.Refusal);
+
+        // Carried out before isn't a failure, and what isn't from an app or for this agent isn't shown.
+        Assert.Null(Snapshot(Sent(one, 1, AgentCommand.AlreadyDone)).FindRefused(group, one));
+        Assert.Null(Snapshot(Sent(one, 1, "Made up.", signedWith: AgentKey.Generate()), Sent(one, 1, "Another agent's.", agent: Guid.NewGuid())).FindRefused(group, one));
+    }
+
+    [Fact]
+    public void Settings_are_only_written_again_from_a_report_that_lists_groups_and_the_person_sees_them()
+    {
+        var (source, branch) = (new ServerRegistration { DisplayName = "Head office", Address = "sql01" }, new ServerRegistration { DisplayName = "Branch", Address = "sql02" });
+        var group = new SyncGroup
+        {
+            Name = "Orders",
+            SourceServerId = source.Id,
+            SourceDatabase = "Shop",
+            Tables = [new ArticleSelection("dbo", "Orders") { RowFilter = "[Region] = N'EU'" }, new ArticleSelection("dbo", "Customers")],
+            Members = [new SyncMember { ServerId = branch.Id, Database = "ShopCopy", RowFilters = [new SyncRowFilter("dbo", "Orders", "[Year] > 2025")] }],
+        };
+        ServerRegistration? Find(Guid id) => id == source.Id ? source : id == branch.Id ? branch : null;
+        var info = new AgentInfo { Version = "0.6.0", MachineName = "BRANCH", Account = "SYSTEM", StartedUtc = DateTimeOffset.UtcNow };
+
+        // The report names the servers as it likes; the names in the confirmation are the person's own.
+        AgentStatus Report(params SyncGroup[] groups) =>
+            new(info, groups.Select(g => new AgentGroupStatus(g, [])).ToList(), [new AgentServer(branch.Id, "Trust me", "sql02", AuthenticationKind.Windows, null)]);
+        RemoteAgentSnapshot Snapshot(AgentStatus? reported, string? problem = "Changed outside the app.") =>
+            new(new ControlAgentRow { AgentId = AgentId, Name = "Branch" }, null, reported ?? new AgentStatus(info, [], [])) { SettingsProblem = problem, Reported = reported };
+        string Refusal(RemoteAgentSnapshot snapshot) => Assert.Throws<AgentRequestException>(() => SettingsRepair.Plan(snapshot, Find)).Message;
+
+        Assert.Contains("in order again", Refusal(Snapshot(Report(group), problem: null)));
+        Assert.Contains("hasn't reported", Refusal(Snapshot(null)));
+        Assert.Contains("lists no sync groups", Refusal(Snapshot(Report())));
+        Assert.Contains("isn't in your server list", Refusal(Snapshot(Report(group with { SourceServerId = Guid.NewGuid() }))));
+        Assert.Contains("couldn't run ('Orders')", Refusal(Snapshot(Report(group with { Tables = [] }))));
+
+        var planted = group with { Id = Guid.NewGuid(), Name = "Planted\n", SourceDatabase = "Payroll", Direction = SyncDirection.TwoWay, Tables = [new ArticleSelection("dbo", "Salaries")], Members = [new SyncMember { ServerId = branch.Id, Database = "Public" }] };
+        var repair = SettingsRepair.Plan(Snapshot(Report(group, planted)), Find);
+        Assert.Equal([group, planted], repair.Groups);
+        Assert.Equal([source, branch], repair.Servers.OrderBy(s => s.Address));
+        Assert.Equal(
+            """
+            Orders: one-way sync
+            From Shop on Head office
+            To ShopCopy on Branch, only dbo.Orders rows where [Year] > 2025
+            Tables: dbo.Orders (rows where [Region] = N'EU'), dbo.Customers
+
+            Planted : two-way sync
+            From Payroll on Head office
+            To Public on Branch
+            Table: dbo.Salaries
+            """, repair.Describe(), ignoreLineEndingDifferences: true);
+    }
+
+    [Fact]
     public void Commands_are_valid_for_a_limited_time_either_way()
     {
         var now = DateTimeOffset.UtcNow;

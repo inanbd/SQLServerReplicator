@@ -349,7 +349,14 @@ public static class PeerToPeerScriptBuilder
         sb.Append($"RESTORE DATABASE {TSql.QuoteName(node.Database)}\n");
         sb.Append($"    FROM DISK = {TSql.Literal(r.BackupFile)}\n");
         sb.Append("    WITH CHECKSUM, RECOVERY, STATS = 10,\n");
-        sb.Append("    " + string.Join(",\n    ", moves) + ";");
+        sb.Append("    " + string.Join(",\n    ", moves) + ";\n");
+
+        // The copy still belongs to the source's owner, a login this server may not have, and then the Log Reader Agent
+        // can't work as dbo (error 15517). A failed RESTORE doesn't end the batch, so look before changing anything.
+        sb.Append($"IF DATABASEPROPERTYEX({TSql.Literal(node.Database)}, 'Status') = N'ONLINE'\n");
+        sb.Append("BEGIN\n");
+        sb.Append(string.Concat(MaintenanceScriptBuilder.SetBuiltInOwner(node.Database).Split('\n').Select(line => "    " + line + "\n")));
+        sb.Append("END;");
         return StepFactory.Sql(node.Server, "master", $"Restore the backup as {node.DisplayName}", sb.ToString())
             with { TimeoutSeconds = BackupTimeoutSeconds };
     }

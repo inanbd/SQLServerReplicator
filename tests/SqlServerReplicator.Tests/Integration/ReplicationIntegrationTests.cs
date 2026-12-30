@@ -135,6 +135,17 @@ public sealed class ReplicationIntegrationTests(SqlServerFixture sql)
             await sql.RunAsync(MaintenanceScriptBuilder.StopAgentJob(sql.Target, sub.AgentName!, "distribution agent"));
             Assert.False(await sql.IsJobRunningAsync(sub.AgentName!));
 
+            // A continuous agent someone stopped is no error, but nothing arrives any more, so it isn't healthy either.
+            async Task<(PublicationStatus Publication, SubscriptionStatus Subscription)> MonitoredAsync()
+            {
+                var now = await new ReplicationOverviewService(sql.Connections, new ReplicationMonitor(sql.Connections)).GetOverviewAsync([sql.Server!], ct);
+                return (Assert.Single(now.Publications, p => p.Publication == publication), Assert.Single(now.Subscriptions, s => s.Publication == publication));
+            }
+
+            var (withoutSubscriber, paused) = await MonitoredAsync();
+            Assert.Equal((HealthLevel.Paused, "Stopped"), (paused.Health, paused.StateText));
+            Assert.Equal((HealthLevel.Paused, "Its subscriptions are stopped"), (withoutSubscriber.Health, withoutSubscriber.StateText));
+
             // While it is paused, changes wait at the distributor; once it runs again, they drain.
             await sql.ExecAsync("INSERT dbo.Customers (Name) VALUES (N'While paused');", source);
             await SqlServerFixture.WaitUntilAsync(
@@ -148,6 +159,16 @@ public sealed class ReplicationIntegrationTests(SqlServerFixture sql)
                 async () => (await details.GetSubscriptionDetailsAsync(sql.Server!, sub, cancellationToken: ct)).Pending?.Count == 0 &&
                             await sql.ScalarAsync<int>("SELECT COUNT(*) FROM dbo.Customers WHERE Name = N'While paused'", copy) == 1,
                 SyncTimeout, "waiting commands to drain");
+            await SqlServerFixture.WaitUntilAsync(async () => await MonitoredAsync() is { Publication.Health: HealthLevel.Healthy, Subscription.Health: HealthLevel.Healthy },
+                SyncTimeout, "both to be healthy again");
+
+            // Without the Log Reader Agent the Distribution Agent runs on, but gets nothing new to send.
+            await sql.RunAsync(MaintenanceScriptBuilder.StopAgentJob(sql.Target, pub.LogReaderAgentName!, "log reader agent"));
+            var (withoutLogReader, waiting) = await MonitoredAsync();
+            Assert.Equal((HealthLevel.Paused, true), (withoutLogReader.Health, withoutLogReader.LogReaderStopped));
+            Assert.Equal((HealthLevel.Paused, "No new changes: the Log Reader Agent is stopped"), (waiting.Health, waiting.StateText));
+            await sql.RunAsync(MaintenanceScriptBuilder.StartAgentJob(sql.Target, pub.LogReaderAgentName!, "log reader agent"));
+            await SqlServerFixture.WaitUntilAsync(async () => (await MonitoredAsync()).Subscription.Health == HealthLevel.Healthy, SyncTimeout, "the log reader to be back");
 
             // Reinitialize reloads the subscriber from a new snapshot: a row deleted only at the subscriber comes back.
             await sql.ExecAsync("DELETE dbo.Customers WHERE Name = N'Ada';", copy);
@@ -424,6 +445,51 @@ public sealed class ReplicationIntegrationTests(SqlServerFixture sql)
         Assert.False(result.Succeeded);
         Assert.True(result.Cancelled);
         Assert.Equal([StepState.Succeeded, StepState.Skipped], result.Steps.Select(s => s.State));
+    }
+
+    [Fact]
+    public async Task Script_runner_runs_a_step_again_when_a_deadlock_stopped_it()
+    {
+        sql.RequireServer();
+        var database = UniqueName("Deadlock");
+        await sql.ExecAsync($"CREATE DATABASE {TSql.QuoteName(database)};");
+        try
+        {
+            await sql.ExecAsync("CREATE TABLE dbo.A (Id int PRIMARY KEY, Hits int NOT NULL); CREATE TABLE dbo.B (Id int PRIMARY KEY, Hits int NOT NULL); INSERT dbo.A VALUES (1, 0); INSERT dbo.B VALUES (1, 0);", database);
+
+            // The other session locks B, waits until the step has locked A, and then asks for A. The step, which asks
+            // for B meanwhile, is the one SQL Server ends.
+            await using var other = sql.Connections.Create(sql.Server!, database);
+            await other.OpenAsync();
+            await using var otherTx = (Microsoft.Data.SqlClient.SqlTransaction)await other.BeginTransactionAsync();
+            await using (var lockB = new Microsoft.Data.SqlClient.SqlCommand("SET DEADLOCK_PRIORITY HIGH; UPDATE dbo.B SET Hits += 100;", other, otherTx))
+            {
+                await lockB.ExecuteNonQueryAsync();
+            }
+
+            var step = StepFactory.Sql(sql.Target, database, "Take part in a deadlock",
+                "BEGIN TRANSACTION; UPDATE dbo.A SET Hits += 1; UPDATE dbo.B SET Hits += 1; COMMIT; PRINT N'Done.';");
+            var running = sql.Runner.RunAsync(new ReplicationScript("Deadlock", [step]), sql.Servers);
+            await SqlServerFixture.WaitUntilAsync(
+                async () => await sql.ScalarAsync<int>($"SELECT COUNT(*) FROM sys.dm_exec_requests WHERE database_id = DB_ID() AND blocking_session_id <> 0", database) > 0,
+                TimeSpan.FromSeconds(30), "the step to wait for the other session");
+            await using (var askForA = new Microsoft.Data.SqlClient.SqlCommand("UPDATE dbo.A SET Hits += 100;", other, otherTx) { CommandTimeout = 60 })
+            {
+                await askForA.ExecuteNonQueryAsync();
+            }
+
+            await otherTx.CommitAsync();
+            var result = await running;
+
+            Assert.True(result.Succeeded, result.Log);
+            Assert.Contains("Trying again (2 of 5)", result.Log);
+            Assert.Equal(101, await sql.ScalarAsync<int>("SELECT Hits FROM dbo.A", database));
+            Assert.Equal(101, await sql.ScalarAsync<int>("SELECT Hits FROM dbo.B", database));
+        }
+        finally
+        {
+            await sql.DropDatabaseAsync(database);
+        }
     }
 
     [Fact]

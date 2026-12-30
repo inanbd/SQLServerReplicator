@@ -4,6 +4,7 @@ using SqlServerReplicator.Core.Abstractions;
 using SqlServerReplicator.Core.Models;
 using SqlServerReplicator.Core.Sync;
 using SqlServerReplicator.Storage;
+using SqlServerReplicator.Sync.Agent;
 using SqlServerReplicator.Sync.Control;
 
 namespace SqlServerReplicator.Tests.Unit;
@@ -194,6 +195,37 @@ public sealed class RemoteAgentTests : IDisposable
 
         await repository.DeleteAsync(windows.Id);
         Assert.Equal("Berlin office", Assert.Single(await repository.GetAllAsync()).Name);
+    }
+
+    [Fact]
+    public async Task An_agent_whose_key_cannot_be_decrypted_is_loaded_without_it_and_keeps_what_is_stored()
+    {
+        var database = new AppDatabase(Path.Combine(_folder, "replicator.db"));
+        var agent = Registration();
+        await new SqliteRemoteAgentRepository(database, new FakeProtector()).SaveAsync(agent);
+
+        // Another Windows account or computer: the app starts all the same, and shows the agent.
+        var elsewhere = new SqliteRemoteAgentRepository(database, new BrokenProtector());
+        var loaded = Assert.Single(await elsewhere.GetAllAsync());
+        Assert.Equal(agent with { Key = string.Empty, Password = null }, loaded);
+
+        // Whatever needs the key says how to get it back instead of failing on its format.
+        var unreadable = Assert.Throws<AgentUnavailableException>(() => AgentKey.Of(loaded));
+        Assert.Contains("'Berlin office'", unreadable.Message);
+        Assert.Contains("remove the agent and add it again", unreadable.Message);
+        Assert.Throws<AgentUnavailableException>(() => AgentPackage.CreateJoin(loaded, ControlServer()));
+
+        // Changing something else doesn't replace the stored key with nothing.
+        await elsewhere.SaveAsync(loaded with { EmailAlerts = false });
+        Assert.Equal(agent with { EmailAlerts = false }, Assert.Single(await new SqliteRemoteAgentRepository(database, new FakeProtector()).GetAllAsync()));
+    }
+
+    /// <summary>What DPAPI does for another Windows account or computer.</summary>
+    private sealed class BrokenProtector : ICredentialProtector
+    {
+        public string Protect(string plainText) => "x";
+
+        public string Unprotect(string protectedText) => throw new System.Security.Cryptography.CryptographicException("Key not valid for use in specified state.");
     }
 
     private static string Read(ZipArchive zip, string name)

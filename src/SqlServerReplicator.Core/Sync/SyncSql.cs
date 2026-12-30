@@ -42,6 +42,9 @@ public static class SyncSql
     public const string StateTable = "[replicator].[sync_state]";
     public const string ConflictTable = "[replicator].[sync_conflicts]";
 
+    /// <summary>At the source of a two-way group where the latest change wins: when the rows that came from a member were changed there.</summary>
+    public const string ChangeTimeTable = "[replicator].[sync_change_times]";
+
     /// <summary>Marks rows that came from the source, in the state table.</summary>
     public const string FromSource = "D";
 
@@ -110,6 +113,51 @@ public static class SyncSql
         """;
 
     /// <summary>
+    /// Creates the table of <see cref="ChangeTimeTable"/>, if it's missing, and drops what is older than the changes
+    /// the source keeps. Rows are found by a hash of their key; the context says which write a time belongs to, so
+    /// a later change at the source itself isn't mistaken for it. Parameter: @days.
+    /// </summary>
+    public static string KeepChangeTimes =>
+        $"""
+        IF OBJECT_ID(N'{ChangeTimeTable}', N'U') IS NULL
+            CREATE TABLE {ChangeTimeTable}
+            (
+                table_id int NOT NULL,
+                key_hash binary(32) NOT NULL,
+                context varbinary(128) NOT NULL,
+                changed_utc datetime NOT NULL,
+                recorded_utc datetime2(3) NOT NULL INDEX IX_sync_change_times_recorded,
+                CONSTRAINT PK_sync_change_times PRIMARY KEY (table_id, key_hash)
+            );
+        ELSE
+            DELETE TOP (100000) FROM {ChangeTimeTable} WHERE recorded_utc < DATEADD(day, -@days - 1, SYSUTCDATETIME());
+        """;
+
+    /// <summary>
+    /// At the source, after a member's changes were applied: notes when each was made. Parameter: @context (the one
+    /// they were applied with).
+    /// </summary>
+    public static string NoteChangeTimes(SyncTablePlan table, string staging)
+    {
+        var hash = KeyHash(table, "s", fromStaging: true);
+        return $"""
+            DECLARE @table int = OBJECT_ID({TSql.Literal(table.SourceName)});
+            DELETE t FROM {ChangeTimeTable} AS t JOIN {staging} AS s ON t.table_id = @table AND t.key_hash = {hash};
+            INSERT {ChangeTimeTable} (table_id, key_hash, context, changed_utc, recorded_utc)
+            SELECT @table, {hash}, @context, s.{Time}, SYSUTCDATETIME() FROM {staging} AS s WHERE s.{Time} IS NOT NULL;
+            """;
+    }
+
+    /// <summary>A hash of a row's key, the same for a staged row and for the row in the source's table.</summary>
+    private static string KeyHash(SyncTablePlan table, string alias, bool fromStaging) =>
+        $"HASHBYTES('SHA2_256', {string.Join(" + ", table.Keys.Select(k =>
+        {
+            var value = $"{alias}.{TSql.QuoteName(k.Name)}";
+            value = $"CONVERT(varbinary(max), {(k.IsClrType && !fromStaging ? $"CAST({value} AS {TransferType(k)})" : value)})";
+            return $"CONVERT(binary(4), DATALENGTH({value})) + {value}";
+        }))})";
+
+    /// <summary>
     /// Reads the last applied version and the tracking marks it was read under; returns no row before
     /// the first sync. Parameters: @group, @member, @direction.
     /// </summary>
@@ -131,22 +179,98 @@ public static class SyncSql
         """;
 
     /// <summary>
+    /// A table of one row that a two-way member's copy writes in the same transaction as the rows. Change
+    /// Tracking tells which version that row was committed as (<see cref="ReadCopyMark"/>), which is exactly
+    /// where the member's own changes begin: whatever its users wrote while they waited for the copy has a
+    /// later one.
+    /// </summary>
+    public static string CopyMarkTable(Guid memberId) => $"[{StateSchema}].[copy_{memberId:N}]";
+
+    public static string CreateCopyMark(Guid memberId) =>
+        $"""
+        {DropCopyMark(memberId)}
+        CREATE TABLE {CopyMarkTable(memberId)} (id int NOT NULL PRIMARY KEY);
+        ALTER TABLE {CopyMarkTable(memberId)} ENABLE CHANGE_TRACKING;
+        """;
+
+    public static string WriteCopyMark(Guid memberId) => $"INSERT {CopyMarkTable(memberId)} (id) VALUES (1);";
+
+    public static string ReadCopyMark(Guid memberId) =>
+        $"SELECT ct.SYS_CHANGE_VERSION FROM CHANGETABLE(VERSION {CopyMarkTable(memberId)}, (id), (1)) AS ct;";
+
+    public static string DropCopyMark(Guid memberId) =>
+        $"IF OBJECT_ID(N'{CopyMarkTable(memberId)}', N'U') IS NOT NULL DROP TABLE {CopyMarkTable(memberId)};";
+
+    /// <summary>Holds a table for the rest of the transaction, so nobody else's rows get in, even while it's empty.</summary>
+    public static string LockTable(string table) =>
+        $"DECLARE @lock int; SELECT TOP (1) @lock = 1 FROM {table} WITH (TABLOCKX, HOLDLOCK);";
+
+    /// <summary>The identity counters of tables (null for a table without one). Parameters: @table0, @table1…</summary>
+    public static string ReadIdentities(int tableCount) =>
+        $"SELECT {string.Join(", ", Enumerable.Range(0, tableCount).Select(i => $"CONVERT(decimal(38, 0), IDENT_CURRENT(@table{i})) AS identity_{i}"))};";
+
+    /// <summary>The nullable columns of a table that are part of its foreign keys. Parameter: @table.</summary>
+    public const string NullableForeignKeyColumns =
+        """
+        SELECT DISTINCT c.name
+        FROM sys.foreign_keys AS fk
+        JOIN sys.foreign_key_columns AS fkc ON fkc.constraint_object_id = fk.object_id
+        JOIN sys.columns AS c ON c.object_id = fkc.parent_object_id AND c.column_id = fkc.parent_column_id
+        WHERE fk.parent_object_id = OBJECT_ID(@table) AND fk.is_disabled = 0 AND c.is_nullable = 1;
+        """;
+
+    /// <summary>
+    /// Puts an identity counter that got into another database's range back into its own, which ends at @upper:
+    /// SQL Server undoes a failed run's rows, and the DBCC CHECKIDENT that put the counter back, but not the
+    /// counter's jump to the highest value inserted. It continues after @before (the counter before the run),
+    /// or, without one, after the highest value in use up to @upper. Returns 1 when all values up to @upper are
+    /// used, so there is nowhere to continue.
+    /// <paramref name="unlessMember"/> leaves it alone in a database that is a destination itself: its range is
+    /// its place in that other group then.
+    /// </summary>
+    public static string RestoreIdentity(string table, string column, bool unlessMember)
+    {
+        var name = TSql.QuoteName(column);
+        return $"""
+            BEGIN TRANSACTION;
+            DECLARE @full bit = 0;
+            {LockTable(table)}
+            IF IDENT_CURRENT({TSql.Literal(table)}) > @upper{(unlessMember ? $"\n    AND NOT EXISTS (SELECT 1 FROM {StateTable} WHERE direction = '{FromSource}')" : string.Empty)}
+            BEGIN
+                -- Rows added by others since @before are right after it; further on there may be other databases' rows.
+                DECLARE @reseed numeric(38, 0) = CASE WHEN @before IS NULL
+                    THEN ISNULL((SELECT MAX({name}) FROM {table} WHERE {name} <= @upper), IDENT_SEED({TSql.Literal(table)}))
+                    ELSE ISNULL((SELECT MAX({name}) FROM {table} WHERE {name} >= @before AND {name} <= @before + 1000000 AND {name} <= @upper), @before) END;
+                IF @before IS NULL AND @reseed = @upper
+                    SET @full = 1;
+                ELSE IF @reseed <= @upper
+                    DBCC CHECKIDENT ({TSql.Literal(table)}, RESEED, @reseed) WITH NO_INFOMSGS;
+            END;
+            COMMIT TRANSACTION;
+            SELECT CONVERT(int, @full);
+            """;
+    }
+
+    /// <summary>
     /// The current version, and for each table the oldest version it still has changes for (null when
-    /// Change Tracking is off for it) and the id of the internal table its changes are kept in. That id
-    /// is new each time tracking is turned on, so it shows when tracking was turned off and on again,
-    /// which loses the changes made in between without moving any version. Parameters @table0,
-    /// @table1… are the quoted table names.
+    /// Change Tracking is off for it), the id of the internal table its changes are kept in, and the
+    /// version its tracking began at. The id is new each time tracking is turned on, so it shows when
+    /// tracking was turned off and on again, which loses the changes made in between without moving any
+    /// version. TRUNCATE TABLE isn't recorded as a change either and may move no version at all, but it
+    /// makes the table's tracking begin again, at the current version; only when that's where it began
+    /// already does nothing but the table's modification date tell. Parameters @table0, @table1… are the
+    /// quoted table names.
     /// </summary>
     public static string ReadVersions(int tableCount)
     {
-        var sb = new StringBuilder("SELECT CHANGE_TRACKING_CURRENT_VERSION() AS current_version");
-        for (var i = 0; i < tableCount; i++)
-        {
-            sb.Append($",\n    CHANGE_TRACKING_MIN_VALID_VERSION(OBJECT_ID(@table{i})) AS min_version_{i}");
-            sb.Append($",\n    (SELECT it.object_id FROM sys.internal_tables AS it WHERE it.parent_object_id = OBJECT_ID(@table{i}) AND it.internal_type = 209) AS tracking_{i}");
-        }
-
-        return sb.Append(';').ToString();
+        // One row per table and one join per catalog view: subqueries per table take minutes to compile for a few hundred tables.
+        return "SELECT CHANGE_TRACKING_CURRENT_VERSION() AS current_version, n.i, CHANGE_TRACKING_MIN_VALID_VERSION(n.id) AS min_version,\n" +
+               "    it.object_id AS tracking, tt.begin_version AS began, t.modify_date AS modified\n" +
+               $"FROM (SELECT i, OBJECT_ID(name) AS id FROM (VALUES {string.Join(", ", Enumerable.Range(0, tableCount).Select(i => $"({i}, @table{i})"))}) AS v (i, name)) AS n\n" +
+               "LEFT JOIN sys.internal_tables AS it ON it.parent_object_id = n.id AND it.internal_type = 209\n" +
+               "LEFT JOIN sys.change_tracking_tables AS tt ON tt.object_id = n.id\n" +
+               "LEFT JOIN sys.tables AS t ON t.object_id = n.id\n" +
+               "ORDER BY n.i;";
     }
 
     /// <summary>
@@ -155,7 +279,8 @@ public static class SyncSql
     /// @exclude (rows the engine itself wrote for the other side) are left out, so nothing echoes back.
     /// <paramref name="atMember"/> reads a member's copy of the table instead of the source's (two-way).
     /// <paramref name="withCommitTime"/> adds when each change was committed; SQL Server records that
-    /// in UTC, so times from servers in different time zones compare correctly.
+    /// in UTC, so times from servers in different time zones compare correctly. For a change the source got
+    /// from another member it's when that member committed it (<see cref="NoteChangeTimes"/>).
     /// </summary>
     public static string ChangesQuery(SyncTablePlan table, bool withCommitTime, bool atMember = false)
     {
@@ -163,7 +288,7 @@ public static class SyncSql
         var sb = new StringBuilder("SELECT ");
         sb.Append(string.Join(", ", table.Keys.Select(k => Out(k, "ct"))));
         sb.Append($",\n    CAST(CASE WHEN t.[__present] IS NULL THEN 1 ELSE 0 END AS bit) AS {Deleted}");
-        sb.Append($",\n    {(withCommitTime ? "tc.commit_time" : "CAST(NULL AS datetime)")} AS {Time}");
+        sb.Append($",\n    {(!withCommitTime ? "CAST(NULL AS datetime)" : atMember ? "tc.commit_time" : "ISNULL(o.changed_utc, tc.commit_time)")} AS {Time}");
         foreach (var column in table.DataColumns)
         {
             sb.Append($",\n    {Out(column, "t")}");
@@ -180,6 +305,11 @@ public static class SyncSql
         if (withCommitTime)
         {
             sb.Append("\nLEFT JOIN sys.dm_tran_commit_table AS tc ON tc.commit_ts = ct.SYS_CHANGE_VERSION");
+            if (!atMember)
+            {
+                sb.Append($"\nLEFT JOIN {ChangeTimeTable} AS o ON o.table_id = OBJECT_ID({TSql.Literal(name)}) AND o.context = ct.SYS_CHANGE_CONTEXT");
+                sb.Append($"\n    AND o.key_hash = {KeyHash(table, "ct", fromStaging: false)}");
+            }
         }
 
         sb.Append("\nWHERE ct.SYS_CHANGE_CONTEXT IS NULL OR @exclude IS NULL OR ct.SYS_CHANGE_CONTEXT <> @exclude;");
@@ -236,6 +366,35 @@ public static class SyncSql
         WHERE NOT EXISTS (SELECT 1 FROM {staging} AS s WHERE {KeyJoin(table, "d", "s", fromStaging: true)});
         """;
 
+    /// <summary>
+    /// Whether a table (at the source, or with <paramref name="atMember"/> the member's) has a row that wasn't
+    /// changed since @last. If so, it wasn't emptied with TRUNCATE TABLE since then. Rows whose change is left out
+    /// of the run (written with the context @exclude) count as unchanged: nothing can be told from them.
+    /// </summary>
+    public static string HasUnchangedRow(SyncTablePlan table, bool atMember = false)
+    {
+        var name = atMember ? table.DestinationName : table.SourceName;
+        return $"""
+            SELECT CASE WHEN EXISTS (SELECT 1 FROM {name} AS t
+                WHERE NOT EXISTS (SELECT 1 FROM CHANGETABLE(CHANGES {name}, @last) AS ct WHERE {KeyJoin(table, "ct", "t")}
+                    AND (ct.SYS_CHANGE_CONTEXT IS NULL OR @exclude IS NULL OR ct.SYS_CHANGE_CONTEXT <> @exclude))) THEN 1 ELSE 0 END;
+            """;
+    }
+
+    /// <summary>
+    /// How many rows of a member's table (with <paramref name="atSource"/>, the source's) are neither staged nor
+    /// changed there since @last. When every row the other side has is staged, these are gone there.
+    /// </summary>
+    public static string CountLeftRows(SyncTablePlan table, string staging, bool atSource = false)
+    {
+        var name = atSource ? table.SourceName : table.DestinationName;
+        return $"""
+            SELECT COUNT_BIG(*) FROM {name} AS d
+            WHERE NOT EXISTS (SELECT 1 FROM {staging} AS s WHERE {KeyJoin(table, "d", "s", fromStaging: true)})
+                AND NOT EXISTS (SELECT 1 FROM CHANGETABLE(CHANGES {name}, @last) AS ct WHERE {KeyJoin(table, "ct", "d")});
+            """;
+    }
+
     /// <summary>The keys and the given columns of every row (that matches the row filter), to fill in columns a destination just got.</summary>
     public static string FillQuery(SyncTablePlan table, IReadOnlyList<SyncColumn> columns)
     {
@@ -273,14 +432,19 @@ public static class SyncSql
         DROP TABLE {name};
         """;
 
-    /// <summary>A temporary table shaped like <see cref="ChangesQuery"/>'s result, keyed by the primary key.</summary>
-    public static string CreateStagingTable(SyncTablePlan table, string name)
+    /// <summary>
+    /// A temporary table shaped like <see cref="ChangesQuery"/>'s result, keyed by the primary key. With
+    /// <paramref name="from"/>, the member's table, its values keep the types they have there.
+    /// </summary>
+    public static string CreateStagingTable(SyncTablePlan table, string name, SyncTableSchema? from = null)
     {
+        SyncColumn Typed(SyncColumn column) => !column.IsClrType && from?.Find(column.Name) is { IsCopied: true, IsClrType: false } own ? own : column;
+
         var columns = new List<string>();
         columns.AddRange(table.Keys.Select(k => $"{TSql.QuoteName(k.Name)} {TransferType(k)}{k.CollateClause} NOT NULL"));
         columns.Add($"{Deleted} bit NOT NULL");
         columns.Add($"{Time} datetime NULL");
-        columns.AddRange(table.DataColumns.Select(c => $"{TSql.QuoteName(c.Name)} {TransferType(c)}{c.CollateClause} NULL"));
+        columns.AddRange(table.DataColumns.Select(c => $"{TSql.QuoteName(c.Name)} {TransferType(Typed(c))}{Typed(c).CollateClause} NULL"));
         columns.Add($"PRIMARY KEY ({string.Join(", ", table.Keys.Select(k => TSql.QuoteName(k.Name)))})");
         return $"CREATE TABLE {name}\n(\n    {string.Join(",\n    ", columns)}\n);";
     }
@@ -290,55 +454,23 @@ public static class SyncSql
         $"CREATE TABLE {name} ({string.Join(", ", table.Keys.Select(k => $"{TSql.QuoteName(k.Name)} {TransferType(k)}{k.CollateClause} NOT NULL"))}, " +
         $"PRIMARY KEY ({string.Join(", ", table.Keys.Select(k => TSql.QuoteName(k.Name)))}));";
 
-    /// <summary>
-    /// Deletes the staged deletes from <paramref name="target"/>. Parameter: @context.
-    /// <para>
-    /// With <paramref name="laterIfReferenced"/>, a delete that a foreign key blocks (error 547)
-    /// is left for later and the batch returns 1: the rows still pointing at the deleted ones may be
-    /// pointed elsewhere by the updates that follow (orders moved to another customer, then the
-    /// customer deleted). The engine then deletes again after the updates.
-    /// </para>
-    /// </summary>
-    public static string ApplyDeletes(SyncTablePlan table, string staging, string target, bool laterIfReferenced = false)
-    {
-        var delete = $"""
-            WITH CHANGE_TRACKING_CONTEXT (@context)
-            DELETE d FROM {target} AS d
-            JOIN {staging} AS s ON {KeyJoin(table, "d", "s", fromStaging: true)}
-            WHERE s.{Deleted} = 1;
-            """;
-        return laterIfReferenced ? WhenNotReferenced(delete, "@later = 1") + "\nSELECT @later;" : delete;
-    }
-
-    /// <summary>
-    /// Runs <paramref name="statement"/>, and if a foreign key or check constraint stops it (error 547),
-    /// runs <paramref name="onConflict"/> instead of failing. Any other error fails the batch as before.
-    /// A transaction stays usable after error 547. The block ends with a semicolon, so a statement
-    /// starting with WITH can follow it.
-    /// </summary>
-    private static string WhenNotReferenced(string statement, string onConflict) =>
+    /// <summary>Deletes the staged deletes from <paramref name="target"/>. Parameter: @context.</summary>
+    public static string ApplyDeletes(SyncTablePlan table, string staging, string target) =>
         $"""
-        DECLARE {onConflict.Split(' ')[0]} bit = 0;
-        BEGIN TRY
-        {statement}
-        END TRY
-        BEGIN CATCH
-            IF ERROR_NUMBER() <> 547 THROW;
-            SET {onConflict};
-        END CATCH;
+        WITH CHANGE_TRACKING_CONTEXT (@context)
+        DELETE d FROM {target} AS d
+        JOIN {staging} AS s ON {KeyJoin(table, "d", "s", fromStaging: true)}
+        WHERE s.{Deleted} = 1;
         """;
 
     /// <summary>
-    /// Updates rows of <paramref name="target"/> that exist and inserts the rest. <paramref name="destinationHasIdentity"/> wraps the
-    /// insert in IDENTITY_INSERT; <paramref name="keepIdentityCounter"/> then puts the identity counter
-    /// back where it was, so explicit values from elsewhere don't move this database's range (two-way).
+    /// Updates the staged rows <paramref name="target"/> already has; null when the table has nothing but its key.
     /// Parameter: @context.
     /// </summary>
-    public static string ApplyUpserts(SyncTablePlan table, string staging, string target, bool destinationHasIdentity, bool keepIdentityCounter)
+    public static string? ApplyUpdates(SyncTablePlan table, string staging, string target)
     {
-        var sb = new StringBuilder();
         var updatable = table.DataColumns.Where(c => !c.IsIdentity).ToList();
-        var update = updatable.Count == 0 ? null :
+        return updatable.Count == 0 ? null :
             $"""
             WITH CHANGE_TRACKING_CONTEXT (@context)
             UPDATE d SET {string.Join(", ", updatable.Select(c => $"d.{TSql.QuoteName(c.Name)} = {In(c, "s")}"))}
@@ -346,13 +478,20 @@ public static class SyncSql
             JOIN {staging} AS s ON {KeyJoin(table, "d", "s", fromStaging: true)}
             WHERE s.{Deleted} = 0;
             """;
-        if (update is not null)
-        {
-            // A row may point at a row of the same table that the insert below adds (a new manager,
-            // say): if a foreign key stops the update, it's repeated after the insert.
-            sb.AppendLine(WhenNotReferenced(update, "@again = 1"));
-        }
+    }
 
+    /// <summary>
+    /// Inserts the staged rows <paramref name="target"/> doesn't have. <paramref name="destinationHasIdentity"/> wraps the
+    /// insert in IDENTITY_INSERT; <paramref name="keepIdentityCounter"/> then puts the identity counter
+    /// back where it was, so explicit values from elsewhere don't move this database's range (two-way).
+    /// The columns in <paramref name="leaveEmpty"/> get no value yet: an update gives them theirs.
+    /// Parameter: @context.
+    /// </summary>
+    public static string ApplyInserts(
+        SyncTablePlan table, string staging, string target, bool destinationHasIdentity, bool keepIdentityCounter, IReadOnlyCollection<string>? leaveEmpty = null)
+    {
+        var sb = new StringBuilder();
+        var columns = table.Columns.Where(c => c.IsKey || leaveEmpty?.Contains(c.Name, StringComparer.OrdinalIgnoreCase) != true).ToList();
         var identity = destinationHasIdentity && keepIdentityCounter;
         if (identity)
         {
@@ -360,6 +499,13 @@ public static class SyncSql
             // Hold the table while the counter is moved and put back, so no other insert takes a value in between.
             sb.AppendLine($"SELECT TOP (1) @identity = 0 FROM {target} WITH (TABLOCKX, HOLDLOCK);");
             sb.AppendLine($"SET @identity = IDENT_CURRENT({TSql.Literal(target)});");
+            if (table.Source.IdentityColumn is { } own && table.Columns.Contains(own))
+            {
+                // Undoing the run undoes the reseed below, which would leave the counter in the other database's range, and inserts
+                // that wait for this lock would get its numbers. This one is undone last, before the lock goes.
+                sb.AppendLine($"IF IDENT_INCR({TSql.Literal(target)}) < 0 OR EXISTS (SELECT 1 FROM {staging} WHERE {Deleted} = 0 AND {TSql.QuoteName(own.Name)} > @identity)");
+                sb.AppendLine($"    DBCC CHECKIDENT ({TSql.Literal(target)}, RESEED, @identity) WITH NO_INFOMSGS;");
+            }
         }
 
         if (destinationHasIdentity)
@@ -368,8 +514,10 @@ public static class SyncSql
         }
 
         sb.AppendLine("WITH CHANGE_TRACKING_CONTEXT (@context)");
-        sb.AppendLine($"INSERT {target} ({string.Join(", ", table.Columns.Select(c => TSql.QuoteName(c.Name)))})");
-        sb.AppendLine($"SELECT {string.Join(", ", table.Columns.Select(c => In(c, "s")))}");
+        // A column left empty is written as NULL, not left out, or its default would apply.
+        var empty = table.Columns.Except(columns).ToList();
+        sb.AppendLine($"INSERT {target} ({string.Join(", ", columns.Concat(empty).Select(c => TSql.QuoteName(c.Name)))})");
+        sb.AppendLine($"SELECT {string.Join(", ", columns.Select(c => In(c, "s")).Concat(empty.Select(_ => "NULL")))}");
         sb.AppendLine($"FROM {staging} AS s");
         sb.AppendLine($"WHERE s.{Deleted} = 0 AND NOT EXISTS (SELECT 1 FROM {target} AS d WHERE {KeyJoin(table, "d", "s", fromStaging: true)});");
         if (destinationHasIdentity)
@@ -381,14 +529,6 @@ public static class SyncSql
         {
             sb.AppendLine($"IF IDENT_CURRENT({TSql.Literal(target)}) <> @identity");
             sb.AppendLine($"    DBCC CHECKIDENT ({TSql.Literal(target)}, RESEED, @identity) WITH NO_INFOMSGS;");
-        }
-
-        if (update is not null)
-        {
-            sb.AppendLine("IF @again = 1");
-            sb.AppendLine("BEGIN");
-            sb.AppendLine(update);
-            sb.AppendLine("END;");
         }
 
         return sb.ToString().TrimEnd();
@@ -428,6 +568,15 @@ public static class SyncSql
         FROM {staging} AS s
         JOIN {losers} AS l ON {KeyJoin(table, "s", "l")};
         """;
+
+    /// <summary>The keys, as JSON, of the first staged rows without a value in a column that needs one; null when there are none.</summary>
+    public static string? RowsWithoutValue(SyncTablePlan table, string staging)
+    {
+        var required = table.DataColumns.Where(c => !c.IsNullable).ToList();
+        return required.Count == 0 ? null :
+            $"SELECT (SELECT TOP (3) {string.Join(", ", table.Keys.Select(k => TSql.QuoteName(k.Name)))} FROM {staging} " +
+            $"WHERE {Deleted} = 0 AND ({string.Join(" OR ", required.Select(c => $"{TSql.QuoteName(c.Name)} IS NULL"))}) FOR JSON PATH);";
+    }
 
     /// <summary>Drops the losing changes from a staging table.</summary>
     public static string RemoveLosers(SyncTablePlan table, string staging, string losers) =>

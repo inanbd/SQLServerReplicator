@@ -2,7 +2,7 @@ namespace SqlServerReplicator.Core.Models;
 
 /// <summary>One entry of a replication agent's history at the distributor.</summary>
 public sealed record AgentHistoryEntry(
-    DateTime Time,
+    DateTimeOffset Time,
     AgentRunState RunStatus,
     string? Comments,
     int? DurationSeconds,
@@ -32,7 +32,7 @@ public sealed record AgentHistoryEntry(
     public string Message => !string.IsNullOrWhiteSpace(ErrorText) ? ErrorText! : Comments ?? string.Empty;
 
     /// <summary>What a screen reader says for the entry in a history list.</summary>
-    public override string ToString() => $"{StatusText}, {Time:g}: {Message}";
+    public override string ToString() => $"{StatusText}, {Time.LocalDateTime:g}: {Message}";
 }
 
 /// <summary>Commands waiting at the distributor for a transactional subscription.</summary>
@@ -48,7 +48,7 @@ public sealed record PendingCommands(long Count, int EstimatedSeconds)
 
 /// <summary>One synchronization of a merge subscription.</summary>
 public sealed record MergeSession(
-    DateTime StartTime,
+    DateTimeOffset StartTime,
     int DurationSeconds,
     AgentRunState RunStatus,
     int Uploaded,

@@ -18,6 +18,18 @@ public class SnapshotFolderTests
         Assert.Equal($"cmd.exe /c md \"{probe}\" && echo ok> \"{probe}\\check.txt\" && rd /s /q \"{probe}\"", command);
     }
 
+    [Fact]
+    public void Servers_without_the_host_info_view_can_be_asked_too()
+    {
+        // SQL Server 2016 doesn't have the view and refuses a statement that names it, even in a branch it won't take.
+        // So the name may only stand inside text: in OBJECT_ID and in the batch that runs when the view is there.
+        var outsideText = System.Text.RegularExpressions.Regex.Replace(SnapshotFolderChecker.ReadServerSql, "N'[^']*'", "N''");
+
+        Assert.Contains("sys.dm_os_host_info", SnapshotFolderChecker.ReadServerSql);
+        Assert.DoesNotContain("dm_os_host_info", outsideText);
+        Assert.Contains("EXEC sys.sp_executesql N''", outsideText);
+    }
+
     [Theory]
     [InlineData(@"C:\Repl""Data")]
     [InlineData(@"C:\Repl%TEMP%")]

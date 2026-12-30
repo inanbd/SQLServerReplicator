@@ -24,6 +24,18 @@ public sealed class SingleInstance : IDisposable
     /// <summary>Whether this is the only copy running for this Windows sign-in.</summary>
     public bool IsFirst { get; }
 
+    /// <summary>Whether a copy runs for this Windows sign-in, without taking its place.</summary>
+    public static bool IsRunning()
+    {
+        if (!Mutex.TryOpenExisting($@"Local\{Name}", out var mutex))
+        {
+            return false;
+        }
+
+        mutex.Dispose();
+        return true;
+    }
+
     public static SingleInstance Acquire()
     {
         // "Local\" names are per sign-in session: other people signed in to the same computer get their own copy.

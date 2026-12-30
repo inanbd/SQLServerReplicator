@@ -28,7 +28,7 @@
                             </Grid.ColumnDefinitions>
                             <Grid Width="20" Height="20" Margin="0,1,12,0" VerticalAlignment="Top">
                                 <Ellipse x:Name="Ring" Stroke="{DynamicResource ControlStrongStrokeColorDefaultBrush}" StrokeThickness="1.5" />
-                                <Ellipse x:Name="Dot" Width="10" Height="10" Fill="{DynamicResource SystemAccentColorPrimaryBrush}" Visibility="Collapsed" />
+                                <Ellipse x:Name="Dot" Width="10" Height="10" Fill="{DynamicResource AccentTextFillColorPrimaryBrush}" Visibility="Collapsed" />
                             </Grid>
                             <ContentPresenter Grid.Column="1" />
                         </Grid>
@@ -38,8 +38,8 @@
                             <Setter TargetName="Root" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
                         </Trigger>
                         <Trigger Property="IsSelected" Value="True">
-                            <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
-                            <Setter TargetName="Ring" Property="Stroke" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                            <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                            <Setter TargetName="Ring" Property="Stroke" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
                             <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
@@ -344,7 +344,7 @@
         </ScrollViewer>
         <DataTemplate.Triggers>
             <DataTrigger Binding="{Binding NoTypeAvailable}" Value="True">
-                <Setter TargetName="SyncEngine" Property="BorderBrush" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                <Setter TargetName="SyncEngine" Property="BorderBrush" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
                 <Setter TargetName="SyncEngineButton" Property="Appearance" Value="Primary" />
             </DataTrigger>
         </DataTemplate.Triggers>
@@ -361,19 +361,22 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <Grid Margin="0,0,0,10">
-                <!--  The search box gives up room first when the filter panel is open, so the buttons stay whole.  -->
+                <!--  The counts have a line of their own: next to the buttons there's no room for them while the filter panel is open.  -->
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="2*" MinWidth="120" MaxWidth="240" />
-                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" MinWidth="120" MaxWidth="320" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <ui:TextBox Icon="{ui:SymbolIcon Search24}" PlaceholderText="Filter tables" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" />
-                <TextBlock Grid.Column="1" Margin="16,0" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding CountText}"
-                           TextTrimming="CharacterEllipsis" ToolTip="{Binding CountText}" />
-                <StackPanel Grid.Column="2" Orientation="Horizontal">
+                <StackPanel Grid.Column="1" Margin="12,0,0,0" Orientation="Horizontal">
                     <ui:Button Margin="0,0,8,0" Command="{Binding SelectAllCommand}" Content="Select all" />
                     <ui:Button Command="{Binding SelectNoneCommand}" Content="Select none" />
                 </StackPanel>
+                <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Margin="2,8,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding CountText}"
+                           TextWrapping="Wrap" />
             </Grid>
             <Border Grid.Row="1" Padding="4" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1" CornerRadius="6">
@@ -403,7 +406,10 @@
                                     <ColumnDefinition Width="Auto" MinWidth="56" SharedSizeGroup="TableRows" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
-                                    <CheckBox Content="{Binding Name}" IsChecked="{Binding IsSelected}" IsEnabled="{Binding CanToggle}" />
+                                    <!--  A TextBlock, because a check box takes an underscore in its text for a shortcut key and leaves it out.  -->
+                                    <CheckBox AutomationProperties.Name="{Binding Name}" IsChecked="{Binding IsSelected}" IsEnabled="{Binding CanToggle}">
+                                        <TextBlock Text="{Binding Name}" TextWrapping="Wrap" />
+                                    </CheckBox>
                                     <TextBlock Margin="28,0,0,0" FontSize="12" Foreground="{DynamicResource SystemFillColorCautionBrush}" Text="{Binding Reason}"
                                                TextWrapping="Wrap" Visibility="{Binding Reason, Converter={StaticResource EmptyToCollapsed}}" />
                                     <TextBlock Margin="28,0,0,0" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding FilterText}"
@@ -479,7 +485,9 @@
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate DataType="{x:Type w:ColumnChoice}">
                                     <StackPanel Margin="0,2">
-                                        <CheckBox Content="{Binding Name}" IsChecked="{Binding IsSelected}" IsEnabled="{Binding IsEnabled}" />
+                                        <CheckBox AutomationProperties.Name="{Binding Name}" IsChecked="{Binding IsSelected}" IsEnabled="{Binding IsEnabled}">
+                                            <TextBlock Text="{Binding Name}" TextWrapping="Wrap" />
+                                        </CheckBox>
                                         <TextBlock Margin="28,0,0,0" FontSize="11" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{Binding Detail}" />
                                     </StackPanel>
                                 </DataTemplate>
@@ -712,7 +720,7 @@
                             </Border>
                             <DataTemplate.Triggers>
                                 <DataTrigger Binding="{Binding IsSelected}" Value="True">
-                                    <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                                    <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
                                 </DataTrigger>
                             </DataTemplate.Triggers>
                         </DataTemplate>
@@ -868,7 +876,7 @@
                             </Border>
                             <DataTemplate.Triggers>
                                 <DataTrigger Binding="{Binding IsSelected}" Value="True">
-                                    <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                                    <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
                                 </DataTrigger>
                             </DataTemplate.Triggers>
                         </DataTemplate>
@@ -927,7 +935,7 @@
                             </Border>
                             <DataTemplate.Triggers>
                                 <DataTrigger Binding="{Binding IsSelected}" Value="True">
-                                    <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                                    <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
                                 </DataTrigger>
                             </DataTemplate.Triggers>
                         </DataTemplate>
@@ -944,7 +952,7 @@
                 <ui:InfoBar Margin="0,0,0,12" Title="Some tables will be skipped" IsClosable="False" IsOpen="True" Severity="Warning"
                             Message="These tables can't be copied with the chosen method (for example, they have no primary key). Everything else is copied."
                             Visibility="{Binding SkippedTableCount, Converter={StaticResource EmptyToCollapsed}}" />
-                <Expander Margin="0,0,0,12" Header="{Binding SkippedTableCount}" HeaderStringFormat="Show the {0} skipped tables"
+                <Expander Margin="0,0,0,12" Header="{Binding SkippedTablesText}"
                           Visibility="{Binding SkippedTableCount, Converter={StaticResource EmptyToCollapsed}}">
                     <ItemsControl Margin="0,0,0,8" ItemsSource="{Binding SkippedTables}">
                         <ItemsControl.ItemTemplate>
@@ -1209,7 +1217,9 @@
                                                 <ColumnDefinition Width="90" />
                                             </Grid.ColumnDefinitions>
                                             <StackPanel>
-                                                <CheckBox Content="{Binding Title}" IsChecked="{Binding IsSelected}" IsEnabled="{Binding CanCopy}" />
+                                                <CheckBox AutomationProperties.Name="{Binding Title}" IsChecked="{Binding IsSelected}" IsEnabled="{Binding CanCopy}">
+                                                    <TextBlock Text="{Binding Title}" TextWrapping="Wrap" />
+                                                </CheckBox>
                                                 <TextBlock Margin="28,0,0,0" FontSize="12" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" Text="{Binding Related}"
                                                            TextTrimming="CharacterEllipsis" Visibility="{Binding Related, Converter={StaticResource EmptyToCollapsed}}" />
                                                 <TextBlock Margin="28,0,0,0" FontSize="12" Foreground="{DynamicResource SystemFillColorCautionBrush}" Text="{Binding Problem}"
@@ -1323,7 +1333,7 @@
                             </Border>
                             <DataTemplate.Triggers>
                                 <DataTrigger Binding="{Binding IsSelected}" Value="True">
-                                    <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                                    <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
                                 </DataTrigger>
                             </DataTemplate.Triggers>
                         </DataTemplate>
@@ -1414,8 +1424,9 @@
 
                 <StackPanel Margin="0,20,0,0" Visibility="{Binding HasSecrets, Converter={StaticResource BoolToVisibility}}">
                     <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,4" Text="Passphrase" />
-                    <ui:PasswordBox Width="420" HorizontalAlignment="Left" IsEnabled="{Binding AsksPassphrase}"
-                                    Password="{Binding Passphrase, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    <Grid Width="420" HorizontalAlignment="Left">
+                        <ui:PasswordBox IsEnabled="{Binding AsksPassphrase}" Password="{Binding Passphrase, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    </Grid>
                     <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
                                Text="The file's passwords and agent keys are encrypted with the passphrase chosen when it was saved." />
                     <CheckBox Margin="0,12,0,0" IsChecked="{Binding SkipSecrets}">
@@ -1477,7 +1488,7 @@
                             </Border>
                             <DataTemplate.Triggers>
                                 <DataTrigger Binding="{Binding IsSelected}" Value="True">
-                                    <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                                    <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
                                 </DataTrigger>
                             </DataTemplate.Triggers>
                         </DataTemplate>

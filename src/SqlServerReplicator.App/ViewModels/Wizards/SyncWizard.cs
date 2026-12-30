@@ -15,6 +15,7 @@ namespace SqlServerReplicator.App.ViewModels.Wizards;
 public sealed class SyncWizard : WizardViewModel
 {
     private readonly WizardContext _context;
+    private readonly AgentDirectory _agents;
     private readonly Func<ISyncAgentHandle> _agent;
     private readonly SyncGroup? _existing;
     private readonly ServerRegistration? _existingSource;
@@ -28,11 +29,15 @@ public sealed class SyncWizard : WizardViewModel
     private readonly ReviewStep _review;
     private SyncGroup? _planned;
 
+    /// <summary>The destinations of <see cref="_planned"/> this wizard adds or moves.</summary>
+    private HashSet<Guid> _added = [];
+
     /// <summary>A new group, optionally starting from a source database.</summary>
     public SyncWizard(WizardContext context, AgentDirectory agents, ServerRegistration? server = null, string? database = null)
         : base("New sync group", "Keep tables up to date in other databases with the Sync Engine. It works with every edition, Express and Azure SQL Database included.")
     {
         _context = context;
+        _agents = agents;
         var picker = new AgentPicker(agents);
         _agent = () => picker.Selected;
         _source = new SyncSourceStep(context, picker, server, database);
@@ -50,10 +55,11 @@ public sealed class SyncWizard : WizardViewModel
     }
 
     /// <summary>More destinations for an existing group.</summary>
-    public SyncWizard(WizardContext context, ISyncAgentHandle agent, SyncGroup group, ServerRegistration source)
+    public SyncWizard(WizardContext context, AgentDirectory agents, ISyncAgentHandle agent, SyncGroup group, ServerRegistration source)
         : base($"Add destinations to '{group.Name}'", "Choose more databases to receive the group's tables. Existing destinations keep syncing.")
     {
         _context = context;
+        _agents = agents;
         _agent = () => agent;
         _existing = group;
         _existingSource = source;
@@ -67,12 +73,13 @@ public sealed class SyncWizard : WizardViewModel
     }
 
     /// <summary>Moves one destination of an existing group to another database, which gets the data from then on.</summary>
-    public SyncWizard(WizardContext context, ISyncAgentHandle agent, SyncGroup group, ServerRegistration source, SyncMember moving, string movingName)
+    public SyncWizard(WizardContext context, AgentDirectory agents, ISyncAgentHandle agent, SyncGroup group, ServerRegistration source, SyncMember moving, string movingName)
         : base($"Move {movingName}",
             "Choose the database that takes this destination's place. The Sync Agent gives it the data and keeps it up to date from then on; " +
             "the old database keeps its tables and data, but no longer syncs.")
     {
         _context = context;
+        _agents = agents;
         _agent = () => agent;
         _existing = group;
         _existingSource = source;
@@ -108,13 +115,40 @@ public sealed class SyncWizard : WizardViewModel
             async cancellationToken =>
             {
                 var group = _planned ?? throw new InvalidOperationException("The plan is missing. Go back to Review and try again.");
+                _planned = group = await WithStartVersionsAsync(group, cancellationToken);
                 var servers = group.Members.Select(m => m.ServerId).Append(group.SourceServerId).Distinct()
                     .Select(id => _context.Catalog.Find(id))
                     .OfType<ServerRegistration>()
                     .ToList();
-                await agent.Client.SaveGroupAsync(group, servers, cancellationToken);
+                await agent.Client.SaveGroupAsync(group, servers, cancellationToken, editedFrom: _existing);
             },
             "The databases are ready, but the Sync Agent didn't take the group. Check the Sync Agent in Settings.");
+    }
+
+    /// <summary>
+    /// Notes, for new destinations that have the data already, where the source's changes (and in two-way groups their
+    /// own) are now. The agent syncs everything after that, even if its first run is a day later. Another try after the
+    /// agent didn't take the group keeps what was noted first.
+    /// </summary>
+    private async Task<SyncGroup> WithStartVersionsAsync(SyncGroup group, CancellationToken cancellationToken)
+    {
+        var members = new List<SyncMember>();
+        foreach (var member in group.Members)
+        {
+            var isNew = _added.Contains(member.Id) && member is { Initialization: SyncInitialization.AlreadyInSync, StartVersion: null };
+            members.Add(!isNew ? member : member with
+            {
+                StartVersion = await VersionAsync(group.SourceServerId, group.SourceDatabase),
+                OwnStartVersion = group.IsTwoWay ? await VersionAsync(member.ServerId, member.Database) : null,
+            });
+        }
+
+        return group with { Members = members };
+
+        async Task<long?> VersionAsync(Guid serverId, string database) =>
+            _context.Catalog.Find(serverId) is { } server
+                ? await WizardHelpers.OffUiThread(() => _context.Inspector.GetChangeTrackingVersionAsync(server, database, cancellationToken))
+                : null;
     }
 
     private async Task<ReviewContent> BuildAsync()
@@ -215,7 +249,11 @@ public sealed class SyncWizard : WizardViewModel
         summary.Add(new("Objects", SyncWizardHelpers.DescribeObjects(objects)));
 
         var members = new List<SyncMember>();
-        var nextIndex = _moving?.Index ?? _existing?.NextMemberIndex ?? 1;
+        var nextIndex = SyncMemberNumbers.Next(
+            _existing ?? new SyncGroup { Name = GroupName, Direction = direction, SourceServerId = server.Id, SourceDatabase = database, Tables = articles },
+            _destinations.Selected.Select(d => (d.Server.Id, d.Database)),
+            _agents.All.SelectMany(a => a.Status?.Groups ?? []).Select(g => g.Group),
+            _moving);
         var usesWindowsSignIn = SyncWizardHelpers.UsesWindowsSignIn(server);
         foreach (var item in _destinations.Selected)
         {
@@ -251,7 +289,7 @@ public sealed class SyncWizard : WizardViewModel
                 else if (item.Initialization == SyncInitialization.AlreadyInSync && missing > 0)
                 {
                     checks.Add(new PrerequisiteCheck(CheckSeverity.Warning, $"{serverName}, {name}: {missing} table(s) don't exist yet",
-                        "They are created empty, and only changes made from now on reach them. Choose “Copy all the rows” to fill them."));
+                        "The Sync Agent creates them and copies their rows on its first run. The tables that are there keep their rows."));
                 }
             }
 
@@ -284,7 +322,11 @@ public sealed class SyncWizard : WizardViewModel
 
             AddAccess(item.Server, info, name);
             members.Add(_moving is not null
-                ? _moving with { ServerId = item.Server.Id, Database = name, Initialization = item.Initialization, State = SyncMemberState.Initializing }
+                ? _moving with
+                {
+                    ServerId = item.Server.Id, Database = name, Initialization = item.Initialization, State = SyncMemberState.Initializing,
+                    Index = nextIndex, StartVersion = null, OwnStartVersion = null,
+                }
                 : new SyncMember { ServerId = item.Server.Id, Database = name, Initialization = item.Initialization, Index = nextIndex++ });
             summary.Add(new("Destination", $"{serverName}, database {name}{(!exists ? " (created)" : string.Empty)} · " +
                 (item.Initialization == SyncInitialization.CopyData ? "all rows copied first" : "already has the data")));
@@ -347,6 +389,7 @@ public sealed class SyncWizard : WizardViewModel
             summary.Add(new("Offline limit", $"Changes are kept {RetentionDays} day(s); a destination that misses more must be copied again"));
         }
 
+        _added = members.Select(m => m.Id).ToHashSet();
         _planned = _existing is null
             ? new SyncGroup
             {
@@ -651,7 +694,7 @@ public sealed partial class SyncOptionsStep : WizardStep
         new(SyncConflictPolicy.SourceWins, SyncConflictPolicy.SourceWins.DisplayName(),
             "Recommended. Every losing change is kept in the conflict list, where you can review it."),
         new(SyncConflictPolicy.LatestChangeWins, SyncConflictPolicy.LatestChangeWins.DisplayName(),
-            "Compares when each change was committed. The servers' clocks should be accurate."),
+            "Compares when each change was made, wherever that was. The servers' clocks should be accurate."),
         new(SyncConflictPolicy.DestinationWins, SyncConflictPolicy.DestinationWins.DisplayName(),
             "For data that is owned at the destinations, such as records edited in branch offices."),
     ];
@@ -782,6 +825,8 @@ public sealed partial class SyncDestinationItem(ServerRegistration server, Actio
     public bool IsCopying => Initialization == SyncInitialization.CopyData;
 
     partial void OnIsSelectedChanged(bool value) => changed();
+    // The end of the check matters too: until then the step says "Checking…" and Next stays off.
+    partial void OnIsCheckingChanged(bool value) => changed();
     partial void OnDatabaseChanged(string value) => changed();
     partial void OnCreateDatabaseChanged(bool value) => changed();
     partial void OnProblemChanged(string? value) => changed();
@@ -1003,7 +1048,7 @@ public sealed class SyncObjectsWizard : WizardViewModel
         async cancellationToken =>
         {
             var group = _planned ?? throw new InvalidOperationException("The plan is missing. Go back to Review and try again.");
-            await _agent.Client.SaveGroupAsync(group, [], cancellationToken);
+            await _agent.Client.SaveGroupAsync(group, [], cancellationToken, editedFrom: _group);
         },
         "The Sync Agent didn't take the change. Check the Sync Agent in Settings.");
 

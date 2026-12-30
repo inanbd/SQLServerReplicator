@@ -37,7 +37,12 @@ public sealed class BulkReplicationWizard : WizardViewModel
         var execution = new ExecutionStep(context.Execution, () => _review.Script,
             "Replication is set up",
             "Snapshots are being created and delivered. The copies will be ready in a few minutes, depending on data size. Follow the progress on the dashboard.",
-            () => _source.UsesSyncEngine ? Handover() : _snapshotCheck);
+            () => _source.UsesSyncEngine ? Handover() : _snapshotCheck)
+        {
+            FailureAdvice = () => _source.UsesSyncEngine
+                ? ExecutionStep.RunAgain
+                : "Fix the cause, delete the publications this created on the Publications page, then run the wizard again.",
+        };
         Initialize(_source, _destinations, _options, _review, execution);
     }
 
@@ -81,7 +86,7 @@ public sealed class BulkReplicationWizard : WizardViewModel
         var preparation = new ReplicationScript("Preparation");
         _snapshotCheck = await WizardHelpers.SnapshotFolderCheckAsync(_context, server, info);
 
-        if (!info.Distributor.IsInstalled)
+        if (info.NeedsDistribution)
         {
             preparation.AddRange(WizardHelpers.DefaultDistribution(server, info).Steps);
         }
@@ -90,7 +95,8 @@ public sealed class BulkReplicationWizard : WizardViewModel
         foreach (var database in _source.SelectedDatabases)
         {
             var db = info.FindDatabase(database.Name) ?? throw new InvalidOperationException($"Database '{database.Name}' no longer exists.");
-            var dbChecks = PrerequisiteChecker.CheckPublisher(info, target, db.Name, type, server.Address)
+            var checkedInfo = await WizardHelpers.OffUiThread(() => _context.Inspector.CheckDatabaseOwnerAsync(server, info, db.Name));
+            var dbChecks = PrerequisiteChecker.CheckPublisher(checkedInfo, target, db.Name, type, server.Address)
                 .Where(c => c.Title.Contains($"'{db.Name}'", StringComparison.Ordinal))
                 .ToList();
             foreach (var check in dbChecks)
@@ -132,10 +138,11 @@ public sealed class BulkReplicationWizard : WizardViewModel
             checks.AddRange(PrerequisiteChecker.CheckSubscriber(destinationInfo, type, SubscriptionKind.Push, destination.Server.Address)
                 .Where(c => c.Severity != CheckSeverity.Passed)
                 .For(destination.Server.EffectiveName));
+            checks.AddRange(ReplacedTables(destination, destinationInfo, items.Select(i => i.Database)));
             subscribers.Add(new BulkSubscriber
             {
                 Server = ScriptTarget.For(destination.Server),
-                ReplicationName = destinationInfo.ServerName,
+                ReplicationName = ServerAddress.SubscriberName(destination.Server, destinationInfo),
                 DatabaseNamePattern = destination.NamePattern.Trim(),
                 CreateDatabases = destination.CreateDatabases && !destinationInfo.IsAzureSqlDatabase,
                 Connection = _options.SubscriberConnection.ToCredential(),
@@ -176,7 +183,7 @@ public sealed class BulkReplicationWizard : WizardViewModel
             summary.Add(new("Destination", $"{destination.Server.EffectiveName}: {string.Join(", ", items.Select(i => NameRules.ApplyPattern(destination.NamePattern.Trim(), i.Database)))}"));
         }
 
-        if (!info.Distributor.IsInstalled)
+        if (info.NeedsDistribution)
         {
             summary.Add(new("Distribution", "Will be set up on the source server first (default options)"));
         }
@@ -185,6 +192,21 @@ public sealed class BulkReplicationWizard : WizardViewModel
         summary.Add(new("Snapshots", _options.SnapshotSchedule.ToSchedule().Describe() + (_options.StartNow ? "; first one starts right away" : string.Empty)));
         summary.Add(new("Agents run as", _options.AgentAccount.Mode == AgentAccountMode.WindowsAccount ? _options.AgentAccount.Login! : "SQL Server Agent service account"));
         return new ReviewContent(summary, script, checks);
+    }
+
+    /// <summary>Tables that are at a destination already are replaced, whatever keeps the copies up to date: the person has to know before.</summary>
+    private static IEnumerable<PrerequisiteCheck> ReplacedTables(DestinationItem item, ServerInfo info, IEnumerable<string> sourceDatabases)
+    {
+        var existing = sourceDatabases
+            .Select(database => NameRules.ApplyPattern(item.NamePattern.Trim(), database))
+            .Where(name => info.FindDatabase(name) is not null)
+            .ToList();
+        if (existing.Count > 0)
+        {
+            yield return new PrerequisiteCheck(CheckSeverity.Warning,
+                $"{item.Server.EffectiveName}: tables that already exist in {WizardHelpers.ListNames(existing)} are dropped and created again",
+                "Tables with the same names as the source's are replaced by the source's copy. Other tables in those databases are left alone.");
+        }
     }
 
     /// <summary>One one-way sync group per database: Change Tracking at the source, copies at each destination.</summary>
@@ -322,19 +344,9 @@ public sealed class BulkReplicationWizard : WizardViewModel
             });
         }
 
-        // Existing tables at the destinations are replaced, as a native snapshot would.
         foreach (var (item, info) in destinations)
         {
-            var replaced = groups
-                .Select(g => NameRules.ApplyPattern(item.NamePattern.Trim(), g.SourceDatabase))
-                .Where(name => info.FindDatabase(name) is not null)
-                .ToList();
-            if (replaced.Count > 0)
-            {
-                checks.Add(new PrerequisiteCheck(CheckSeverity.Warning,
-                    $"{item.Server.EffectiveName}: tables that already exist in {WizardHelpers.DescribeNames(replaced)} are dropped and created again",
-                    "Tables with the same names as the source's are replaced by the source's copy. Other tables in those databases are left alone."));
-            }
+            checks.AddRange(ReplacedTables(item, info, groups.Select(g => g.SourceDatabase)));
         }
 
         var used = destinations.Select(d => d.Item.Server).Append(server).DistinctBy(s => s.Id).ToList();
@@ -362,7 +374,8 @@ public sealed class BulkReplicationWizard : WizardViewModel
         var summary = new List<SummaryItem>
         {
             new("Source", $"{server.EffectiveName} ({_source.Info?.ServerName})"),
-            new("Mode", "Sync Engine: one-way, with Change Tracking, run by the Sync Agent on this computer"),
+            new("Mode", "Sync Engine: one-way, with Change Tracking, run by " +
+                (agent.RemoteId is null ? "the Sync Agent on this computer" : $"the Sync Agent '{agent.Name}'")),
             new("Databases", $"{groups.Count}: {string.Join(", ", groups.Select(g => g.SourceDatabase))}"),
             new("Tables", $"{tableCount} in total" + (_options.SkippedTableCount > 0 ? $"; {_options.SkippedTableCount} skipped (see Options)" : string.Empty)),
         };
@@ -388,6 +401,9 @@ public sealed partial class SourceDatabaseItem(DatabaseInfo database, Action cha
 
     public DatabaseInfo Database { get; } = database;
     public string Name => Database.Name;
+
+    /// <summary>What screen readers hear for it in its list.</summary>
+    public override string ToString() => Name;
 
     [ObservableProperty]
     private bool _isSelected;
@@ -448,7 +464,16 @@ public enum BulkMode
     SyncEngine,
 }
 
-public sealed record BulkModeOption(BulkMode Value, string Title, string Description, bool IsAvailable);
+public sealed partial class BulkModeOption(BulkMode value, string title, string description) : ObservableObject
+{
+    public BulkMode Value { get; } = value;
+    public string Title { get; } = title;
+    public string Description { get; } = description;
+
+    /// <summary>Whether the chosen server can be the source of it.</summary>
+    [ObservableProperty]
+    private bool _isAvailable = true;
+}
 
 public sealed partial class BulkSourceStep : WizardStep
 {
@@ -460,7 +485,6 @@ public sealed partial class BulkSourceStep : WizardStep
         Agents = agents;
         agents.Changed += (_, _) => Validate();
         _selectedServer = source;
-        BuildModes(null);
     }
 
     public AgentPicker Agents { get; }
@@ -472,7 +496,15 @@ public sealed partial class BulkSourceStep : WizardStep
     public ObservableCollection<SourceDatabaseItem> Databases { get; } = [];
     public ObservableCollection<PrerequisiteCheck> Checks { get; } = [];
 
-    public ObservableCollection<BulkModeOption> Modes { get; } = [];
+    public IReadOnlyList<BulkModeOption> Modes { get; } =
+    [
+        new(BulkMode.Continuous, "Keep the copies continuously up to date",
+            "Every change is copied within seconds (transactional replication). Tables need a primary key."),
+        new(BulkMode.Scheduled, "Refresh full copies on a schedule",
+            "The whole database is copied again on a schedule (snapshot replication). Good for small or rarely changing data."),
+        new(BulkMode.SyncEngine, "Sync with the Sync Engine",
+            "Changes are copied every few seconds with Change Tracking, without a distributor or SQL Server Agent. Works with Express and Azure SQL Database. Tables need a primary key."),
+    ];
 
     [ObservableProperty]
     private ServerRegistration? _selectedServer;
@@ -493,18 +525,19 @@ public sealed partial class BulkSourceStep : WizardStep
     /// The native modes need a server that can publish; the Sync Engine works with any. A server that
     /// can't publish (Express, Azure SQL Database) gets the Sync Engine chosen for it.
     /// </summary>
-    private void BuildModes(ServerInfo? info)
+    private void UpdateModes(ServerInfo info)
     {
-        var transactional = info is null || ReplicationCapabilities.CanPublish(info, ReplicationType.Transactional).IsSupported;
-        var snapshot = info is null || ReplicationCapabilities.CanPublish(info, ReplicationType.Snapshot).IsSupported;
-        Modes.Clear();
-        Modes.Add(new(BulkMode.Continuous, "Keep the copies continuously up to date",
-            "Every change is copied within seconds (transactional replication). Tables need a primary key.", transactional));
-        Modes.Add(new(BulkMode.Scheduled, "Refresh full copies on a schedule",
-            "The whole database is copied again on a schedule (snapshot replication). Good for small or rarely changing data.", snapshot));
-        Modes.Add(new(BulkMode.SyncEngine, "Sync with the Sync Engine",
-            "Changes are copied every few seconds with Change Tracking, without a distributor or SQL Server Agent. Works with Express and Azure SQL Database. Tables need a primary key.",
-            true));
+        // The options themselves stay in the list: replacing the chosen one would leave none chosen on the page.
+        foreach (var mode in Modes)
+        {
+            mode.IsAvailable = mode.Value switch
+            {
+                BulkMode.Continuous => ReplicationCapabilities.CanPublish(info, ReplicationType.Transactional).IsSupported,
+                BulkMode.Scheduled => ReplicationCapabilities.CanPublish(info, ReplicationType.Snapshot).IsSupported,
+                _ => true,
+            };
+        }
+
         if (Modes.FirstOrDefault(m => m.Value == Mode) is { IsAvailable: false })
         {
             Mode = BulkMode.SyncEngine;
@@ -592,7 +625,7 @@ public sealed partial class BulkSourceStep : WizardStep
             }
 
             Info = info;
-            BuildModes(info);
+            UpdateModes(info);
             foreach (var db in info.Databases.Where(d => d.IsUserDatabase && d.IsOnline && !d.IsReadOnly))
             {
                 Databases.Add(new SourceDatabaseItem(db, Changed));
@@ -724,6 +757,9 @@ public sealed partial class DestinationItem(ServerRegistration server, Action ch
 {
     public ServerRegistration Server { get; } = server;
 
+    /// <summary>What screen readers hear for it in its list.</summary>
+    public override string ToString() => Server.EffectiveName;
+
     [ObservableProperty]
     private bool _isSelected;
 
@@ -751,6 +787,8 @@ public sealed partial class DestinationItem(ServerRegistration server, Action ch
     public bool CanCreateDatabases => Info is null || !Info.IsAzureSqlDatabase;
 
     partial void OnIsSelectedChanged(bool value) => changed();
+    // The end of the check matters too: until then the step says "Checking…" and Next stays off.
+    partial void OnIsCheckingChanged(bool value) => changed();
     partial void OnNamePatternChanged(string value) => changed();
     partial void OnCreateDatabasesChanged(bool value) => changed();
     partial void OnProblemChanged(string? value) => changed();
@@ -947,7 +985,10 @@ public sealed partial class BulkOptionsStep : WizardStep
     private string _publicationNamePattern = "{Database}_Publication";
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SkippedTablesText))]
     private int _skippedTableCount;
+
+    public string SkippedTablesText => SkippedTableCount == 1 ? "Show the skipped table" : $"Show the {SkippedTableCount} skipped tables";
 
     /// <summary>Sync Engine mode: the options of the sync groups instead of publications.</summary>
     public bool UsesSyncEngine => _source.UsesSyncEngine;

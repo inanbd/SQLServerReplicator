@@ -346,7 +346,12 @@ public sealed partial class DistributionServerStep : WizardStep
             ? new PrerequisiteCheck(CheckSeverity.Passed, remote ? "This edition can publish" : "This edition can be a distributor")
             : new PrerequisiteCheck(CheckSeverity.Blocker, remote ? "This server can't publish" : "This server can't be a distributor", capability.Reason));
 
-        if (info.Distributor.IsInstalled)
+        if (!remote && info.Distributor.IsInstalled && info.NeedsDistribution)
+        {
+            checks.Add(new PrerequisiteCheck(CheckSeverity.Info, "Distribution isn't completely set up yet",
+                "This server is its own distributor, but it can't publish yet, for example because an earlier setup stopped halfway. The wizard does what's missing."));
+        }
+        else if (info.Distributor.IsInstalled)
         {
             checks.Add(new PrerequisiteCheck(CheckSeverity.Blocker, "Distribution is already set up",
                 info.IsOwnDistributor
@@ -541,6 +546,7 @@ public sealed partial class DistributionOptionsStep(WizardContext context, Distr
             _suggestedFor = target;
             _detailsFor = null;
             SnapshotFolder = DistributionScriptBuilder.SuggestSnapshotFolder(target.DefaultDataPath);
+            DistributionDatabase = WizardHelpers.ExistingDistributionDatabase(target) ?? DistributionSetupRequest.DefaultDatabase;
         }
         else if (ShowExistingDistributorOptions && !ReferenceEquals(server.DistributorDetails, _detailsFor))
         {

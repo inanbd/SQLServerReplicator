@@ -38,9 +38,17 @@ public sealed record SyncAgentActionResult(bool Succeeded, bool Cancelled, strin
 public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandle
 {
     private const int ErrorCancelled = 1223;
+    private const string UndeliveredPrefix = "local|";
 
-    public SyncAgentService(ServerCatalog catalog)
+    private readonly ServerCatalog _catalog;
+    private readonly AppSettings _settings;
+    private readonly ScriptExecutionService _execution;
+
+    public SyncAgentService(ServerCatalog catalog, AppSettings settings, ScriptExecutionService execution)
     {
+        _catalog = catalog;
+        _settings = settings;
+        _execution = execution;
         catalog.Saved += async (_, server) => await PushServerAsync(server);
         BundledVersion = ReadBundledVersion();
     }
@@ -181,6 +189,7 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
             {
                 var status = await Client.GetStatusAsync(cancellationToken);
                 Set(SyncAgentState.Running, status.Agent, status, null);
+                await DeliverServersAsync(status);
                 return status;
             }
             catch (AgentUnavailableException ex) when (ex.InnerException is UnauthorizedAccessException)
@@ -242,18 +251,61 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
     /// </summary>
     private async Task PushServerAsync(ServerRegistration server)
     {
-        if (State != SyncAgentState.Running || Status?.Servers.Any(s => s.Id == server.Id) != true)
+        if (State == SyncAgentState.Running && Status is { } status)
         {
+            if (status.Servers.Any(s => s.Id == server.Id))
+            {
+                await DeliverServerAsync(server);
+            }
+
             return;
         }
 
+        // Whether the agent uses the server isn't known while it's stopped or doesn't answer: see when it runs again.
+        await _settings.SetUndeliveredAsync(UndeliveredPrefix + server.Id, true);
+        if (IsInstalled)
+        {
+            ActionMessage = $"The Sync Agent can't be reached now. If it uses {server.EffectiveName}, it gets the change when it runs again.";
+        }
+    }
+
+    /// <summary>Sends the servers that were changed while the agent couldn't be reached.</summary>
+    private async Task DeliverServersAsync(AgentStatus status)
+    {
+        foreach (var change in _settings.UndeliveredAgentChanges.Where(c => c.StartsWith(UndeliveredPrefix, StringComparison.Ordinal)).ToList())
+        {
+            if (Guid.TryParse(change[UndeliveredPrefix.Length..], out var id) && _catalog.Find(id) is { } server && status.Servers.Any(s => s.Id == id))
+            {
+                await DeliverServerAsync(server);
+            }
+            else
+            {
+                await _settings.SetUndeliveredAsync(change, false);
+            }
+        }
+    }
+
+    private async Task DeliverServerAsync(ServerRegistration server)
+    {
+        var change = UndeliveredPrefix + server.Id;
         try
         {
             await Client.UpdateServerAsync(server);
+            if (_settings.UndeliveredAgentChanges.Contains(change))
+            {
+                await _settings.SetUndeliveredAsync(change, false);
+                ActionMessage = $"The Sync Agent now uses the changed details of {server.EffectiveName}.";
+            }
         }
-        catch (Exception ex) when (ex is AgentUnavailableException or AgentRequestException)
+        catch (AgentUnavailableException ex)
         {
-            ActionMessage = $"The Sync Agent still uses the old sign-in for {server.DisplayName}: {ex.Message}";
+            await _settings.SetUndeliveredAsync(change, true);
+            ActionMessage = $"The Sync Agent still uses the old sign-in for {server.EffectiveName}, and gets the new one when it can be reached: {ex.Message}";
+        }
+        catch (AgentRequestException ex)
+        {
+            await _settings.SetUndeliveredAsync(change, false);
+            ActionMessage = $"The Sync Agent still uses the old sign-in for {server.EffectiveName}: {ex.Message}";
         }
     }
 
@@ -264,6 +316,8 @@ public sealed partial class SyncAgentService : ObservableObject, ISyncAgentHandl
             return Finish(new SyncAgentActionResult(false, false, "The Sync Agent's files aren't next to the app. Reinstall the app to get them."));
         }
 
+        // The installer runs from the app's folder: updating or closing the app must wait for it.
+        using var work = _execution.Begin();
         IsBusy = true;
         ActionMessage = arguments[0] switch
         {

@@ -20,19 +20,24 @@ public sealed class TrayPresence : IDisposable
     private readonly AppSettings _settings;
     private readonly NavigationService _navigation;
     private readonly ToastService _toast;
+    private readonly DialogService _dialogs;
+    private readonly ScriptExecutionService _execution;
     private readonly DispatcherTimer _timer;
     private Window? _window;
     private DateTime _lastCheckUtc;
     private bool _checking;
     private bool _exiting;
 
-    public TrayPresence(TrayService tray, SyncAgentService agent, AppSettings settings, NavigationService navigation, ToastService toast)
+    public TrayPresence(TrayService tray, SyncAgentService agent, AppSettings settings, NavigationService navigation, ToastService toast,
+        DialogService dialogs, ScriptExecutionService execution)
     {
         _tray = tray;
         _agent = agent;
         _settings = settings;
         _navigation = navigation;
         _toast = toast;
+        _dialogs = dialogs;
+        _execution = execution;
 
         _tray.OpenRequested += (_, _) => ShowWindow();
         _tray.SyncPageRequested += (_, _) =>
@@ -93,9 +98,19 @@ public sealed class TrayPresence : IDisposable
         window.Activate();
     }
 
-    /// <summary>Ends the app, even while the agent runs or "keep watching" is on.</summary>
+    /// <summary>
+    /// Ends the app, even while the agent runs or "keep watching" is on. Not while it changes a server, though: the
+    /// rest of the steps would never run.
+    /// </summary>
     public void Exit()
     {
+        if (_execution.IsBusy)
+        {
+            ShowWindow();
+            ShowStillWorking();
+            return;
+        }
+
         _exiting = true;
         Application.Current.Shutdown();
     }
@@ -103,10 +118,24 @@ public sealed class TrayPresence : IDisposable
     /// <summary>Lets the window close for good, for example when Windows signs out or shuts down.</summary>
     public void AllowClose() => _exiting = true;
 
+    private void ShowStillWorking() =>
+        _dialogs.ShowMessage("Still working", "The app is making changes on your servers. Wait until it's done, then try again.");
+
     private async void OnClosing(object? sender, CancelEventArgs e)
     {
-        if (_exiting || !StaysInTray)
+        if (_exiting)
         {
+            return;
+        }
+
+        if (!StaysInTray)
+        {
+            if (_execution.IsBusy)
+            {
+                e.Cancel = true;
+                ShowStillWorking();
+            }
+
             return;
         }
 

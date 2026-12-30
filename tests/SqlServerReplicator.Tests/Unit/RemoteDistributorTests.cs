@@ -60,14 +60,14 @@ public class RemoteDistributorTests
         });
 
         var lines = FirstLines(script);
-        Assert.Equal("EXEC sys.sp_adddistributor", lines[0]);
+        Assert.Contains("EXEC sys.sp_adddistributor", script.Steps[0].Sql);
         Assert.Equal(["EXEC sys.sp_changedistributor_password", "EXEC sys.sp_adddistpublisher", "EXEC sys.sp_adddistributor"], lines[^3..]);
         Assert.All(script.Steps.SkipLast(1), s => Assert.Equal("DIST01", s.Target.DisplayName));
         Assert.Equal("SQL01", script.Steps[^1].Target.DisplayName);
         Assert.Contains(script.Steps[^3].Secrets, s => s.Value == "Adm1n!pass");
 
         // The distributor's own entry comes from the setup; this publisher's comes after it.
-        Assert.Contains("@publisher = N'DIST01'", script.Steps.First(s => s.Sql.StartsWith("EXEC sys.sp_adddistpublisher", StringComparison.Ordinal)).Sql);
+        Assert.Contains("@publisher = N'DIST01'", script.Steps.First(s => s.Sql.Contains("EXEC sys.sp_adddistpublisher", StringComparison.Ordinal)).Sql);
         Assert.Contains("@publisher = N'SQL01'", script.Steps[^2].Sql);
     }
 

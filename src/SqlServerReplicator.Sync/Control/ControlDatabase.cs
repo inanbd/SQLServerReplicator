@@ -51,6 +51,12 @@ public sealed record ControlAgentRow
 
 public sealed record ControlCommandRow(long Id, string Command, byte[] Signature);
 
+/// <summary>
+/// A command and what became of it. <paramref name="Age"/> is how long ago it was written, by the database server's
+/// clock alone; <paramref name="Error"/> why the agent didn't carry it out.
+/// </summary>
+public sealed record ControlCommandOutcome(ControlCommandRow Command, DateTimeOffset CreatedUtc, TimeSpan Age, bool IsDone, string? Error);
+
 /// <summary>An agent's signed settings as stored, and the newest revision it reported applying.</summary>
 public sealed record ControlConfigRow(long Revision, string? Config, byte[]? Signature, long? AppliedRevision);
 
@@ -172,6 +178,34 @@ public sealed class ControlDatabase(ISqlConnectionFactory connections, ServerReg
         return list;
     }
 
+    /// <summary>What became of the latest commands, newest first: the ones the agent answered in the last hour and the ones of the last day it hasn't.</summary>
+    public async Task<IReadOnlyList<ControlCommandOutcome>> GetRecentCommandsAsync(Guid agentId, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = Command(connection,
+            $"""
+            SELECT TOP (100) id, command, signature, created_utc, DATEDIFF(second, created_utc, SYSUTCDATETIME()), done_utc, error
+            FROM {ControlScriptBuilder.CommandsTable}
+            WHERE agent_id = @agent
+              AND (done_utc > DATEADD(hour, -1, SYSUTCDATETIME()) OR (done_utc IS NULL AND created_utc > DATEADD(day, -1, SYSUTCDATETIME())))
+            ORDER BY id DESC;
+            """);
+        command.Parameters.Add("@agent", SqlDbType.UniqueIdentifier).Value = agentId;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var list = new List<ControlCommandOutcome>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            list.Add(new ControlCommandOutcome(
+                new ControlCommandRow(reader.GetInt64(0), reader.GetString(1), (byte[])reader[2]),
+                Utc(reader.GetDateTime(3)),
+                TimeSpan.FromSeconds(reader.GetInt32(4)),
+                !reader.IsDBNull(5),
+                reader.IsDBNull(6) ? null : reader.GetString(6)));
+        }
+
+        return list;
+    }
+
     public async Task CompleteCommandAsync(long id, string? error, CancellationToken cancellationToken = default)
     {
         await using var connection = await OpenAsync(cancellationToken);
@@ -261,7 +295,7 @@ public sealed class ControlDatabase(ISqlConnectionFactory connections, ServerReg
         return list;
     }
 
-    /// <summary>Removes runs older than <paramref name="before"/>, and commands carried out before then.</summary>
+    /// <summary>Removes runs older than <paramref name="before"/>. (Commands are the consoles' to remove; see <see cref="PruneCommandsAsync"/>.)</summary>
     public async Task PruneAsync(Guid agentId, DateTimeOffset before, CancellationToken cancellationToken = default)
     {
         await using var connection = await OpenAsync(cancellationToken);
@@ -274,12 +308,12 @@ public sealed class ControlDatabase(ISqlConnectionFactory connections, ServerReg
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    /// <summary>Removes the commands an agent carried out before <paramref name="before"/> (consoles may delete; agents may not).</summary>
+    /// <summary>Removes the commands from before <paramref name="before"/>, whether the agent answered them or not (consoles may delete; agents may not).</summary>
     public async Task PruneCommandsAsync(Guid agentId, DateTimeOffset before, CancellationToken cancellationToken = default)
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = Command(connection,
-            $"DELETE FROM {ControlScriptBuilder.CommandsTable} WHERE agent_id = @agent AND done_utc < @before;");
+            $"DELETE FROM {ControlScriptBuilder.CommandsTable} WHERE agent_id = @agent AND created_utc < @before;");
         command.Parameters.Add("@agent", SqlDbType.UniqueIdentifier).Value = agentId;
         command.Parameters.Add("@before", SqlDbType.DateTime2).Value = before.UtcDateTime;
         await command.ExecuteNonQueryAsync(cancellationToken);

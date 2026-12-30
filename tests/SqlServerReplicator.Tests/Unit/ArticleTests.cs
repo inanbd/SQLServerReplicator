@@ -154,6 +154,26 @@ public class ArticleScriptBuilderTests
         Assert.Equal("dbo_Orders", ArticleScriptBuilder.ChooseArticleName(new ArticleSelection("dbo", "Orders"), taken));
         Assert.Equal("archive_Orders_2", ArticleScriptBuilder.ChooseArticleName(new ArticleSelection("archive", "Orders"), taken));
     }
+
+    [Fact]
+    public void Article_names_leave_out_what_sql_server_refuses()
+    {
+        string[] none = [];
+        Assert.Equal("Order_s _x_ Lines", ArticleScriptBuilder.ChooseArticleName(new ArticleSelection("dbo", "Order's [x] Lines"), none));
+        Assert.Equal("all_", ArticleScriptBuilder.ChooseArticleName(new ArticleSelection("dbo", "all"), none));
+        Assert.Equal(128, ArticleScriptBuilder.ChooseArticleName(new ArticleSelection("dbo", new string('x', 128) + "y"), none).Length);
+
+        // Names that become the same still differ, whatever the order.
+        ArticleSelection[] tables = [new("dbo", "A[B"), new("dbo", "A]B"), new("dbo", "Orders"), new("old", "Orders"), new("dbo", "old_Orders")];
+        var names = PublicationScriptBuilder.AssignArticleNames(tables).Select(a => a.Name).ToList();
+        Assert.Equal(["A_B", "dbo_A_B", "dbo_Orders", "old_Orders", "dbo_old_Orders"], names);
+
+        var step = ArticleScriptBuilder.AddArticle(new ScriptTarget(Guid.Empty, "SQL01", "SQL01"), "Shop", "Pub", ReplicationType.Transactional, tables[0], names[0],
+            ExistingTableAction.DropAndRecreate, publicationIsLive: false);
+        Assert.Contains("@article = N'A_B'", step.Sql);
+        Assert.Contains("@source_object = N'A[B'", step.Sql);
+        Assert.Contains("@destination_table = N'A[B'", step.Sql);
+    }
 }
 
 public class PublicationChangeScriptBuilderTests
@@ -226,6 +246,51 @@ public class PublicationChangeScriptBuilderTests
 
         var plainRemove = ArticleScriptBuilder.DropArticle(TestData.Target(), "Sales", "Pub", "Orders", "Stop replicating dbo.Orders");
         Assert.DoesNotContain("RAISERROR", plainRemove.Sql);
+    }
+
+    [Fact]
+    public void Existing_subscribers_get_every_table_that_is_added_or_added_again()
+    {
+        var script = PublicationChangeScriptBuilder.Build(Request(
+            [Current("Customers"), Current("Orders")],
+            new ArticleSelection("dbo", "Customers"),
+            new ArticleSelection("dbo", "Orders") { RowFilter = "Amount > 1" },
+            new ArticleSelection("dbo", "Invoices")));
+
+        // Only needed with immediate_sync off, and in the same batch as the article, so it can't be left out.
+        var adds = script.Steps.Where(s => s.Sql.Contains("sp_addarticle")).ToList();
+        Assert.Equal(2, adds.Count);
+        Assert.All(adds, add =>
+        {
+            Assert.Contains("name = N'Pub' AND immediate_sync = 0)\n    EXEC sys.sp_refreshsubscriptions @publication = N'Pub';", add.Sql);
+            Assert.True(add.Sql.IndexOf("sp_refreshsubscriptions @publication = N'Pub'", StringComparison.Ordinal) > add.Sql.IndexOf("sp_articleview", StringComparison.Ordinal));
+        });
+    }
+
+    [Fact]
+    public void Changing_tables_refuses_when_a_subscriber_receives_only_some_of_them()
+    {
+        var script = PublicationChangeScriptBuilder.Build(Request(
+            [Current("Customers"), Current("Orders")],
+            new ArticleSelection("dbo", "Customers"),
+            new ArticleSelection("dbo", "Orders") { RowFilter = "Amount > 1" }));
+
+        // The check runs before the table is removed, and again before it is added.
+        foreach (var (step, change) in new[] { (script.Steps[1], "sp_dropsubscription"), (script.Steps[2], "sp_addarticle") })
+        {
+            var check = step.Sql.IndexOf("@partial_subscriber IS NOT NULL", StringComparison.Ordinal);
+            Assert.True(check > 0 && check < step.Sql.IndexOf(change, StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public void New_publications_have_no_subscribers_to_refresh()
+    {
+        var add = ArticleScriptBuilder.AddArticle(TestData.Target(), "Sales", "Pub", ReplicationType.Transactional,
+            new ArticleSelection("dbo", "Orders"), "Orders", ExistingTableAction.DropAndRecreate, publicationIsLive: false);
+
+        Assert.DoesNotContain("sp_refreshsubscriptions", add.Sql);
+        Assert.StartsWith("EXEC sys.sp_addarticle", add.Sql);
     }
 
     [Fact]

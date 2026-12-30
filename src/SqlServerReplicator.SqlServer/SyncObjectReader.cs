@@ -16,6 +16,21 @@ public static class SyncObjectReader
     private const int TimeoutSeconds = 300;
 
     /// <summary>
+    /// Whether the sign-in sees the definitions of the database's objects. Without the VIEW DEFINITION
+    /// permission SQL Server leaves out objects, and returns no T-SQL for others, without an error: they'd
+    /// look dropped or emptied.
+    /// </summary>
+    public static async Task<bool> CanReadDefinitionsAsync(SqlConnection connection, SqlTransaction? transaction = null, CancellationToken cancellationToken = default)
+    {
+        // The function reads the database's name as T-SQL would, so one with a dot or a space needs its brackets.
+        await using var command = new SqlCommand("SELECT HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), N'DATABASE', N'VIEW DEFINITION');", connection, transaction)
+        {
+            CommandTimeout = TimeoutSeconds,
+        };
+        return await command.ExecuteScalarAsync(cancellationToken) is 1;
+    }
+
+    /// <summary>
     /// Reads the catalog. Indexes, constraints, defaults and triggers are read for
     /// <paramref name="tables"/> (and indexes and triggers for every view); with null, for every table.
     /// </summary>
@@ -241,7 +256,7 @@ public static class SyncObjectReader
                 TableSchema = row.String("table_schema")!,
                 TableName = row.String("table_name")!,
                 Name = row.String("name")!,
-                Definition = row.String("definition")!,
+                Definition = row.String("definition") ?? "",
                 IsDisabled = row.Bool("is_disabled"),
                 IsNotTrusted = row.Bool("is_not_trusted"),
             });
@@ -303,7 +318,16 @@ public static class SyncObjectReader
         var dependencies = new List<SyncDependency>();
         while (await reader.ReadAsync(cancellationToken))
         {
-            dependencies.Add(new SyncDependency(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4).Trim()));
+            dependencies.Add(new SyncDependency(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4).Trim(),
+                reader.GetString(5) switch
+                {
+                    "K" => SyncTablePart.CheckConstraint,
+                    "D" => SyncTablePart.Default,
+                    "C" => SyncTablePart.ComputedColumn,
+                    "T" => SyncTablePart.Column,
+                    _ => SyncTablePart.None,
+                },
+                reader.GetString(6)));
         }
 
         return new SyncObjectCatalog
@@ -335,14 +359,23 @@ public static class SyncObjectReader
     }
 
     /// <summary>The objects the Sync Agent noted as its own at this destination for one group member.</summary>
-    public static async Task<IReadOnlyList<SyncObjectRecord>> ReadRecordsAsync(
-        SqlConnection connection, Guid groupId, Guid memberId, CancellationToken cancellationToken = default)
+    public static Task<IReadOnlyList<SyncObjectRecord>> ReadRecordsAsync(
+        SqlConnection connection, Guid groupId, Guid memberId, CancellationToken cancellationToken = default) =>
+        ReadRecordsAsync(connection, "group_id = @group AND member_id = @member", groupId, memberId, cancellationToken);
+
+    /// <summary>The objects the Sync Agent noted as its own at this destination for other group members.</summary>
+    public static Task<IReadOnlyList<SyncObjectRecord>> ReadOtherRecordsAsync(
+        SqlConnection connection, Guid groupId, Guid memberId, CancellationToken cancellationToken = default) =>
+        ReadRecordsAsync(connection, "group_id <> @group OR member_id <> @member", groupId, memberId, cancellationToken);
+
+    private static async Task<IReadOnlyList<SyncObjectRecord>> ReadRecordsAsync(
+        SqlConnection connection, string where, Guid groupId, Guid memberId, CancellationToken cancellationToken)
     {
         await using var command = new SqlCommand(
             $"""
             IF OBJECT_ID(N'{SyncObjectSql.RecordTable}', N'U') IS NOT NULL
                 SELECT kind, object_schema, object_name, parent FROM {SyncObjectSql.RecordTable}
-                WHERE group_id = @group AND member_id = @member;
+                WHERE {where};
             """, connection) { CommandTimeout = TimeoutSeconds };
         command.Parameters.AddWithValue("@group", groupId);
         command.Parameters.AddWithValue("@member", memberId);
@@ -537,12 +570,15 @@ public static class SyncObjectReader
             ORDER BY s.name, o.name, c.name;
 
             SELECT COALESCE(ps.name, rs.name), COALESCE(po.name, ro.name), COALESCE(ts.name, ys.name), COALESCE(t.name, y.name),
-                CASE WHEN y.user_type_id IS NOT NULL THEN 'TY' ELSE t.type END
+                CASE WHEN y.user_type_id IS NOT NULL THEN 'TY' ELSE t.type END,
+                CASE WHEN po.object_id IS NOT NULL AND ro.type = 'C' THEN 'K' WHEN po.object_id IS NOT NULL THEN 'D' WHEN rc.column_id IS NOT NULL THEN 'C' ELSE '' END,
+                COALESCE(CASE WHEN po.object_id IS NOT NULL THEN ro.name END, rc.name, N'')
             FROM sys.sql_expression_dependencies AS d
             JOIN sys.objects AS ro ON ro.object_id = d.referencing_id
             JOIN sys.schemas AS rs ON rs.schema_id = ro.schema_id
             LEFT JOIN sys.objects AS po ON ro.type IN ('D', 'C') AND po.object_id = ro.parent_object_id
             LEFT JOIN sys.schemas AS ps ON ps.schema_id = po.schema_id
+            LEFT JOIN sys.columns AS rc ON ro.type = 'U' AND rc.object_id = ro.object_id AND rc.column_id = d.referencing_minor_id
             LEFT JOIN sys.objects AS t ON d.referenced_class = 1 AND t.object_id = d.referenced_id
             LEFT JOIN sys.schemas AS ts ON ts.schema_id = t.schema_id
             LEFT JOIN sys.types AS y ON d.referenced_class = 6 AND y.user_type_id = d.referenced_id
@@ -550,7 +586,7 @@ public static class SyncObjectReader
             WHERE d.referencing_class = 1 AND d.referenced_server_name IS NULL AND d.referenced_database_name IS NULL
               AND (t.object_id IS NOT NULL OR y.user_type_id IS NOT NULL) AND COALESCE(po.object_id, ro.object_id) <> ISNULL(t.object_id, 0)
             UNION
-            SELECT os.name, o.name, ys.name, y.name, 'TY'
+            SELECT os.name, o.name, ys.name, y.name, 'TY', 'T', c.name
             FROM sys.columns AS c
             JOIN sys.objects AS o ON o.object_id = c.object_id AND o.type = 'U' AND o.is_ms_shipped = 0
             JOIN sys.schemas AS os ON os.schema_id = o.schema_id

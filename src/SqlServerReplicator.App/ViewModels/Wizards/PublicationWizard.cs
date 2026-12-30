@@ -32,7 +32,10 @@ public sealed class PublicationWizard : WizardViewModel
         var execution = new ExecutionStep(context.Execution, () => _review.Script,
             "Publication created",
             "The publication is ready. Add subscribers to start copying the data to other servers.",
-            () => _snapshotCheck);
+            () => _snapshotCheck)
+        {
+            FailureAdvice = () => "Fix the cause, delete the partly created publication on the Publications page, then run the wizard again.",
+        };
         Initialize(_source, _type, _tables, _settings, _review, execution);
     }
 
@@ -48,6 +51,7 @@ public sealed class PublicationWizard : WizardViewModel
         var type = _type.SelectedType;
         var target = ScriptTarget.For(server);
         var info = await _context.Catalog.InspectAsync(server);
+        info = await WizardHelpers.OffUiThread(() => _context.Inspector.CheckDatabaseOwnerAsync(server, info, database));
         _snapshotCheck = await WizardHelpers.SnapshotFolderCheckAsync(_context, server, info);
         var db = info.FindDatabase(database) ?? throw new InvalidOperationException($"Database '{database}' no longer exists.");
         var state = db.HasAnyPublication
@@ -64,7 +68,7 @@ public sealed class PublicationWizard : WizardViewModel
             new("Replication type", type.DisplayName()),
         };
 
-        if (!info.Distributor.IsInstalled)
+        if (info.NeedsDistribution)
         {
             script.AddRange(WizardHelpers.DefaultDistribution(server, info).Steps);
             summary.Add(new("Distribution", "Will be set up on this server first (default options)"));

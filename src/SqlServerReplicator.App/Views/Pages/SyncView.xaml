@@ -95,6 +95,11 @@
                                         </StackPanel>
                                     </DataTemplate>
                                 </GroupStyle.HeaderTemplate>
+                                <GroupStyle.ContainerStyle>
+                                    <Style TargetType="GroupItem">
+                                        <Setter Property="AutomationProperties.Name" Value="{Binding Items[0].GroupTitle}" />
+                                    </Style>
+                                </GroupStyle.ContainerStyle>
                             </GroupStyle>
                         </ListBox.GroupStyle>
                         <ListBox.ItemContainerStyle>
@@ -189,6 +194,8 @@
                     <ui:InfoBar Margin="0,12,0,0" Title="Must be copied again" IsClosable="False" IsOpen="True" Severity="Error"
                                 Message="This destination can't catch up with changes alone. Use &#x201C;Copy the data again&#x201D; below."
                                 Visibility="{Binding Selected.NeedsCopy, Converter={StaticResource BoolToVisibility}}" />
+                    <ui:InfoBar Margin="0,12,0,0" Title="{Binding Selected.RefusedTitle}" IsClosable="False" IsOpen="True" Message="{Binding Selected.RefusedText}" Severity="Warning"
+                                Visibility="{Binding Selected.RefusedTitle, Converter={StaticResource EmptyToCollapsed}}" />
                     <ui:InfoBar Margin="0,12,0,0" Title="{Binding Selected.FailureText}" IsClosable="False" IsOpen="True" Message="{Binding Selected.ErrorText}" Severity="Error"
                                 Visibility="{Binding Selected.ErrorText, Converter={StaticResource EmptyToCollapsed}}" />
                     <ui:InfoBar Margin="0,12,0,0" Title="{Binding Selected.ObjectProblemsTitle}" IsClosable="False" IsOpen="True" Message="{Binding Selected.ObjectProblemsText}"

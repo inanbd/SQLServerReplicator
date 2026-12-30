@@ -14,7 +14,7 @@ public sealed record MergeConflict(
     Guid? OriginDatasourceId,
     int ConflictType,
     string? Reason,
-    DateTime? Time)
+    DateTimeOffset? Time)
 {
     public string QualifiedTable => $"{SourceSchema}.{SourceTable}";
     public string TypeText => MergeConflictText.Describe(ConflictType);
@@ -30,6 +30,9 @@ public sealed record MergeConflict(
 public sealed record ConflictColumnValue(string Column, string? WinningValue, string? LosingValue, bool CanApply)
 {
     public bool Differs => !string.Equals(WinningValue, LosingValue, StringComparison.Ordinal);
+
+    /// <summary>What a screen reader says for the column, as the window shows it.</summary>
+    public override string ToString() => $"{Column}: {WinningValue ?? "NULL"}, {LosingValue ?? "NULL"}";
 }
 
 /// <summary>Both versions of a conflicting row, column by column.</summary>

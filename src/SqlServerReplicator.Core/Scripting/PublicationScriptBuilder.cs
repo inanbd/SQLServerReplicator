@@ -136,19 +136,28 @@ public static class PublicationScriptBuilder
     /// to finish: SQL Server Agent would refuse the request, and it reports the refusal in a way
     /// TRY…CATCH can't handle. The publication records its agent's job; the job's state can be read
     /// when the distributor is this server (with a remote distributor the request is simply sent).
+    /// Publishing needs db_owner here but not the right to read Agent's jobs in msdb; without it the
+    /// request is simply sent as well, instead of failing the step after the snapshot was started.
     /// </summary>
     public static ScriptStep StartSnapshot(ScriptTarget publisher, string database, string publication)
     {
         var name = TSql.Literal(publication);
         return StepFactory.Build(publisher, database, $"Start generating the snapshot for '{publication}'",
         [
-            "DECLARE @job_id uniqueidentifier;\n" +
+            "DECLARE @job_id uniqueidentifier, @running bit = 0;\n" +
             "IF OBJECT_ID(N'dbo.syspublications') IS NOT NULL\n" +
             $"    SELECT @job_id = CONVERT(uniqueidentifier, snapshot_jobid) FROM dbo.syspublications WHERE name = {name};\n" +
             "IF @job_id IS NULL AND OBJECT_ID(N'dbo.sysmergepublications') IS NOT NULL\n" +
             "    SELECT @job_id = CONVERT(uniqueidentifier, snapshot_jobid) FROM dbo.sysmergepublications\n" +
             $"    WHERE name = {name} AND UPPER(publisher) = UPPER(@@SERVERNAME) AND publisher_db = DB_NAME();\n" +
-            $"IF @job_id IS NOT NULL AND {MaintenanceScriptBuilder.JobIsRunning}\n" +
+            "BEGIN TRY\n" +
+            $"    IF @job_id IS NOT NULL AND {MaintenanceScriptBuilder.JobIsRunning}\n" +
+            "        SET @running = 1;\n" +
+            "END TRY\n" +
+            "BEGIN CATCH\n" +
+            "    SET @running = 0;\n" +
+            "END CATCH;\n" +
+            "IF @running = 1\n" +
             "    PRINT N'The Snapshot Agent is already generating a snapshot; that run will be used.';\n" +
             "ELSE",
             new ProcCall("sys.sp_startpublication_snapshot").Arg("publication", publication),
@@ -165,10 +174,14 @@ public static class PublicationScriptBuilder
             .Select(g => g.Key)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var article in list)
         {
-            var name = duplicates.Contains(article.Table) ? $"{article.Schema}_{article.Table}" : article.Table;
-            yield return (article, name.Length > 128 ? name[..128] : name);
+            var name = duplicates.Contains(article.Table)
+                ? ArticleScriptBuilder.ChooseQualifiedArticleName(article, taken)
+                : ArticleScriptBuilder.ChooseArticleName(article, taken);
+            taken.Add(name);
+            yield return (article, name);
         }
     }
 

@@ -114,10 +114,10 @@ internal static class ServerAlertsChecks
         }
 
         if (request.DistributionDatabases.Count == 0 &&
-            request.Alerts.Any(a => a is ServerAlertKind.DelayAboveThreshold or ServerAlertKind.SubscriptionExpiring))
+            request.Alerts.Any(ServerAlertScriptBuilder.NeedsThreshold))
         {
             yield return new PrerequisiteCheck(CheckSeverity.Info, $"{name} isn't a distributor",
-                "Delay and expiration warnings are raised by distributors. On this server only agent alerts apply, for example those of pull subscriptions.");
+                "Delay, expiration and slow merge warnings are raised by distributors. On this server only agent alerts apply, for example those of pull subscriptions.");
         }
     }
 }
@@ -127,6 +127,9 @@ public sealed partial class AlertServerChoice(ServerRegistration server) : Obser
 {
     public ServerRegistration Server { get; } = server;
     public string Name => Server.EffectiveName;
+
+    /// <summary>What screen readers hear for it in its list.</summary>
+    public override string ToString() => Name;
 
     [ObservableProperty]
     private bool _isSelected;
@@ -347,6 +350,9 @@ public sealed partial class AlertChoice(ServerAlertDefinition definition) : Obse
     public ServerAlertDefinition Definition { get; } = definition;
     public string Title => Definition.Title;
     public string Description => Definition.Description;
+
+    /// <summary>What screen readers hear for it in its list.</summary>
+    public override string ToString() => Title;
 
     [ObservableProperty]
     private bool _isSelected = definition.OnByDefault;

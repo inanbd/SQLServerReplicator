@@ -9,6 +9,7 @@ using SqlServerReplicator.Core.Sync;
 using SqlServerReplicator.SqlServer;
 using SqlServerReplicator.Sync;
 using SqlServerReplicator.Sync.Agent;
+using SqlServerReplicator.Sync.Control;
 
 namespace SqlServerReplicator.App.ViewModels;
 
@@ -65,6 +66,18 @@ public sealed partial class SyncDestinationRow : ObservableObject
     public string NextRunText { get; private set; } = string.Empty;
     public string? ErrorText => Report.LastError;
     public bool NeedsCopy => Report.State == SyncMemberState.NeedsReinitialization;
+
+    /// <summary>The latest request for this destination that its agent on another server refused, or never got.</summary>
+    private SentRequest? Refused => (Agent as RemoteAgentHandle)?.Snapshot?.FindRefused(Group.Id, Member.Id);
+
+    public string? RefusedTitle => Refused?.Kind switch
+    {
+        null => null,
+        AgentCommandKind.Reinitialize => "The data wasn't copied again",
+        _ => "\u201CSync now\u201D wasn't carried out",
+    };
+
+    public string? RefusedText => Refused is { } refused ? $"You or someone else asked at {refused.SentUtc.ToLocalTime():t}. {refused.Refusal}" : null;
 
     public string? FailureText => Report.ConsecutiveFailures switch
     {
@@ -282,13 +295,14 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
         else
         {
             var selectedKey = Selected?.Key;
+            var wasEmpty = Items.Count == 0;
             Items.Clear();
             foreach (var (agent, status, group, member) in wanted)
             {
                 Items.Add(SyncDestinationRow.Create(agent, status, group, member, now, showAgent));
             }
 
-            Selected = Items.FirstOrDefault(i => i.Key == selectedKey) ?? Items.FirstOrDefault();
+            Selected = ListSelection.Restore<SyncDestinationRow>(View, wasEmpty, i => i.Key == selectedKey);
         }
 
         OnPropertyChanged(nameof(ShowAgentPanel));
@@ -392,8 +406,9 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
             return Task.CompletedTask;
         }
 
-        var group = row.Group with { Members = row.Group.Members.Select(m => m.Id == row.Member.Id ? m with { IsPaused = paused } : m).ToList() };
-        return CallAgentAsync(row, c => c.SaveGroupAsync(group, []),
+        var before = row.Group;
+        var group = before with { Members = before.Members.Select(m => m.Id == row.Member.Id ? m with { IsPaused = paused } : m).ToList() };
+        return CallAgentAsync(row, c => c.SaveGroupAsync(group, [], editedFrom: before),
             paused ? "Destination paused" : "Destination resumed",
             paused
                 ? $"{row.Name} stops syncing until you resume it; the group's other destinations go on. Changes are kept {row.Group.RetentionDays} day(s) at the source."
@@ -466,7 +481,7 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
             return;
         }
 
-        _dialogs.ShowSyncConflicts(new SyncConflictsViewModel(_conflicts, source, row.Group, Items.Where(i => i.Group.Id == row.Group.Id).ToList()));
+        _dialogs.ShowSyncConflicts(new SyncConflictsViewModel(_dialogs, _conflicts, source, row.Group, Items.Where(i => i.Group.Id == row.Group.Id).ToList()));
     }
 
     [RelayCommand]
@@ -491,7 +506,7 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
             return;
         }
 
-        if (!await CallAgentAsync(row, c => c.SaveGroupAsync(group with { Members = group.Members.Where(m => m.Id != row.Member.Id).ToList() }, []),
+        if (!await CallAgentAsync(row, c => c.SaveGroupAsync(group with { Members = group.Members.Where(m => m.Id != row.Member.Id).ToList() }, [], editedFrom: group),
                 null, null))
         {
             return;
@@ -548,9 +563,14 @@ public sealed partial class SyncViewModel : ObservableObject, IPageViewModel
         await _actions.RunAsync(script, successMessage);
     }
 
-    /// <summary>An agent on another server picks requests up from its control database within seconds.</summary>
-    private static string SoonText(SyncDestinationRow row, string message) =>
-        row.Agent.RemoteId is null ? message : message.Replace(" now.", " within a few seconds, when its agent picks up the request.", StringComparison.Ordinal);
+    /// <summary>An agent on another server picks requests up from its control database within seconds, if it runs.</summary>
+    private static string SoonText(SyncDestinationRow row, string message) => row.Agent switch
+    {
+        RemoteAgentHandle { IsLate: true } => message.Replace(" now.",
+            $" if its agent picks up the request within {AgentCommand.Lifetime.TotalMinutes:0} minutes. The agent hasn't been heard from lately.", StringComparison.Ordinal),
+        RemoteAgentHandle => message.Replace(" now.", " within a few seconds, when its agent picks up the request.", StringComparison.Ordinal),
+        _ => message,
+    };
 
     /// <summary>Sends a request to the agent that runs the row's group; failures are shown, successes optionally toasted.</summary>
     private async Task<bool> CallAgentAsync(SyncDestinationRow row, Func<ISyncAgentClient, Task> call, string? title, string? message)

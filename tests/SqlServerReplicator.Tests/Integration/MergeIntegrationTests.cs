@@ -24,6 +24,9 @@ public sealed class MergeIntegrationTests(SqlServerFixture sql)
         await sql.CreateSourceDatabaseAsync(source);
         try
         {
+            // SQL Server's own procedure can't remove a conflict from a table with a persisted computed column.
+            await sql.ExecAsync("ALTER TABLE dbo.Orders ADD Doubled AS (Amount * 2) PERSISTED;", source);
+
             // Every table qualifies for merge, including the one without a primary key.
             var articles = (await sql.EligibleArticlesAsync(source, ReplicationType.Merge)).ToList();
             Assert.Contains(articles, a => a.Table == "AuditNoPk");
@@ -169,7 +172,23 @@ public sealed class MergeIntegrationTests(SqlServerFixture sql)
             Assert.False(first.Columns.Single(c => c.Column == first.RowGuidColumn).CanApply);
             Assert.True(first.CanApplyLosingVersion);
             await sql.RunAsync(MergeScriptBuilder.ApplyLosingVersion(sql.Target, source, first));
-            await sql.RunAsync(MergeScriptBuilder.DismissConflict(sql.Target, source, details.Single(d => d != first).Conflict));
+
+            // Another subscriber's change to order 2 lost as well: its record and version stay until they are dealt with.
+            var second = details.Single(d => d != first).Conflict;
+            var conflictTable = TSql.QuoteName(second.ConflictTable!);
+            await sql.ExecAsync(
+                $"""
+                INSERT dbo.{conflictTable} (Id, CustomerId, Amount, rowguid, origin_datasource_id)
+                SELECT Id, CustomerId, 33, rowguid, '22222222-2222-2222-2222-222222222222' FROM dbo.{conflictTable} WHERE rowguid = '{second.RowGuid}';
+                INSERT dbo.MSmerge_conflicts_info (tablenick, rowguid, origin_datasource, conflict_type, reason_code, reason_text, pubid, MSrepl_create_time, origin_datasource_id)
+                SELECT tablenick, rowguid, 'OTHER.Copy', conflict_type, reason_code, reason_text, pubid, MSrepl_create_time, '22222222-2222-2222-2222-222222222222'
+                FROM dbo.MSmerge_conflicts_info WHERE rowguid = '{second.RowGuid}';
+                """, source);
+            await sql.RunAsync(MergeScriptBuilder.DismissConflict(sql.Target, source, second));
+            var other = Assert.Single(await reader.GetConflictsAsync(sql.Server!, source, publication, ct));
+            Assert.Equal("OTHER.Copy", other.OriginDatasource);
+            Assert.Equal("33.00", (await reader.GetDetailAsync(sql.Server!, source, other, ct)).Columns.Single(c => c.Column == "Amount").LosingValue);
+            await sql.RunAsync(MergeScriptBuilder.DismissConflict(sql.Target, source, other));
             Assert.Empty(await reader.GetConflictsAsync(sql.Server!, source, publication, ct));
             Assert.Equal(11m, await sql.ScalarAsync<decimal>("SELECT Amount FROM dbo.Orders WHERE Id = 1", source));
             await SyncPushAsync();

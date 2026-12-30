@@ -58,7 +58,7 @@ public sealed partial class DashboardViewModel : ObservableObject, IPageViewMode
     private int _errorCount;
 
     [ObservableProperty]
-    private string _healthHeadline = "No replication yet";
+    private string _healthHeadline = string.Empty;
 
     [ObservableProperty]
     private HealthLevel _overallHealth = HealthLevel.Unknown;
@@ -67,7 +67,10 @@ public sealed partial class DashboardViewModel : ObservableObject, IPageViewMode
     public bool ShowWelcome => ServerCount == 0;
 
     /// <summary>Servers exist but nothing is replicated: point at the main wizard.</summary>
-    public bool ShowGetStarted => ServerCount > 0 && PublicationCount == 0 && SubscriptionCount == 0 && SyncCount == 0 && !_overview.IsRefreshing;
+    public bool ShowGetStarted => IsChecked && ServerCount > 0 && PublicationCount == 0 && SubscriptionCount == 0 && SyncCount == 0;
+
+    /// <summary>The servers have answered at least once. Before that nothing can be said about them, not even that nothing is replicated.</summary>
+    public bool IsChecked => _overview.Current.RetrievedAt != DateTimeOffset.MinValue;
 
     public bool ShowOverview => ServerCount > 0;
 
@@ -75,7 +78,7 @@ public sealed partial class DashboardViewModel : ObservableObject, IPageViewMode
     {
         Rebuild();
         await LoadActivityAsync();
-        if (_overview.Current.RetrievedAt == DateTimeOffset.MinValue && _catalog.Servers.Count > 0)
+        if (!IsChecked && _catalog.Servers.Count > 0)
         {
             await _overview.RefreshAsync();
         }
@@ -106,23 +109,12 @@ public sealed partial class DashboardViewModel : ObservableObject, IPageViewMode
         SubscriptionCount = overview.Subscriptions.Count;
         SyncCount = overview.Syncs.Count;
 
-        var healths = overview.Publications.Select(p => p.Health)
-            .Concat(overview.Subscriptions.Select(s => s.Health))
-            .Concat(overview.Syncs.Select(s => s.Health))
-            .ToList();
-        var agentHealths = overview.RemoteAgents.Select(a => a.Health).Append(overview.SyncAgent?.Health ?? HealthLevel.Unknown).ToList();
-        HealthyCount = healths.Count(h => h == HealthLevel.Healthy);
-        WarningCount = healths.Count(h => h == HealthLevel.Warning) + agentHealths.Count(h => h == HealthLevel.Warning);
-        ErrorCount = healths.Count(h => h == HealthLevel.Error) + overview.Problems.Count + agentHealths.Count(h => h == HealthLevel.Error);
-
-        OverallHealth = ErrorCount > 0 ? HealthLevel.Error : WarningCount > 0 ? HealthLevel.Warning : healths.Count > 0 ? HealthLevel.Healthy : HealthLevel.Unknown;
-        HealthHeadline = OverallHealth switch
-        {
-            HealthLevel.Error => ErrorCount == 1 ? "1 problem needs your attention" : $"{ErrorCount} problems need your attention",
-            HealthLevel.Warning => WarningCount == 1 ? "Running, with 1 warning" : $"Running, with {WarningCount} warnings",
-            HealthLevel.Healthy => "Everything is running smoothly",
-            _ => "No replication yet",
-        };
+        var summary = overview.Summarize();
+        HealthyCount = summary.Healthy;
+        WarningCount = summary.Warnings;
+        ErrorCount = summary.Errors;
+        OverallHealth = summary.Health;
+        HealthHeadline = IsChecked ? summary.Headline : "Checking your servers…";
 
         Attention.Clear();
         foreach (var problem in overview.Problems)
@@ -163,11 +155,13 @@ public sealed partial class DashboardViewModel : ObservableObject, IPageViewMode
                      .Select(s => new SubscriptionRow(s))
                      .OrderByDescending(r => r.Health == HealthLevel.Error)
                      .ThenByDescending(r => r.Health == HealthLevel.Warning)
+                     .ThenByDescending(r => r.Health == HealthLevel.Paused)
                      .Take(8))
         {
             Subscriptions.Add(row);
         }
 
+        OnPropertyChanged(nameof(IsChecked));
         OnPropertyChanged(nameof(ShowWelcome));
         OnPropertyChanged(nameof(ShowGetStarted));
         OnPropertyChanged(nameof(ShowOverview));

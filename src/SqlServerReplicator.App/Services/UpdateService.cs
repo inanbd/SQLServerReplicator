@@ -34,14 +34,16 @@ public sealed partial class UpdateService : ObservableObject
 
     private readonly AppSettings _settings;
     private readonly ToastService _toasts;
+    private readonly ScriptExecutionService _execution;
     private UpdateManager? _readyManager;
     private VelopackAsset? _ready;
     private CancellationTokenSource? _automatic;
 
-    public UpdateService(AppSettings settings, ToastService toasts)
+    public UpdateService(AppSettings settings, ToastService toasts, ScriptExecutionService execution)
     {
         _settings = settings;
         _toasts = toasts;
+        _execution = execution;
         try
         {
             // Any source does for these: they read the installed app, not the releases.
@@ -116,7 +118,7 @@ public sealed partial class UpdateService : ObservableObject
         UpdateState.Checking => "Checking for updates…",
         UpdateState.UpToDate => $"You have the latest version. Checked at {LastChecked?.ToLocalTime():t}.",
         UpdateState.Downloading => $"Downloading version {AvailableVersion}… {Progress}%",
-        UpdateState.Ready => $"Version {AvailableVersion} is ready. Restart the app to finish updating, or it's applied the next time the app starts.",
+        UpdateState.Ready => $"Version {AvailableVersion} is ready. Restart the app to finish updating. Otherwise it's applied when you open the app after exiting it.",
         UpdateState.Failed => $"Couldn't check for updates. {Error}",
         _ => _settings.CheckForUpdatesAutomatically ? "The app checks for updates shortly after it starts, then twice a day." : "Automatic checks are off.",
     };
@@ -203,7 +205,7 @@ public sealed partial class UpdateService : ObservableObject
             _readyManager = manager;
             _ready = found.TargetFullRelease;
             State = UpdateState.Ready;
-            _toasts.Show("An update is ready", $"Version {AvailableVersion} has been downloaded. Restart the app from Settings to finish, or it's applied the next time the app starts.", ToastKind.Info);
+            _toasts.Show("An update is ready", $"Version {AvailableVersion} has been downloaded. Restart the app from Settings to finish. Otherwise it's applied when you open the app after exiting it.", ToastKind.Info);
         }
         catch (Exception ex)
         {
@@ -216,16 +218,26 @@ public sealed partial class UpdateService : ObservableObject
         }
     }
 
-    /// <summary>Hands the downloaded update to Velopack, which applies it once the app has closed and then starts it again.</summary>
-    public void RestartToUpdate()
+    /// <summary>
+    /// Hands the downloaded update to Velopack, which applies it once the app has closed and then starts it again. Returns
+    /// false, and does nothing, while the app is making changes on a server.
+    /// </summary>
+    public bool RestartToUpdate()
     {
         if (_readyManager is null || _ready is null)
         {
-            return;
+            return true;
+        }
+
+        // Before Velopack hears of it: its updater waits a minute for the app to close, and then closes it itself.
+        if (_execution.IsBusy)
+        {
+            return false;
         }
 
         _readyManager.WaitExitThenApplyUpdates(_ready, silent: false, restart: true, []);
         ExitRequested?.Invoke(this, EventArgs.Empty);
+        return true;
     }
 
     public async Task SetSourceAsync(string? source)

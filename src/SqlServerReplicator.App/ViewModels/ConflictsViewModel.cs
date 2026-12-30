@@ -11,7 +11,7 @@ public sealed class ConflictRow(MergeConflict conflict)
     public string Table => Conflict.QualifiedTable;
     public string TypeText => Conflict.TypeText;
     public string Origin => Conflict.OriginDatasource;
-    public DateTime? Time => Conflict.Time;
+    public DateTimeOffset? Time => Conflict.Time;
     public string? Reason => Conflict.Reason;
 }
 

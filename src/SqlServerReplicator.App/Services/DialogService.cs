@@ -1,3 +1,5 @@
+using System.IO;
+using System.Text;
 using System.Windows;
 using Microsoft.Win32;
 using SqlServerReplicator.App.ViewModels;
@@ -43,6 +45,27 @@ public sealed class DialogService
     {
         var dialog = new SaveFileDialog { FileName = defaultName, Filter = filter, AddExtension = true };
         return dialog.ShowDialog(Owner) == true ? dialog.FileName : null;
+    }
+
+    /// <summary>
+    /// Asks where to save a T-SQL script and writes it. With the byte order mark: sqlcmd takes a file without one for
+    /// the computer's old character set, and "Müller" would become another name on the server.
+    /// </summary>
+    public void SaveScript(string defaultName, string script)
+    {
+        if (AskSaveFile(defaultName, "SQL script (*.sql)|*.sql|All files (*.*)|*.*") is not { } path)
+        {
+            return;
+        }
+
+        try
+        {
+            File.WriteAllText(path, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ShowError("The script wasn't saved", ex.Message);
+        }
     }
 
     public bool ShowWizard(WizardViewModel wizard)

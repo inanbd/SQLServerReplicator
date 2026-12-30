@@ -94,6 +94,33 @@ public sealed class SyncAgentTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_edit_keeps_what_another_window_changed_since()
+    {
+        var client = _agent.Client;
+        var server = Server();
+        var first = new SyncMember { ServerId = server.Id, Database = "First" };
+        var group = Group(server, first) with { IsPaused = true };
+        await client.SaveGroupAsync(group, [server]);
+        var opened = (await client.GetStatusAsync()).Groups.Single().Group;
+
+        await client.SaveGroupAsync(opened with { Members = [first, new SyncMember { ServerId = server.Id, Database = "Second", Index = 2 }] }, [], editedFrom: opened);
+        var saved = await client.SaveGroupAsync(
+            opened with { Name = "Renamed", Members = [first, new SyncMember { ServerId = server.Id, Database = "Third", Index = 2 }] }, [], editedFrom: opened);
+
+        var now = (await client.GetStatusAsync()).Groups.Single().Group;
+        Assert.Equal("Renamed", now.Name);
+        Assert.Equal(["First", "Second", "Third"], now.Members.Select(m => m.Database));
+        Assert.Equal([1, 2, 3], now.Members.Select(m => m.Index));
+        Assert.Equal(now.Members.Select(m => m.Id), saved.Members.Select(m => m.Id));
+
+        var error = await Assert.ThrowsAsync<AgentRequestException>(() => client.SaveGroupAsync(opened with { Name = "Something else" }, [], editedFrom: opened));
+        Assert.Contains("Someone else changed this group", error.Message);
+        await client.DeleteGroupAsync(group.Id);
+        error = await Assert.ThrowsAsync<AgentRequestException>(() => client.SaveGroupAsync(opened with { Name = "Something else" }, [], editedFrom: opened));
+        Assert.Contains("deleted this group", error.Message);
+    }
+
+    [Fact]
     public async Task The_store_keeps_a_password_that_is_not_sent_again()
     {
         var store = new AgentStore(Path.Combine(_folder, "store.db"), new PlainProtector());

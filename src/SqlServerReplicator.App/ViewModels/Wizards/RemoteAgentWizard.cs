@@ -202,6 +202,10 @@ public sealed partial class ControlDatabaseStep : WizardStep
             _selectedServer = other.ControlServer;
             _databaseName = other.Registration.ControlDatabase;
         }
+        else if (context.Catalog.Servers is { Count: 1 } servers)
+        {
+            _selectedServer = servers[0];
+        }
     }
 
     public override string Title => "Control database";

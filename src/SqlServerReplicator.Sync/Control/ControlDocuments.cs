@@ -118,13 +118,16 @@ public enum AgentCommandKind
 }
 
 /// <summary>
-/// A one-off request to an agent, such as "sync now". Signed like the settings; the agent ignores
-/// commands that are old, from the future, or already carried out.
+/// A one-off request to an agent, such as "sync now". Signed like the settings; the agent refuses
+/// commands that are old, from the future, or already carried out, and writes why next to the command.
 /// </summary>
 public sealed record AgentCommand
 {
     /// <summary>How long a command stays valid; the clocks of the console and the agent may differ by up to this much.</summary>
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(15);
+
+    /// <summary>What the agent answers to a command it carried out before; nothing went wrong then.</summary>
+    public const string AlreadyDone = "The agent already carried out this request.";
 
     public required Guid AgentId { get; init; }
     public Guid Id { get; init; } = Guid.NewGuid();
@@ -135,6 +138,46 @@ public sealed record AgentCommand
     public bool RecreateTables { get; init; }
 
     public bool IsCurrent(DateTimeOffset now) => IssuedUtc > now - Lifetime && IssuedUtc < now + Lifetime;
+}
+
+/// <summary>
+/// A request sent to an agent and what became of it. Requests travel through the control database, so the agent's answer
+/// comes after the app said it was sent.
+/// </summary>
+/// <param name="Refusal">Why the agent didn't carry it out; null when it did, or still can.</param>
+public sealed record SentRequest(AgentCommandKind Kind, Guid GroupId, Guid? MemberId, DateTimeOffset SentUtc, string? Refusal)
+{
+    /// <summary>Reads the commands of the control database. The ones without the agent's signature aren't from an app, and are left out.</summary>
+    public static IReadOnlyList<SentRequest> Read(IEnumerable<ControlCommandOutcome> commands, AgentKey key, Guid agentId)
+    {
+        var requests = new List<SentRequest>();
+        foreach (var row in commands)
+        {
+            AgentCommand command;
+            try
+            {
+                command = ControlDocument.Open<AgentCommand>(row.Command.Command, row.Command.Signature, key);
+            }
+            catch (Exception ex) when (ex is ControlSecurityException or JsonException)
+            {
+                continue;
+            }
+
+            if (command.AgentId == agentId)
+            {
+                requests.Add(new SentRequest(command.Kind, command.GroupId, command.MemberId, row.CreatedUtc, RefusalOf(row)));
+            }
+        }
+
+        return requests;
+    }
+
+    private static string? RefusalOf(ControlCommandOutcome row) =>
+        row.IsDone ? row.Error == AgentCommand.AlreadyDone ? null : row.Error
+        : row.Age > AgentCommand.Lifetime
+            ? "The agent didn't pick up the request in time, so it won't be carried out any more. " +
+              "Check that the agent's server is on and can reach the control database, then ask again."
+        : null;
 }
 
 /// <summary>Signs documents with an agent's key and checks them before they are used.</summary>

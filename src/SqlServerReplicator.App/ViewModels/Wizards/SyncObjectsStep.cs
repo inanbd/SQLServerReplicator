@@ -19,6 +19,9 @@ public sealed partial class SyncObjectItem(SyncObjectName name, string? related,
     public string? Problem { get; } = problem;
     public bool CanCopy => Problem is null;
 
+    /// <summary>Whether it was ticked before the user changed anything.</summary>
+    public bool IsSelectedByDefault { get; init; }
+
     [ObservableProperty]
     private bool _isSelected;
 
@@ -211,7 +214,9 @@ public sealed partial class SyncObjectsStep : WizardStep
         }
 
         var firstLoad = _loadedFor is null;
-        var previous = Items.ToDictionary(i => i.Name, i => i.IsSelected);
+
+        // With other tables, other objects belong with them. Only what the user ticked or unticked stays as it was.
+        var previous = Items.Where(i => i.IsSelected != i.IsSelectedByDefault).ToDictionary(i => i.Name, i => i.IsSelected);
         _loadedFor = key;
         _loading = true;
         try
@@ -224,11 +229,11 @@ public sealed partial class SyncObjectsStep : WizardStep
                 .Concat(catalog.Synonyms.Select(s => (s.ObjectName, (string?)null)));
             foreach (var (name, problem) in entries.OrderBy(e => related.ContainsKey(e.ObjectName) ? 0 : 1).ThenBy(e => e.ObjectName.Schema).ThenBy(e => e.ObjectName.Name))
             {
-                var item = new SyncObjectItem(name, related.GetValueOrDefault(name), problem, Changed);
-                item.IsSelected = item.CanCopy && (
-                    !firstLoad && previous.FirstOrDefault(p => p.Key.Matches(name)) is { Key: not null } before ? before.Value
-                    : _current is not null ? _current.Takes(name)
-                    : item.IsRelated);
+                var byDefault = problem is null && (_current is not null ? _current.Takes(name) : related.ContainsKey(name));
+                var item = new SyncObjectItem(name, related.GetValueOrDefault(name), problem, Changed) { IsSelectedByDefault = byDefault };
+                item.IsSelected = item.CanCopy && !firstLoad && previous.FirstOrDefault(p => p.Key.Matches(name)) is { Key: not null } before
+                    ? before.Value
+                    : byDefault;
                 Items.Add(item);
             }
 

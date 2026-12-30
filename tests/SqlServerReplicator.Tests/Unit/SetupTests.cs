@@ -234,5 +234,9 @@ public sealed class SetupTests
         });
         Assert.Equal("Already in this app.", here.Items.Single(i => i.Kind == SetupItemKind.RemoteAgent).Note);
         Assert.Equal("Already runs on the Sync Agent 'Amsterdam'.", here.Items.Single(i => i.Kind == SetupItemKind.SyncGroup).Note);
+
+        // An agent whose key this computer can't read any more gets it back from the file.
+        var keyless = Plan(Opened, new SetupImportTarget { RemoteAgents = [Agent with { Key = string.Empty, Password = null }], LocalGroups = [], RunningGroups = new Dictionary<Guid, string>() });
+        Assert.True(keyless.Items.Single(i => i.Kind == SetupItemKind.RemoteAgent).CanImport);
     }
 }

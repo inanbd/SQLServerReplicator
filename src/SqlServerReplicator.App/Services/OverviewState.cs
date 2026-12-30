@@ -1,4 +1,5 @@
 using System.Windows.Threading;
+using SqlServerReplicator.Core.Monitoring;
 using SqlServerReplicator.SqlServer;
 
 namespace SqlServerReplicator.App.Services;
@@ -13,6 +14,7 @@ public sealed partial class OverviewState : ObservableObject
     private readonly ServerCatalog _catalog;
     private readonly AgentDirectory _agents;
     private readonly DispatcherTimer _timer;
+    private readonly SharedRefresh _refresh;
     private CancellationTokenSource? _refreshCts;
 
     public OverviewState(ReplicationOverviewService service, ServerCatalog catalog, AgentDirectory agents)
@@ -21,7 +23,14 @@ public sealed partial class OverviewState : ObservableObject
         _catalog = catalog;
         _agents = agents;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
-        _timer.Tick += async (_, _) => await RefreshAsync();
+        _refresh = new SharedRefresh(ReadAsync);
+        _timer.Tick += async (_, _) =>
+        {
+            if (!_refresh.IsRunning)
+            {
+                await RefreshAsync();
+            }
+        };
     }
 
     [ObservableProperty]
@@ -42,13 +51,11 @@ public sealed partial class OverviewState : ObservableObject
         }
     }
 
-    public async Task RefreshAsync()
-    {
-        if (IsRefreshing)
-        {
-            return;
-        }
+    /// <summary>Reads everything again. What changed just before this call is in the result, also when a refresh was already running.</summary>
+    public Task RefreshAsync() => _refresh.RunAsync();
 
+    private async Task ReadAsync()
+    {
         IsRefreshing = true;
         _refreshCts?.Dispose();
         _refreshCts = new CancellationTokenSource(TimeSpan.FromMinutes(2));

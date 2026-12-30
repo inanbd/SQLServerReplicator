@@ -86,7 +86,7 @@ public sealed class RelativeTimeConverter : IValueConverter
         var span = DateTime.Now - local.Value;
         return span.TotalSeconds switch
         {
-            < 0 => local.Value.ToString("g", culture),
+            < -60 => local.Value.ToString("g", culture), // Up to a minute ahead is only a server's clock that isn't quite in step.
             < 45 => "just now",
             < 90 => "1 min ago",
             < 3600 => $"{(int)span.TotalMinutes} min ago",

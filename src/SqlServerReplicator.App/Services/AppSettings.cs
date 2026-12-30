@@ -23,6 +23,7 @@ public sealed class AppSettings(ISettingsStore store, ICredentialProtector prote
     private const string UpdateCheckKey = "updates.checkAutomatically";
     private const string StartWithWindowsKey = "app.startWithWindows";
     private const string TrayHintKey = "app.trayHintShown";
+    private const string UndeliveredKey = "agents.undelivered";
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
 
     /// <summary>Raised after the alert preferences are saved.</summary>
@@ -57,6 +58,12 @@ public sealed class AppSettings(ISettingsStore store, ICredentialProtector prote
     /// <summary>Whether the app already explained, once, that closing its window leaves it in the notification area.</summary>
     public bool TrayHintShown { get; private set; }
 
+    /// <summary>
+    /// Changes the Sync Agents still have to get, because they couldn't be reached when the change was made: an agent
+    /// and what changed, e.g. a server's id. Only the fact is kept; what's delivered later is the current value.
+    /// </summary>
+    public IReadOnlyCollection<string> UndeliveredAgentChanges { get; private set; } = [];
+
     public async Task LoadAsync()
     {
         if (Enum.TryParse<AppTheme>(await store.GetAsync(ThemeKey), out var theme))
@@ -76,6 +83,7 @@ public sealed class AppSettings(ISettingsStore store, ICredentialProtector prote
         StartWithWindowsChosen = startWithWindows is "true" or "false";
         StartWithWindows = startWithWindows is "true";
         TrayHintShown = await store.GetAsync(TrayHintKey) is "true";
+        UndeliveredAgentChanges = (await store.GetAsync(UndeliveredKey))?.Split('\n', StringSplitOptions.RemoveEmptyEntries) ?? [];
     }
 
     private async Task<AlertPreferences> LoadAlertsAsync()
@@ -145,6 +153,18 @@ public sealed class AppSettings(ISettingsStore store, ICredentialProtector prote
     {
         TrayHintShown = true;
         await store.SetAsync(TrayHintKey, "true");
+    }
+
+    /// <summary>Remembers that an agent has to get a change later, or that it got it.</summary>
+    public async Task SetUndeliveredAsync(string change, bool undelivered)
+    {
+        if (UndeliveredAgentChanges.Contains(change) == undelivered)
+        {
+            return;
+        }
+
+        UndeliveredAgentChanges = undelivered ? [.. UndeliveredAgentChanges, change] : UndeliveredAgentChanges.Where(c => c != change).ToList();
+        await store.SetAsync(UndeliveredKey, UndeliveredAgentChanges.Count == 0 ? null : string.Join('\n', UndeliveredAgentChanges));
     }
 
     public async Task SetRefreshSecondsAsync(int seconds)

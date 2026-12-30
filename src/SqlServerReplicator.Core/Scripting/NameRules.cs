@@ -3,6 +3,7 @@ namespace SqlServerReplicator.Core.Scripting;
 /// <summary>Validation rules for names used by replication.</summary>
 public static class NameRules
 {
+    /// <summary>What SQL Server refuses in the names of publications and of their articles.</summary>
     private static readonly char[] InvalidPublicationChars = ['%', '*', '[', ']', '|', ':', '"', '?', '\'', '\\', '/', '<', '>'];
 
     /// <summary>Returns a friendly error message, or <c>null</c> when the name is valid.</summary>
@@ -55,6 +56,21 @@ public static class NameRules
     public static string SuggestPublicationName(string database, string pattern = "{Database}_Publication")
     {
         var name = ApplyPattern(pattern, database);
+        return Replaceable(name);
+    }
+
+    /// <summary>
+    /// Turns a table's name into one SQL Server takes for an article: table names may have characters that
+    /// article names may not, such as brackets and apostrophes. The two needn't be the same.
+    /// </summary>
+    public static string SuggestArticleName(string table)
+    {
+        var name = Replaceable(table).Trim();
+        return name.Length == 0 || string.Equals(name, "all", StringComparison.OrdinalIgnoreCase) ? $"{name}_" : name;
+    }
+
+    private static string Replaceable(string name)
+    {
         foreach (var c in InvalidPublicationChars)
         {
             name = name.Replace(c, '_');

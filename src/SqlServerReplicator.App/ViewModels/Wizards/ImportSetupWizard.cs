@@ -253,6 +253,9 @@ public sealed partial class SetupItemChoice(SetupImportItem item, Action changed
     public string Note => Item.Note;
     public bool CanImport => Item.CanImport;
 
+    /// <summary>What screen readers hear for it in its list.</summary>
+    public override string ToString() => $"{Name}, {Note}";
+
     [ObservableProperty]
     private bool _isSelected = item.CanImport && item.SelectedByDefault;
 

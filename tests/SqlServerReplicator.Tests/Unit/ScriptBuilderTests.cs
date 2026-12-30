@@ -27,6 +27,17 @@ public class DistributionScriptBuilderTests
     }
 
     [Fact]
+    public void Running_a_distribution_setup_again_does_only_what_is_missing()
+    {
+        var steps = DistributionScriptBuilder.Build(new DistributionSetupRequest { Server = TestData.Target(), ReplicationName = "SQL01", SnapshotFolder = @"C:\ReplData" }).Steps;
+
+        Assert.StartsWith("IF NOT EXISTS (SELECT 1 FROM sys.servers WHERE is_distributor = 1)", steps[0].Sql);
+        Assert.StartsWith("IF NOT EXISTS (SELECT 1 FROM msdb.dbo.MSdistributiondbs WHERE name = N'distribution')", steps[1].Sql);
+        Assert.StartsWith("IF NOT EXISTS (SELECT 1 FROM msdb.dbo.MSdistpublishers WHERE UPPER(name) = UPPER(N'SQL01'))", steps[^1].Sql);
+        Assert.All(new[] { steps[0], steps[1], steps[^1] }, s => Assert.Single(s.Sql.Split("EXEC ")[1..]));
+    }
+
+    [Fact]
     public void Master_key_can_be_skipped()
     {
         var script = DistributionScriptBuilder.Build(new DistributionSetupRequest
@@ -93,7 +104,7 @@ public class PublicationScriptBuilderTests
             "EXEC sys.sp_addarticle",
             "EXEC sys.sp_addarticle",
             "EXEC sys.sp_addarticle",
-            "DECLARE @job_id uniqueidentifier;", // then sp_startpublication_snapshot
+            "DECLARE @job_id uniqueidentifier, @running bit = 0;", // then sp_startpublication_snapshot
         ], descriptions);
         Assert.Equal("master", script.Steps[0].Database);
         Assert.All(script.Steps.Skip(1), s => Assert.Equal("Sales", s.Database));
@@ -533,5 +544,18 @@ public class BulkReplicationPlannerTests
         Assert.Contains("WHERE name = N'Sales' AND UPPER(publisher) = UPPER(@@SERVERNAME)", sql);
         Assert.Contains("ELSE\nEXEC sys.sp_startpublication_snapshot\n    @publication = N'Sales';", sql);
         Assert.True(sql.IndexOf("msdb.dbo.sysjobactivity", StringComparison.Ordinal) < sql.IndexOf("sp_startpublication_snapshot", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Starting_a_snapshot_doesnt_need_the_right_to_read_agent_jobs()
+    {
+        var sql = PublicationScriptBuilder.StartSnapshot(TestData.Target(), "SalesDb", "Sales").Sql;
+
+        // Everything about msdb is inside the TRY, and the start itself isn't: its errors have to stay visible.
+        var (tryStart, tryEnd) = (sql.IndexOf("BEGIN TRY", StringComparison.Ordinal), sql.IndexOf("END TRY", StringComparison.Ordinal));
+        Assert.InRange(sql.IndexOf("msdb", StringComparison.Ordinal), tryStart, tryEnd);
+        Assert.InRange(sql.LastIndexOf("msdb", StringComparison.Ordinal), tryStart, tryEnd);
+        Assert.True(sql.IndexOf("END CATCH;\nIF @running = 1", StringComparison.Ordinal) > tryEnd);
+        Assert.True(sql.IndexOf("sp_startpublication_snapshot", StringComparison.Ordinal) > sql.IndexOf("END CATCH", StringComparison.Ordinal));
     }
 }

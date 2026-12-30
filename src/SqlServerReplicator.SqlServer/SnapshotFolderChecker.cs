@@ -26,18 +26,26 @@ public sealed class SnapshotFolderChecker(ISqlConnectionFactory connections)
 {
     private static readonly TimeSpan JobTimeout = TimeSpan.FromSeconds(60);
 
+    /// <summary>
+    /// sys.dm_os_host_info came with SQL Server 2017; SQL Server 2016 only runs on Windows. SQL Server looks up every
+    /// name in a statement before it runs any of it, so a CASE around the view isn't enough: it needs its own batch.
+    /// </summary>
+    internal const string ReadServerSql =
+        """
+        DECLARE @platform nvarchar(256) = N'Windows';
+        IF OBJECT_ID(N'sys.dm_os_host_info') IS NOT NULL
+            EXEC sys.sp_executesql N'SELECT TOP (1) @platform = host_platform FROM sys.dm_os_host_info;', N'@platform nvarchar(256) OUTPUT', @platform OUTPUT;
+        SELECT @platform,
+               (SELECT TOP (1) service_account FROM sys.dm_server_services WHERE servicename LIKE N'SQL Server Agent%'),
+               (SELECT TOP (1) status_desc FROM sys.dm_server_services WHERE servicename LIKE N'SQL Server Agent%');
+        """;
+
     public async Task<SnapshotFolderCheck> CheckAsync(ServerRegistration distributor, string folder, CancellationToken cancellationToken = default)
     {
         await using var connection = connections.Create(distributor, "msdb");
         await connection.OpenAsync(cancellationToken);
 
-        // sys.dm_os_host_info came with SQL Server 2017; SQL Server 2016 only runs on Windows.
-        var (platform, account, agentStatus) = await ReadAsync(connection,
-            """
-            SELECT CASE WHEN OBJECT_ID(N'sys.dm_os_host_info') IS NULL THEN N'Windows' ELSE (SELECT TOP (1) host_platform FROM sys.dm_os_host_info) END,
-                   (SELECT TOP (1) service_account FROM sys.dm_server_services WHERE servicename LIKE N'SQL Server Agent%'),
-                   (SELECT TOP (1) status_desc FROM sys.dm_server_services WHERE servicename LIKE N'SQL Server Agent%');
-            """, cancellationToken);
+        var (platform, account, agentStatus) = await ReadAsync(connection, ReadServerSql, cancellationToken);
 
         if (!string.Equals(platform, "Windows", StringComparison.OrdinalIgnoreCase))
         {

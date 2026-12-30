@@ -64,7 +64,8 @@ public class SyncObjectTests
 
     private static SyncObjectPlan PlanObjects(
         SyncObjectCatalog source, SyncObjectCatalog? destination = null, IReadOnlyList<SyncObjectRecord>? records = null,
-        SyncObjectOptions? options = null, bool twoWay = false, IReadOnlyList<SyncTablePlan>? tables = null) =>
+        SyncObjectOptions? options = null, bool twoWay = false, IReadOnlyList<SyncTablePlan>? tables = null,
+        bool alreadyInSync = false, IReadOnlyList<SyncObjectRecord>? others = null) =>
         SyncObjectPlanner.Plan(new SyncObjectPlanRequest
         {
             Options = options ?? SyncObjectOptions.Everything,
@@ -73,6 +74,8 @@ public class SyncObjectTests
             Source = source,
             Destination = destination ?? new SyncObjectCatalog(),
             Records = records ?? [],
+            OtherRecords = others ?? [],
+            AlreadyInSync = alreadyInSync,
         });
 
     private static SyncObjectRecord Record(SyncModule module) => new(module.Kind, module.Schema, module.Name);
@@ -118,6 +121,41 @@ public class SyncObjectTests
         Assert.True(guard > 0 && guard < moved.IndexOf("BEGIN", StringComparison.Ordinal), moved);
         Assert.Contains("SESSION_CONTEXT(N'SqlServerReplicator.Sync')", SyncObjectSql.TriggerGuard);
         Assert.Contains("SqlServerReplicator.Sync", SyncObjectSql.SetSessionContext);
+    }
+
+    [Theory]
+    [InlineData("CREATE PROCEDURE dbo.GetOrders AS SELECT 1;", "CREATE PROCEDURE [dbo].[FetchOrders] AS SELECT 1;")] // sp_rename leaves the old name in the text.
+    [InlineData("CREATE PROC GetOrders AS SELECT 1;", "CREATE PROC [dbo].[FetchOrders] AS SELECT 1;")]
+    [InlineData("CREATE OR ALTER /* a */ PROCEDURE [dbo] -- b\n . \"Get\"\"Orders\" AS SELECT 1;", "CREATE /* a */ PROCEDURE [dbo].[FetchOrders] AS SELECT 1;")]
+    [InlineData("CREATE PROCEDURE dbo.GetOrders AS SELECT FROM WHERE;", "CREATE PROCEDURE [dbo].[FetchOrders] AS SELECT FROM WHERE;")] // The parser can't read it.
+    [InlineData("CREATE PROCEDURE old.FetchOrders AS SELECT 1;", "CREATE PROCEDURE [dbo].[FetchOrders] AS SELECT 1;")] // ALTER SCHEMA TRANSFER does too.
+    [InlineData("CREATE PROCEDURE dbo.FetchOrders AS SELECT 1;", null)]
+    [InlineData("CREATE PROCEDURE FetchOrders AS SELECT 1;", null)]
+    [InlineData("CREATE PROCEDURE DBO.[fetchorders] AS SELECT 1;", null)] // ALTER PROCEDURE with other capitals.
+    public void Renamed_and_moved_modules_get_their_current_name(string definition, string? expected)
+    {
+        var module = Module(SyncObjectKind.Procedure, "FetchOrders", definition);
+        Assert.Equal(expected ?? definition, SyncModuleScript.Build(module, alter: false));
+        Assert.Equal((expected ?? definition).Replace("CREATE", "ALTER", StringComparison.Ordinal), SyncModuleScript.Build(module, alter: true));
+    }
+
+    [Fact]
+    public void Every_kind_of_module_gets_its_current_name()
+    {
+        var function = Module(SyncObjectKind.Function, "New]Name", "CREATE FUNCTION dbo.Old(@a int) RETURNS int AS BEGIN RETURN dbo.Old(@a); END");
+        Assert.Equal("CREATE FUNCTION [dbo].[New]]Name](@a int) RETURNS int AS BEGIN RETURN dbo.Old(@a); END", SyncModuleScript.Build(function, alter: false));
+
+        // Made without a schema by someone whose default schema is sales: at the destination it would end up in dbo.
+        var view = Module(SyncObjectKind.View, "Totals", "CREATE VIEW Totals AS SELECT 1 AS A") with { Schema = "sales" };
+        Assert.Equal("CREATE VIEW [sales].[Totals] AS SELECT 1 AS A", SyncModuleScript.Build(view, alter: false));
+
+        // A renamed trigger, and one whose table's schema isn't written.
+        var trigger = Trigger("Orders_Log", "CREATE TRIGGER dbo.Orders_Audit ON dbo.Orders AFTER INSERT AS SET NOCOUNT ON;");
+        Assert.Equal("ALTER TRIGGER [dbo].[Orders_Log] ON dbo.Orders AFTER INSERT AS SET NOCOUNT ON;", SyncModuleScript.Build(trigger, alter: true, "dbo", "Orders"));
+        var bare = Trigger("Orders_Audit", "CREATE TRIGGER Orders_Audit ON Orders AFTER INSERT AS SET NOCOUNT ON;") with { Schema = "sales", ParentSchema = "sales" };
+        Assert.Equal("CREATE TRIGGER [sales].[Orders_Audit] ON [sales].[Orders] AFTER INSERT AS SET NOCOUNT ON;", SyncModuleScript.Build(bare, alter: false, "sales", "Orders"));
+        Assert.Equal("CREATE TRIGGER Orders_Audit ON Orders AFTER INSERT AS SET NOCOUNT ON;",
+            SyncModuleScript.Build(bare with { Schema = "dbo", ParentSchema = "dbo" }, alter: false, "dbo", "Orders"));
     }
 
     // ---------------------------------------------------------------- Planning
@@ -170,7 +208,7 @@ public class SyncObjectTests
         var source = new SyncObjectCatalog { Modules = [Report with { Definition = "CREATE PROCEDURE dbo.Report AS SELECT 2;" }] };
         var destination = new SyncObjectCatalog { Modules = [Report] };
 
-        var altered = PlanObjects(source, destination);
+        var altered = PlanObjects(source, destination, records: [Record(Report)]);
         var step = Assert.Single(altered.Creates);
         Assert.Equal(["ALTER PROCEDURE dbo.Report AS SELECT 2;"], step.Statements);
         Assert.Empty(altered.Drops);
@@ -186,6 +224,201 @@ public class SyncObjectTests
         Assert.Equal(SyncObjectNote.Forget, drop.Note);
         Assert.Contains("DROP PROCEDURE", drop.Statements[0]);
         Assert.Equal("view dbo.Report", Assert.Single(ours.Creates).Description);
+
+        // The agent made the view, somebody dropped it there and made a procedure with its name: that's theirs.
+        var replaced = PlanObjects(new SyncObjectCatalog { Modules = [view] }, destination, records: [Record(view)]);
+        Assert.Empty(replaced.Drops);
+        Assert.Empty(replaced.Creates);
+        Assert.Contains("has its own procedure", Assert.Single(replaced.Skipped).Reason);
+    }
+
+    [Fact]
+    public void Renamed_modules_are_made_and_altered_under_their_current_name()
+    {
+        // GetOrders was renamed to GetOrders_old, and GetOrders_new to GetOrders: the usual way to swap a new version in.
+        var before = Module(SyncObjectKind.Procedure, "GetOrders", "CREATE PROCEDURE dbo.GetOrders AS SELECT 'old' AS V;");
+        var source = new SyncObjectCatalog
+        {
+            Modules =
+            [
+                before with { Name = "GetOrders_old" },
+                Module(SyncObjectKind.Procedure, "GetOrders", "CREATE PROCEDURE dbo.GetOrders_new AS SELECT 'new' AS V;"),
+            ],
+        };
+
+        var plan = PlanObjects(source, new SyncObjectCatalog { Modules = [before] }, records: [Record(before)]);
+        Assert.Empty(plan.Drops);
+        Assert.Equal(
+            ["CREATE PROCEDURE [dbo].[GetOrders_old] AS SELECT 'old' AS V;", "ALTER PROCEDURE [dbo].[GetOrders] AS SELECT 'new' AS V;"],
+            plan.Creates.Select(c => Assert.Single(c.Statements)));
+
+        // Made that way, the copies need nothing more.
+        var copies = plan.Creates.Select(c => Module(SyncObjectKind.Procedure, c.Object.Name, c.Statements[0].Replace("ALTER", "CREATE", StringComparison.Ordinal))).ToList();
+        Assert.False(PlanObjects(source, new SyncObjectCatalog { Modules = copies }, records: copies.Select(Record).ToList()).HasWork);
+    }
+
+    [Fact]
+    public void Copies_whose_source_cant_be_read_any_more_stay()
+    {
+        var secret = Module(SyncObjectKind.Procedure, "Secret", "CREATE PROCEDURE dbo.Secret AS SELECT 1;");
+        var view = Module(SyncObjectKind.View, "Lines", "CREATE VIEW dbo.Lines WITH SCHEMABINDING AS SELECT Id FROM dbo.Orders") with { IsSchemaBound = true };
+        var audit = Trigger("Orders_Audit", "CREATE TRIGGER dbo.Orders_Audit ON dbo.Orders AFTER INSERT AS SET NOCOUNT ON;") with { IsDisabled = true };
+        var onView = new SyncIndex { TableSchema = "dbo", TableName = "Lines", Name = "IX_Lines", Type = SyncIndexType.Clustered, IsUnique = true, Keys = [new("Id")] };
+        var index = new SyncIndex { TableSchema = "dbo", TableName = "Orders", Name = "IX_Amount", Keys = [new("Amount")] };
+        var check = new SyncCheckConstraint { TableSchema = "dbo", TableName = "Orders", Name = "CK_Amount", Definition = "([Amount]>(0))" };
+        var type = new SyncUserType { Schema = "dbo", Name = "Shape", BaseType = "varchar(20)" };
+        var destination = new SyncObjectCatalog { Modules = [secret, view, audit, Report], Indexes = [index, onView], CheckConstraints = [check], Types = [type] };
+        List<SyncObjectRecord> records =
+        [
+            Record(secret), Record(view), Record(Report),
+            new(SyncObjectKind.Trigger, "dbo", "Orders_Audit", "dbo.Orders"),
+            new(SyncObjectKind.Index, "dbo", "IX_Amount", "dbo.Orders"),
+            new(SyncObjectKind.Index, "dbo", "IX_Lines", "dbo.Lines"),
+            new(SyncObjectKind.CheckConstraint, "dbo", "CK_Amount", "dbo.Orders"),
+            new(SyncObjectKind.Type, "dbo", "Shape"),
+        ];
+        var source = new SyncObjectCatalog
+        {
+            Modules = [secret with { Definition = null, IsEncrypted = true }, view with { Definition = null, IsEncrypted = true }, audit with { Definition = null, IsEncrypted = true }],
+            Indexes = [index with { IsDisabled = true }, onView],
+            CheckConstraints = [check with { Definition = "" }],
+            Types = [type with { IsClr = true }],
+        };
+
+        // Only the procedure the source dropped goes.
+        var plan = PlanObjects(source, destination, records);
+        Assert.Equal("procedure dbo.Report", Assert.Single(plan.Drops).Description);
+        Assert.Empty(plan.Creates);
+        Assert.Empty(plan.Stale);
+        Assert.Equal(0, plan.Wanted);
+        Assert.Equal(6, plan.Skipped.Count);
+        Assert.All(plan.Skipped, s => Assert.EndsWith("The copy at the destination stays as it is.", s.Reason));
+
+        // Without a copy there's nothing to say about it, and notes about copies that are gone go too.
+        var gone = PlanObjects(source, new SyncObjectCatalog(), records);
+        Assert.Empty(gone.Drops);
+        Assert.Equal(records.Count, gone.Stale.Count);
+        Assert.All(gone.Skipped, s => Assert.DoesNotContain("The copy", s.Reason));
+
+        // A function under the encrypted view can't be changed: the view couldn't be made again.
+        var tax = Module(SyncObjectKind.Function, "Tax", "CREATE FUNCTION dbo.Tax() RETURNS int WITH SCHEMABINDING AS BEGIN RETURN 1; END") with { IsSchemaBound = true };
+        SyncDependency[] uses = [new("dbo", "Lines", "dbo", "Tax", "FN")];
+        var stuck = PlanObjects(
+            new SyncObjectCatalog { Modules = [source.Modules[1], tax with { Definition = tax.Definition!.Replace("RETURN 1", "RETURN 2", StringComparison.Ordinal) }], Dependencies = uses },
+            new SyncObjectCatalog { Modules = [view, tax], Dependencies = uses }, records: [Record(view), Record(tax)]);
+        Assert.False(stuck.HasWork);
+        Assert.Contains("view dbo.Lines depends on it and can't be made again", stuck.Skipped.Single(s => s.Object == "function dbo.Tax").Reason);
+    }
+
+    /// <summary>One object of every kind, as a destination could have them itself.</summary>
+    private static SyncObjectCatalog OneOfEach(string text, string column, string type, string synonym) => new()
+    {
+        Modules =
+        [
+            Module(SyncObjectKind.Procedure, "Report", $"CREATE PROCEDURE dbo.Report AS SELECT '{text}' AS V;"),
+            Trigger("Orders_Audit", $"CREATE TRIGGER dbo.Orders_Audit ON dbo.Orders AFTER INSERT AS PRINT '{text}';"),
+        ],
+        Types = [new SyncUserType { Schema = "dbo", Name = "Phone", BaseType = type }],
+        Sequences = [new SyncSequence { Schema = "dbo", Name = "Numbers", TypeName = text.Length > 3 ? "int" : "bigint", Minimum = 1, Maximum = 1000, CurrentValue = 5 }],
+        Synonyms = [new SyncSynonym { Schema = "dbo", Name = "Billing", BaseObject = synonym }],
+        Indexes = [new SyncIndex { TableSchema = "dbo", TableName = "Orders", Name = "IX_Orders", Keys = [new(column)] }],
+        CheckConstraints = [new SyncCheckConstraint { TableSchema = "dbo", TableName = "Orders", Name = "CK_Orders", Definition = $"([{column}]>(0))" }],
+        SequenceDefaults =
+        [
+            new SyncSequenceDefault
+            {
+                TableSchema = "dbo", TableName = "Orders", Column = "Id", Name = $"DF_{text}", Definition = "(NEXT VALUE FOR [dbo].[Numbers])", SequenceSchema = "dbo", SequenceName = "Numbers",
+            },
+        ],
+        ForeignKeys =
+        [
+            new SyncForeignKey
+            {
+                TableSchema = "dbo", TableName = "Orders", Name = "FK_Orders", Columns = [column], ReferencedSchema = "dbo", ReferencedTable = "Customers", ReferencedColumns = ["Id"],
+            },
+        ],
+    };
+
+    [Fact]
+    public void The_destinations_own_objects_are_left_alone_and_reported()
+    {
+        var source = OneOfEach("source", "CustomerId", "varchar(20)", "[Source].[dbo].[X]");
+        var own = OneOfEach("own", "Amount", "varchar(30)", "[Local].[dbo].[X]");
+
+        // Different ones, whether or not the person said that the destination has the same data.
+        foreach (var alreadyInSync in new[] { false, true })
+        {
+            var plan = PlanObjects(source, own, alreadyInSync: alreadyInSync);
+            Assert.False(plan.HasWork, string.Join(", ", plan.Creates.Concat(plan.Drops).Select(c => c.Description)));
+            Assert.Equal(0, plan.Wanted);
+            Assert.Equal(9, plan.Skipped.Count);
+            Assert.All(plan.Skipped, s => Assert.Contains("Drop it there to copy this one.", s.Reason));
+        }
+
+        // Identical ones aren't taken over either: nobody said they're copies.
+        var same = PlanObjects(source, source);
+        Assert.False(same.HasWork);
+        Assert.Equal(0, same.Wanted);
+        Assert.Equal(9, same.Skipped.Count);
+        Assert.All(same.Skipped, s => Assert.Contains("changes at the source won't reach it", s.Reason));
+
+        // A sequence of the destination's own never catches up with the source's position.
+        var numbers = PlanObjects(source, source with { Sequences = [source.Sequences[0] with { CurrentValue = 1 }] });
+        Assert.False(numbers.HasWork);
+    }
+
+    [Fact]
+    public void A_restored_backups_identical_objects_become_copies()
+    {
+        var source = OneOfEach("source", "CustomerId", "varchar(20)", "[Source].[dbo].[X]");
+        var plan = PlanObjects(source, source, alreadyInSync: true);
+        Assert.Equal(9, plan.Adopted.Count);
+        Assert.Equal(9, plan.Wanted);
+        Assert.Empty(plan.Skipped);
+        Assert.Empty(plan.Drops);
+
+        // As a one-way copy, the trigger is switched off.
+        Assert.Equal(["DISABLE TRIGGER [dbo].[Orders_Audit] ON [dbo].[Orders];"], Assert.Single(plan.Creates).Statements);
+
+        // Noted, they follow the source like any other copy, and are dropped with it.
+        var changed = PlanObjects(OneOfEach("changed", "Amount", "varchar(40)", "[Moved].[dbo].[X]"), source, records: plan.Adopted, alreadyInSync: true);
+        Assert.Empty(changed.Skipped);
+        Assert.Empty(changed.Adopted);
+        Assert.Equal(8, changed.Creates.Count); // The sequence is still the same.
+        Assert.Equal(9, PlanObjects(new SyncObjectCatalog(), source, records: plan.Adopted, alreadyInSync: true).Drops.Count);
+
+        // One restored from before a rename at the source has the same text as its source, old name included.
+        var renamed = Module(SyncObjectKind.Procedure, "FetchOrders", "CREATE PROCEDURE dbo.GetOrders AS SELECT 1;");
+        var fetch = PlanObjects(new SyncObjectCatalog { Modules = [renamed] }, new SyncObjectCatalog { Modules = [renamed] }, alreadyInSync: true);
+        Assert.Equal(Record(renamed), Assert.Single(fetch.Adopted));
+        Assert.Equal(["ALTER PROCEDURE [dbo].[FetchOrders] AS SELECT 1;"], Assert.Single(fetch.Creates).Statements);
+    }
+
+    [Fact]
+    public void Two_groups_can_share_a_copy_but_not_overwrite_each_others()
+    {
+        var destination = new SyncObjectCatalog { Modules = [Report] };
+        var shared = PlanObjects(destination, destination, others: [Record(Report)]);
+        Assert.Equal(Record(Report), Assert.Single(shared.Adopted));
+        Assert.Equal(1, shared.Wanted);
+        Assert.Empty(shared.Skipped);
+
+        var different = PlanObjects(new SyncObjectCatalog { Modules = [Report with { Definition = "CREATE PROCEDURE dbo.Report AS SELECT 2;" }] }, destination, others: [Record(Report)]);
+        Assert.False(different.HasWork);
+        Assert.Contains("another sync group", Assert.Single(different.Skipped).Reason);
+    }
+
+    [Fact]
+    public void A_default_that_got_another_name_is_made_again()
+    {
+        var source = OneOfEach("source", "CustomerId", "varchar(20)", "[Source].[dbo].[X]") with { Modules = [], Types = [], Synonyms = [], Indexes = [], CheckConstraints = [], ForeignKeys = [] };
+        var destination = source with { SequenceDefaults = [source.SequenceDefaults[0] with { Name = "DF__Orders__Id__1" }] };
+        var plan = PlanObjects(source, destination, records:
+        [
+            new(SyncObjectKind.Sequence, "dbo", "Numbers"), new(SyncObjectKind.Default, "dbo", "DF__Orders__Id__1", "dbo.Orders"),
+        ]);
+        Assert.Contains("[DF__Orders__Id__1]", Assert.Single(Assert.Single(plan.Drops).Statements));
+        Assert.Contains("[DF_source]", Assert.Single(Assert.Single(plan.Creates).Statements));
     }
 
     [Fact]
@@ -225,6 +458,151 @@ public class SyncObjectTests
         var blocked = PlanObjects(source with { Modules = [source.Modules[1]] }, destination, records: [Record(Total)]);
         Assert.False(blocked.HasWork);
         Assert.Contains("depends on it", Assert.Single(blocked.Skipped).Reason);
+
+        // Its name doesn't matter: a view the source has too, but that the destination made itself, isn't dropped.
+        var own = destination with { Modules = [BigCustomers with { Definition = BigCustomers.Definition!.Replace("AS Total", "AS Sum", StringComparison.Ordinal) }, Total] };
+        var sameName = PlanObjects(source, own, records: [Record(Total)]);
+        Assert.False(sameName.HasWork);
+        Assert.Contains("the destination's own view dbo.BigCustomers depends on it", sameName.Skipped.Single(s => s.Object == "function dbo.Total").Reason);
+        Assert.Contains("left alone", sameName.Skipped.Single(s => s.Object == "view dbo.BigCustomers").Reason);
+
+        // No longer copied, but a view that is copied needs it.
+        var unticked = PlanObjects(destination, destination, records: [Record(BigCustomers), Record(Total)],
+            options: new SyncObjectOptions { IncludeNew = true, Excluded = [Total.ObjectName] });
+        Assert.False(unticked.HasWork);
+        Assert.Contains("still uses it, so it stays", Assert.Single(unticked.Skipped).Reason);
+    }
+
+    [Fact]
+    public void What_a_view_loses_when_its_changed_is_put_back()
+    {
+        SyncIndex On(string view, string name, SyncIndexType type = SyncIndexType.Nonclustered) =>
+            new() { TableSchema = "dbo", TableName = view, Name = name, Type = type, IsUnique = type == SyncIndexType.Clustered, Keys = [new("Id")] };
+        SyncModule Instead(string name) => Trigger(name, $"CREATE TRIGGER dbo.{name} ON dbo.BigCustomers INSTEAD OF INSERT AS SET NOCOUNT ON;", insteadOf: true) with
+        {
+            ParentName = "BigCustomers", ParentIsView = true, IsDisabled = true,
+        };
+        var source = new SyncObjectCatalog
+        {
+            Modules = [BigCustomers, Total, Instead("Copied")],
+            Indexes = [On("BigCustomers", "IX_Copied", SyncIndexType.Clustered)],
+            Dependencies = Uses,
+        };
+        var destination = source with { Modules = [.. source.Modules, Instead("Own")], Indexes = [.. source.Indexes, On("BigCustomers", "IX_Own")] };
+        List<SyncObjectRecord> records =
+        [
+            Record(BigCustomers), Record(Total), new(SyncObjectKind.Trigger, "dbo", "Copied", "dbo.BigCustomers"), new(SyncObjectKind.Index, "dbo", "IX_Copied", "dbo.BigCustomers"),
+        ];
+        Assert.False(PlanObjects(source, destination, records).HasWork);
+
+        // ALTER VIEW drops the view's indexes but not its triggers.
+        var changedView = BigCustomers with { Definition = BigCustomers.Definition + " WHERE c.Id > 0" };
+        var altered = PlanObjects(source with { Modules = [changedView, Total, Instead("Copied")] }, destination, records);
+        Assert.Empty(altered.Drops);
+        Assert.Equal(["view dbo.BigCustomers", "index IX_Copied on dbo.BigCustomers", "index IX_Own on dbo.BigCustomers"], altered.Creates.Select(c => c.Description));
+        Assert.Equal([SyncObjectNote.Keep, SyncObjectNote.Keep, SyncObjectNote.Leave], altered.Creates.Select(c => c.Note));
+
+        // Dropping it to change the function under it drops both.
+        var changedFunction = Total with { Definition = Total.Definition!.Replace("SUM(Amount)", "SUM(Amount) * 2", StringComparison.Ordinal) };
+        var remade = PlanObjects(source with { Modules = [BigCustomers, changedFunction, Instead("Copied")] }, destination, records);
+        Assert.Equal("view dbo.BigCustomers", Assert.Single(remade.Drops).Description);
+        Assert.Equal(
+            [
+                "function dbo.Total", "view dbo.BigCustomers", "index IX_Copied on dbo.BigCustomers", "index IX_Own on dbo.BigCustomers",
+                "trigger dbo.Copied on dbo.BigCustomers", "trigger dbo.Own on dbo.BigCustomers",
+            ],
+            remade.Creates.Select(c => c.Description));
+        Assert.Equal(SyncObjectNote.Leave, remade.Creates[^1].Note);
+        Assert.StartsWith("DISABLE TRIGGER", remade.Creates[^1].Statements[^1]);
+    }
+
+    [Fact]
+    public void Constraints_and_defaults_in_the_way_of_a_change_are_moved_aside_when_theyre_the_agents()
+    {
+        var isOk = Module(SyncObjectKind.Function, "IsOk", "CREATE FUNCTION dbo.IsOk(@v int) RETURNS bit AS BEGIN RETURN 1; END");
+        var numbers = new SyncSequence { Schema = "dbo", Name = "Numbers", TypeName = "int", Minimum = 1, Maximum = 1000, CurrentValue = 5 };
+        var check = new SyncCheckConstraint { TableSchema = "dbo", TableName = "Orders", Name = "CK_Ok", Definition = "([dbo].[IsOk]([Amount])=(1))" };
+        var number = new SyncSequenceDefault
+        {
+            TableSchema = "dbo", TableName = "Orders", Column = "Id", Name = "DF_Id", Definition = "(NEXT VALUE FOR [dbo].[Numbers])", SequenceSchema = "dbo", SequenceName = "Numbers",
+        };
+        SyncDependency[] uses =
+        [
+            new("dbo", "Orders", "dbo", "IsOk", "FN", SyncTablePart.CheckConstraint, "CK_Ok"),
+            new("dbo", "Orders", "dbo", "Numbers", "SO", SyncTablePart.Default, "DF_Id"),
+        ];
+        var destination = new SyncObjectCatalog { Modules = [isOk], Sequences = [numbers], CheckConstraints = [check], SequenceDefaults = [number], Dependencies = uses };
+        var source = destination with
+        {
+            Modules = [isOk with { Definition = isOk.Definition!.Replace("RETURN 1", "RETURN IIF(@v > 0, 1, 0)", StringComparison.Ordinal) }],
+            Sequences = [numbers with { TypeName = "bigint" }],
+        };
+        SyncObjectRecord checkRecord = new(SyncObjectKind.CheckConstraint, "dbo", "CK_Ok", "dbo.Orders");
+        SyncObjectRecord defaultRecord = new(SyncObjectKind.Default, "dbo", "DF_Id", "dbo.Orders");
+        SyncObjectRecord sequenceRecord = new(SyncObjectKind.Sequence, "dbo", "Numbers");
+
+        var plan = PlanObjects(source, destination, records: [Record(isOk), sequenceRecord, checkRecord, defaultRecord]);
+        Assert.Empty(plan.Skipped);
+        Assert.Equal(["default of dbo.Orders.Id", "check constraint CK_Ok on dbo.Orders", "sequence dbo.Numbers"], plan.Drops.Select(d => d.Description));
+        Assert.Equal(["sequence dbo.Numbers", "function dbo.IsOk", "check constraint CK_Ok on dbo.Orders", "default of dbo.Orders.Id"], plan.Creates.Select(c => c.Description));
+        Assert.StartsWith("ALTER FUNCTION", plan.Creates[1].Statements[0]);
+        Assert.Equal(4, plan.Wanted);
+
+        // The destination made the constraint and the default itself: the function and the sequence stay as they were.
+        var blocked = PlanObjects(source, destination, records: [Record(isOk), sequenceRecord]);
+        Assert.False(blocked.HasWork);
+        Assert.Contains("the destination's own check constraint CK_Ok on dbo.Orders depends on it. Drop that there", blocked.Skipped.Single(s => s.Object == "function dbo.IsOk").Reason);
+        Assert.Contains("the destination's own default DF_Id on dbo.Orders depends on it. Drop that there", blocked.Skipped.Single(s => s.Object == "sequence dbo.Numbers").Reason);
+        Assert.Equal(0, blocked.Wanted);
+
+        // Gone at the source with the function: the constraint goes first, and nothing is made again.
+        var gone = PlanObjects(new SyncObjectCatalog(), destination, records: [Record(isOk), checkRecord]);
+        Assert.Equal(["check constraint CK_Ok on dbo.Orders", "function dbo.IsOk"], gone.Drops.Select(d => d.Description));
+        Assert.Empty(gone.Creates);
+
+        // The function was unticked, but the constraint that uses it is still copied.
+        var unticked = PlanObjects(destination, destination, records: [Record(isOk), sequenceRecord, checkRecord, defaultRecord],
+            options: SyncObjectOptions.Everything with { Excluded = [isOk.ObjectName] });
+        Assert.False(unticked.HasWork);
+        Assert.Contains("check constraint CK_Ok on dbo.Orders still uses it", Assert.Single(unticked.Skipped).Reason);
+
+        // Before tables are made again, the constraint only moves out of the way: the pass after the copy brings it back.
+        var before = SyncObjectPlanner.Plan(new SyncObjectPlanRequest
+        {
+            Options = SyncObjectOptions.Everything, Tables = Tables, Source = source, Destination = destination,
+            Records = [Record(isOk), checkRecord], Stage = SyncObjectStage.BeforeTables,
+        });
+        Assert.Equal(checkRecord, Assert.Single(before.Drops).Object);
+        Assert.Equal(SyncObjectNote.Leave, before.Drops[0].Note);
+        Assert.Equal("function dbo.IsOk", Assert.Single(before.Creates).Description);
+    }
+
+    [Fact]
+    public void What_comes_with_a_table_and_uses_a_changed_function_is_named()
+    {
+        var twice = Module(SyncObjectKind.Function, "Twice", "CREATE FUNCTION dbo.Twice(@v int) RETURNS int WITH SCHEMABINDING AS BEGIN RETURN @v * 2; END") with { IsSchemaBound = true };
+        var phone = new SyncUserType { Schema = "dbo", Name = "Phone", BaseType = "varchar(20)" };
+        var source = new SyncObjectCatalog
+        {
+            Modules = [twice with { Definition = twice.Definition!.Replace("@v * 2", "@v + @v", StringComparison.Ordinal) }],
+            Types = [phone with { BaseType = "varchar(30)" }],
+        };
+        SyncObjectPlan With(params SyncDependency[] uses) =>
+            PlanObjects(source, new SyncObjectCatalog { Modules = [twice], Types = [phone], Dependencies = uses }, records: [Record(twice), new(SyncObjectKind.Type, "dbo", "Phone")]);
+
+        var computed = With(new SyncDependency("dbo", "Orders", "dbo", "Twice", "FN", SyncTablePart.ComputedColumn, "Double"));
+        Assert.Equal("type dbo.Phone", Assert.Single(computed.Creates).Description);
+        Assert.Equal(
+            "It can't be changed at the destination: computed column Double on dbo.Orders depends on it. Make the change there by hand: drop the column, change the function, then add the column again.",
+            Assert.Single(computed.Skipped).Reason);
+
+        var plain = With(new SyncDependency("dbo", "Orders", "dbo", "Twice", "FN", SyncTablePart.Default, "DF_Amount"));
+        Assert.Contains("default DF_Amount on dbo.Orders depends on it. Make the change there by hand: drop the default", Assert.Single(plain.Skipped).Reason);
+
+        // A column of the type; a function with the type's name isn't in its way.
+        var column = With(new SyncDependency("dbo", "Contacts", "dbo", "Phone", "TY", SyncTablePart.Column, "Mobile"), new SyncDependency("dbo", "Orders", "dbo", "Phone", "FN", SyncTablePart.ComputedColumn, "X"));
+        Assert.Equal("function dbo.Twice", Assert.Single(column.Creates).Description);
+        Assert.Contains("column Mobile on dbo.Contacts depends on it", Assert.Single(column.Skipped).Reason);
     }
 
     [Fact]
@@ -242,8 +620,9 @@ public class SyncObjectTests
 
         // A one-way copy behind the source is moved on; a two-way one keeps its own position.
         var behind = new SyncObjectCatalog { Sequences = [sequence with { CurrentValue = 5 }] };
-        Assert.Contains("RESTART WITH 11", Assert.Single(PlanObjects(source, behind).Creates).Statements[0]);
-        Assert.False(PlanObjects(source, behind, twoWay: true).HasWork);
+        SyncObjectRecord[] ours = [new(SyncObjectKind.Sequence, "dbo", "Numbers")];
+        Assert.Contains("RESTART WITH 11", Assert.Single(PlanObjects(source, behind, ours).Creates).Statements[0]);
+        Assert.False(PlanObjects(source, behind, ours, twoWay: true).HasWork);
     }
 
     [Fact]
@@ -266,7 +645,8 @@ public class SyncObjectTests
 
         // Copied switched off earlier, now two-way with the same text: only switched on.
         var guarded = audit with { Definition = SyncModuleScript.Build(audit, alter: false, "dbo", "Orders", guard: true), IsDisabled = true };
-        var on = PlanObjects(source with { Modules = [audit] }, new SyncObjectCatalog { Modules = [guarded] }, twoWay: true);
+        var on = PlanObjects(source with { Modules = [audit] }, new SyncObjectCatalog { Modules = [guarded] },
+            records: [new(SyncObjectKind.Trigger, "dbo", "Orders_Audit", "dbo.Orders")], twoWay: true);
         Assert.Equal(["ENABLE TRIGGER [dbo].[Orders_Audit] ON [dbo].[Orders];"], Assert.Single(on.Creates).Statements);
     }
 
@@ -436,22 +816,18 @@ public class SyncObjectTests
     // ---------------------------------------------------------------- Row changes that wait for others
 
     [Fact]
-    public void Deletes_and_updates_stopped_by_a_foreign_key_are_tried_again_later()
+    public void New_rows_can_go_in_without_their_references_first()
     {
         var plan = Plan(Orders);
-        var plain = SyncSql.ApplyDeletes(plan, "#s", plan.DestinationName);
-        Assert.DoesNotContain("547", plain);
+        var insert = SyncSql.ApplyInserts(plan, "#s", plan.DestinationName, destinationHasIdentity: false, keepIdentityCounter: false);
+        var data = plan.DataColumns[0].Name;
+        Assert.Contains($"s.[{data}]", insert);
 
-        var tolerant = SyncSql.ApplyDeletes(plan, "#s", plan.DestinationName, laterIfReferenced: true);
-        Assert.Contains("IF ERROR_NUMBER() <> 547 THROW;", tolerant);
-        Assert.Contains("SET @later = 1;", tolerant);
-        Assert.EndsWith("SELECT @later;", tolerant);
-
-        var upserts = SyncSql.ApplyUpserts(plan, "#s", plan.DestinationName, destinationHasIdentity: false, keepIdentityCounter: false);
-        Assert.Contains("SET @again = 1;", upserts);
-        Assert.Contains("END CATCH;\nWITH CHANGE_TRACKING_CONTEXT (@context)\nINSERT", upserts.ReplaceLineEndings("\n"));
-        var insert = upserts.IndexOf("INSERT", StringComparison.Ordinal);
-        Assert.True(upserts.LastIndexOf("UPDATE d SET", StringComparison.Ordinal) > insert, "The update is repeated after the insert.");
-        Assert.True(upserts.IndexOf("IF @again = 1", StringComparison.Ordinal) > insert);
+        // Written as NULL, not left out: the column's default could point at a row that isn't there.
+        var empty = SyncSql.ApplyInserts(plan, "#s", plan.DestinationName, destinationHasIdentity: false, keepIdentityCounter: false, leaveEmpty: [data.ToLowerInvariant()]);
+        Assert.DoesNotContain($"s.[{data}]", empty);
+        Assert.Contains($"[{data}])", empty);
+        Assert.Contains(", NULL", empty);
+        Assert.Contains("s.[Id]", SyncSql.ApplyInserts(plan, "#s", plan.DestinationName, false, false, leaveEmpty: ["Id"]));
     }
 }

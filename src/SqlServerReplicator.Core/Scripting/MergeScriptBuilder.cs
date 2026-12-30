@@ -367,8 +367,8 @@ public static class MergeScriptBuilder
     public static ReplicationScript DismissConflict(ScriptTarget publisher, string database, MergeConflict conflict) =>
         new($"Dismiss the conflict on {conflict.QualifiedTable}",
         [
-            StepFactory.Exec(publisher, database, $"Keep the current row of {conflict.QualifiedTable} and remove the conflict record",
-                DeleteConflictRow(conflict)),
+            StepFactory.Sql(publisher, database, $"Keep the current row of {conflict.QualifiedTable} and remove the conflict record",
+                $"SET XACT_ABORT ON;\nBEGIN TRANSACTION;\n{DeleteConflictRecord(conflict)}\nCOMMIT TRANSACTION;"),
         ]);
 
     /// <summary>
@@ -405,23 +405,25 @@ public static class MergeScriptBuilder
         return new ReplicationScript($"Use the losing version of the row in {conflict.QualifiedTable}",
         [
             StepFactory.Build(publisher, database, $"Replace the row in {conflict.QualifiedTable} with the losing version and remove the conflict record",
-                [update, DeleteConflictRow(conflict), "COMMIT TRANSACTION;"]),
+                [update, DeleteConflictRecord(conflict), "COMMIT TRANSACTION;"]),
         ]);
     }
 
-    private static ProcCall DeleteConflictRow(MergeConflict conflict)
+    /// <summary>
+    /// What sp_deletemergeconflictrow is for, without its two faults: it can't delete from a table with a persisted
+    /// computed column (error 1934, because of the SET options it was made with), and it also deletes the losing
+    /// versions of other subscribers whose changes to the same row lost. Delete conflicts have no conflict table.
+    /// </summary>
+    private static string DeleteConflictRecord(MergeConflict conflict)
     {
-        // Delete conflicts have no row in a conflict table; '%' with the source table finds them.
-        var call = new ProcCall("sys.sp_deletemergeconflictrow")
-            .Arg("conflict_table", conflict.ConflictTable ?? "%");
-        if (conflict.ConflictTable is null)
-        {
-            call.Arg("source_object", $"{TSql.QuoteName(conflict.SourceSchema)}.{TSql.QuoteName(conflict.SourceTable)}");
-        }
-
-        return call
-            .Raw("rowguid", GuidLiteral(conflict.RowGuid))
-            .Arg("origin_datasource", conflict.OriginDatasource);
+        var row = GuidLiteral(conflict.RowGuid);
+        var source = $"{TSql.QuoteName(conflict.SourceSchema)}.{TSql.QuoteName(conflict.SourceTable)}";
+        var losingVersion = conflict.ConflictTable is not { } table ? string.Empty
+            : $"DELETE dbo.{TSql.QuoteName(table)} WHERE $ROWGUID = {row}" +
+              (conflict.OriginDatasourceId is { } origin ? $" AND origin_datasource_id = {GuidLiteral(origin)}" : string.Empty) + ";\n";
+        return losingVersion +
+               $"DELETE dbo.MSmerge_conflicts_info\nWHERE rowguid = {row} AND origin_datasource = {TSql.Literal(conflict.OriginDatasource)}\n" +
+               $"  AND tablenick IN (SELECT nickname FROM dbo.sysmergearticles WHERE objid = OBJECT_ID({TSql.Literal(source)}));";
     }
 
     private static string GuidLiteral(Guid value) => $"'{value:D}'";

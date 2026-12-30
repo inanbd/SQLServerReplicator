@@ -59,7 +59,10 @@ public sealed class PeerToPeerWizard : WizardViewModel
         _review = new ReviewStep("Create topology", BuildAsync, context.Dialogs);
         var execution = new ExecutionStep(context.Execution, () => _review.Script,
             "Peer-to-peer topology created",
-            "Every node now sends its changes to the others. A change made on any node reaches all of them within seconds.");
+            "Every node now sends its changes to the others. A change made on any node reaches all of them within seconds.")
+        {
+            FailureAdvice = () => "Fix the cause, delete the publications this created on the Publications page, then run the wizard again.",
+        };
         Initialize(sourceStep, _tables, _nodes, _settings, _review, execution);
     }
 
@@ -79,7 +82,10 @@ public sealed class PeerToPeerWizard : WizardViewModel
         _review = new ReviewStep("Add nodes", BuildAsync, context.Dialogs);
         var execution = new ExecutionStep(context.Execution, () => _review.Script,
             "Nodes added",
-            "The new nodes now send and receive changes like the rest of the topology.");
+            "The new nodes now send and receive changes like the rest of the topology.")
+        {
+            FailureAdvice = () => "Fix the cause, delete the new nodes' publications on the Publications page, then run the wizard again.",
+        };
         Initialize(_nodes, _settings, _review, execution);
     }
 
@@ -133,7 +139,9 @@ public sealed class PeerToPeerWizard : WizardViewModel
             var (groupServer, groupInfo, _) = group.First();
             foreach (var entry in group)
             {
-                var found = PrerequisiteChecker.CheckPublisher(groupInfo, ScriptTarget.For(groupServer), entry.Database, ReplicationType.PeerToPeer, groupServer.Address).ToList();
+                var checkedInfo = entry.Database is not { } published ? groupInfo
+                    : await WizardHelpers.OffUiThread(() => _context.Inspector.CheckDatabaseOwnerAsync(groupServer, groupInfo, published));
+                var found = PrerequisiteChecker.CheckPublisher(checkedInfo, ScriptTarget.For(groupServer), entry.Database, ReplicationType.PeerToPeer, groupServer.Address).ToList();
                 for (var i = 0; i < found.Count; i++)
                 {
                     if (found[i] is { IsBlocking: true, Fix: { } fix })
@@ -146,7 +154,7 @@ public sealed class PeerToPeerWizard : WizardViewModel
                 checks.AddRange(publishers.Count > 1 ? found.For(groupServer.EffectiveName) : found);
             }
 
-            if (!groupInfo.Distributor.IsInstalled)
+            if (groupInfo.NeedsDistribution)
             {
                 script.AddRange(WizardHelpers.DefaultDistribution(groupServer, groupInfo).Steps);
                 summary.Add(new("Distribution", $"Will be set up on {groupServer.EffectiveName} first (default options)"));
@@ -338,6 +346,9 @@ public sealed partial class PeerNodeItem(ServerRegistration server, ServerInfo i
 
     public string DisplayName => $"{Server.EffectiveName}.{Database}";
     public string Detail => $"{WizardHelpers.Describe(Info)} · node ID {NodeId}";
+
+    /// <summary>What screen readers hear for it in its list.</summary>
+    public override string ToString() => DisplayName;
 
     partial void OnNodeIdChanged(int value) => OnPropertyChanged(nameof(Detail));
 }

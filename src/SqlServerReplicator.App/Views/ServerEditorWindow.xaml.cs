@@ -39,7 +39,7 @@ public partial class ServerEditorWindow
         {
             true => (Wpf.Ui.Controls.SymbolRegular.CheckmarkCircle24, "SystemFillColorSuccessBrush", "SystemFillColorSuccessBackgroundBrush"),
             false => (Wpf.Ui.Controls.SymbolRegular.DismissCircle24, "SystemFillColorCriticalBrush", "SystemFillColorCriticalBackgroundBrush"),
-            _ => (Wpf.Ui.Controls.SymbolRegular.Info24, "SystemAccentColorPrimaryBrush", "SystemFillColorNeutralBackgroundBrush"),
+            _ => (Wpf.Ui.Controls.SymbolRegular.Info24, "AccentTextFillColorPrimaryBrush", "SystemFillColorNeutralBackgroundBrush"),
         };
         TestIcon.SetResourceReference(Control.ForegroundProperty, icon);
         TestResult.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty, background);

@@ -29,7 +29,7 @@ public class MergePublicationTests
             "EXEC sys.sp_addpublication_snapshot",
             "EXEC sys.sp_addmergearticle",
             "EXEC sys.sp_addmergearticle",
-            "DECLARE @job_id uniqueidentifier;", // then sp_startpublication_snapshot
+            "DECLARE @job_id uniqueidentifier, @running bit = 0;", // then sp_startpublication_snapshot
         ], script.Steps.Select(s => s.Sql.Split('\n')[0]).ToList());
         Assert.Contains("@optname = N'merge publish'", script.Steps[0].Sql);
         Assert.DoesNotContain(script.Steps, s => s.Sql.Contains("logreader", StringComparison.OrdinalIgnoreCase));
@@ -294,11 +294,11 @@ public class MergeConflictTests
     {
         var sql = MergeScriptBuilder.DismissConflict(TestData.Target(), "Sales", Conflict()).Steps.Single().Sql;
 
-        Assert.Contains("sp_deletemergeconflictrow", sql);
-        Assert.Contains("@conflict_table = N'MSmerge_conflict_Pub_Orders'", sql);
-        Assert.Contains("@rowguid = '7aa1433e-f36b-1410-86ed-00b570190421'", sql);
-        Assert.Contains("@origin_datasource = N'SUB.Branch'", sql);
-        Assert.DoesNotContain("source_object", sql);
+        // Only this subscriber's: another one's change to the same row may have lost too.
+        Assert.Contains("DELETE dbo.[MSmerge_conflict_Pub_Orders] WHERE $ROWGUID = '7aa1433e-f36b-1410-86ed-00b570190421' " +
+                        "AND origin_datasource_id = 'e614bdec-21cc-4d2c-acc3-b39601ab4691';", sql);
+        Assert.Contains("WHERE rowguid = '7aa1433e-f36b-1410-86ed-00b570190421' AND origin_datasource = N'SUB.Branch'", sql);
+        Assert.True(sql.IndexOf("BEGIN TRANSACTION", StringComparison.Ordinal) < sql.IndexOf("DELETE", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -306,8 +306,9 @@ public class MergeConflictTests
     {
         var sql = MergeScriptBuilder.DismissConflict(TestData.Target(), "Sales", Conflict(4, conflictTable: null)).Steps.Single().Sql;
 
-        Assert.Contains("@conflict_table = N'%'", sql);
-        Assert.Contains("@source_object = N'[dbo].[Orders]'", sql);
+        Assert.DoesNotContain("$ROWGUID", sql);
+        Assert.Contains("DELETE dbo.MSmerge_conflicts_info", sql);
+        Assert.Contains("OBJECT_ID(N'[dbo].[Orders]')", sql);
     }
 
     [Fact]
@@ -323,7 +324,7 @@ public class MergeConflictTests
         Assert.Contains("JOIN dbo.[MSmerge_conflict_Pub_Orders] AS c ON c.[rowguid] = t.[rowguid]", sql);
         Assert.Contains("c.origin_datasource_id = 'e614bdec-21cc-4d2c-acc3-b39601ab4691'", sql);
         Assert.Contains("ROLLBACK TRANSACTION", sql);
-        Assert.True(sql.IndexOf("sp_deletemergeconflictrow", StringComparison.Ordinal) < sql.IndexOf("COMMIT TRANSACTION", StringComparison.Ordinal));
+        Assert.True(sql.IndexOf("DELETE dbo.MSmerge_conflicts_info", StringComparison.Ordinal) < sql.IndexOf("COMMIT TRANSACTION", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -387,6 +388,7 @@ public class MergeEligibilityTests
         Assert.False(Columns[1].IsRequiredFor(ReplicationType.Transactional));
         Assert.False(Columns[2].IsRequiredFor(ReplicationType.Merge));
         Assert.False(Columns[4].IsRequiredFor(ReplicationType.Merge));
+        Assert.True(Columns[4].IsRequiredFor(ReplicationType.Transactional)); // SQL Server replicates a rowversion whatever is chosen.
 
         Assert.Null(FilterRules.ValidateColumns(Columns, ["Id"], ReplicationType.Transactional));
         Assert.Contains("Name", FilterRules.ValidateColumns(Columns, ["Id"], ReplicationType.Merge));

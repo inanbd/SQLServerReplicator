@@ -214,7 +214,24 @@ public sealed class SqlServerFixture : IAsyncLifetime
             return;
         }
 
-        server ??= Server!;
+        // Other sessions create and delete agent jobs too (the server's own, or another test run). When SQL Server
+        // picks this cleanup as the victim of a deadlock with one of them, it starts over: every part can be repeated.
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await DropDatabaseOnceAsync(database, server ?? Server!);
+                return;
+            }
+            catch (SqlException ex) when (ex.Number is 1205 or 3998 && attempt < 5) // 3998: what is left of a deadlock that a procedure of SQL Server's caught.
+            {
+                await Task.Delay(500 * attempt);
+            }
+        }
+    }
+
+    private async Task DropDatabaseOnceAsync(string database, ServerRegistration server)
+    {
         var literal = TSql.Literal(database);
         var name = TSql.QuoteName(database);
         var publisher = TSql.Literal(await ScalarAsync<string>("SELECT @@SERVERNAME;", server: server));

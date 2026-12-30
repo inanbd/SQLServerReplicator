@@ -71,9 +71,11 @@ public sealed partial class SyncConflictsViewModel : ObservableObject
     private readonly ServerRegistration _source;
     private readonly SyncGroup _group;
     private readonly IReadOnlyDictionary<Guid, string> _destinations;
+    private readonly DialogService _dialogs;
 
-    public SyncConflictsViewModel(SyncConflictReader reader, ServerRegistration source, SyncGroup group, IReadOnlyList<SyncDestinationRow> destinations)
+    public SyncConflictsViewModel(DialogService dialogs, SyncConflictReader reader, ServerRegistration source, SyncGroup group, IReadOnlyList<SyncDestinationRow> destinations)
     {
+        _dialogs = dialogs;
         _reader = reader;
         _source = source;
         _group = group;
@@ -142,7 +144,13 @@ public sealed partial class SyncConflictsViewModel : ObservableObject
     private Task DismissAsync() => Selected is { } row ? RemoveAsync([row.Conflict.Id]) : Task.CompletedTask;
 
     [RelayCommand]
-    private Task DismissAllAsync() => RemoveAsync(null);
+    private Task DismissAllAsync() =>
+        _dialogs.Confirm("Clear the list of conflicts?",
+            $"This deletes every conflict logged for '{_group.Name}', including any that aren't shown here. The changes that lost can't be looked up afterwards. " +
+            "The data in your databases stays as it is.",
+            "Clear the list", destructive: true)
+            ? RemoveAsync(null)
+            : Task.CompletedTask;
 
     private async Task RemoveAsync(IReadOnlyCollection<long>? ids)
     {

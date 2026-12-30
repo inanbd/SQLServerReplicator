@@ -65,14 +65,25 @@ public sealed class SyncAgent : BackgroundService
     private readonly Dictionary<Guid, SyncGroup> _groups = [];
     private readonly Dictionary<(Guid Group, Guid Member), MemberRecord> _members = [];
     private readonly Dictionary<(Guid Group, Guid Member), DateTimeOffset> _due = [];
-    private readonly Dictionary<(Guid Group, Guid Member), DateTimeOffset> _requested = [];
+
+    // Asked for by the person (an edit, a resume, "Sync now"…) and not started since. A run that is busy when it's
+    // asked for still works with the old settings, so another one follows it at once.
+    private readonly HashSet<(Guid Group, Guid Member)> _requested = [];
+
+    // Counts up when a destination starts again (another database, a new copy) or goes: what an older run brings back isn't about it any more.
     private readonly Dictionary<(Guid Group, Guid Member), int> _generation = [];
     private readonly Dictionary<(Guid Group, Guid Member), string> _activity = [];
 
     // Where each destination's copied objects stand; the next run after a restart checks them again.
     private readonly Dictionary<(Guid Group, Guid Member), SyncObjectStatus> _objects = [];
-    private readonly Dictionary<Guid, CancellationTokenSource> _running = [];
+    private readonly Dictionary<Guid, GroupRun> _running = [];
     private readonly List<Task> _runners = [];
+
+    // The latest time seen: see Now.
+    private DateTimeOffset _lastNow = DateTimeOffset.MinValue;
+
+    /// <summary>A group's run in progress. <paramref name="Copies"/>: it may make a first copy, which can take hours.</summary>
+    private sealed record GroupRun(CancellationTokenSource Cancellation, bool Copies);
 
     private readonly SemaphoreSlim _wake = new(0, int.MaxValue);
     private readonly TaskCompletionSource _loaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -131,9 +142,12 @@ public sealed class SyncAgent : BackgroundService
         while (!stoppingToken.IsCancellationRequested)
         {
             StartDueRuns(stoppingToken);
-            if (_time.GetUtcNow() >= nextPrune)
+
+            // More than an hour away: the clock was set back since.
+            var now = _time.GetUtcNow();
+            if (now >= nextPrune || now < nextPrune.AddHours(-1))
             {
-                nextPrune = _time.GetUtcNow().AddHours(1);
+                nextPrune = now.AddHours(1);
                 await PruneAsync(stoppingToken);
             }
 
@@ -150,9 +164,9 @@ public sealed class SyncAgent : BackgroundService
         Task[] runners;
         lock (_lock)
         {
-            foreach (var cancellation in _running.Values)
+            foreach (var run in _running.Values)
             {
-                cancellation.Cancel();
+                run.Cancellation.Cancel();
             }
 
             runners = [.. _runners];
@@ -187,6 +201,18 @@ public sealed class SyncAgent : BackgroundService
         await _gate.WaitAsync(cancellationToken);
         try
         {
+            SyncGroup? previous;
+            lock (_lock)
+            {
+                previous = _groups.GetValueOrDefault(group.Id);
+            }
+
+            if (request.EditedFrom is { } editedFrom)
+            {
+                group = SyncGroupMerge.Merge(editedFrom, group, previous);
+                SyncGroupRules.Validate(group, _options.MinIntervalSeconds);
+            }
+
             var known = await _store.GetServersAsync(includePasswords: false, cancellationToken);
             var sent = request.Servers.ToDictionary(s => s.Id);
             var used = group.Members.Select(m => m.ServerId).Append(group.SourceServerId).ToHashSet();
@@ -195,12 +221,6 @@ public sealed class SyncAgent : BackgroundService
                 var server = sent.GetValueOrDefault(id) ?? known.GetValueOrDefault(id)
                              ?? throw new AgentRequestException("The group uses a server the agent doesn't know. Send the server with the group.");
                 SyncGroupRules.CheckSignIn(server);
-            }
-
-            SyncGroup? previous;
-            lock (_lock)
-            {
-                previous = _groups.GetValueOrDefault(group.Id);
             }
 
             SyncGroupRules.CheckChange(previous, group);
@@ -219,7 +239,7 @@ public sealed class SyncAgent : BackgroundService
             lock (_lock)
             {
                 _groups[group.Id] = stored;
-                var now = _time.GetUtcNow();
+                var now = Now();
                 foreach (var member in group.Members)
                 {
                     var key = (group.Id, member.Id);
@@ -230,7 +250,7 @@ public sealed class SyncAgent : BackgroundService
                     {
                         // Whatever changed (tables, filters, schedule, objects…), the next run picks it up:
                         // added tables and new row filters are copied on their own, not the whole group.
-                        _due[key] = now;
+                        RunSoon(key, now);
                         continue;
                     }
 
@@ -238,14 +258,12 @@ public sealed class SyncAgent : BackgroundService
                     {
                         // A destination moved to another database starts again there, like a new one. A run
                         // still busy with the old database doesn't get to decide the new one's state.
-                        var generation = _generation.GetValueOrDefault(key) + 1;
                         Forget(key);
-                        _generation[key] = generation;
                     }
 
                     var record = new MemberRecord { GroupId = group.Id, MemberId = member.Id };
                     _members[key] = record;
-                    _due[key] = now;
+                    RunSoon(key, now);
                     changed.Add(record);
                 }
 
@@ -299,9 +317,9 @@ public sealed class SyncAgent : BackgroundService
                     Forget((groupId, member.Id));
                 }
 
-                if (_running.TryGetValue(groupId, out var cancellation))
+                if (_running.TryGetValue(groupId, out var run))
                 {
-                    cancellation.Cancel();
+                    run.Cancellation.Cancel();
                 }
             }
 
@@ -329,7 +347,7 @@ public sealed class SyncAgent : BackgroundService
             var members = request.MemberId is { } memberId
                 ? [group.FindMember(memberId) ?? throw new AgentRequestException("That destination isn't in the group any more.")]
                 : group.Members;
-            var now = _time.GetUtcNow();
+            var now = Now();
             foreach (var member in members)
             {
                 var key = (group.Id, member.Id);
@@ -353,8 +371,7 @@ public sealed class SyncAgent : BackgroundService
                     continue;
                 }
 
-                _due[key] = now;
-                _requested[key] = now;
+                RunSoon(key, now);
             }
         }
 
@@ -376,8 +393,7 @@ public sealed class SyncAgent : BackgroundService
                 record = _members[key] with { State = SyncMemberState.Initializing, CopyRequested = true, RecreateTables = request.RecreateTables };
                 _members[key] = record;
                 _generation[key] = _generation.GetValueOrDefault(key) + 1;
-                _due[key] = _time.GetUtcNow();
-                _requested[key] = _time.GetUtcNow();
+                RunSoon(key, Now());
             }
 
             await _store.SaveMemberAsync(record, cancellationToken);
@@ -402,9 +418,10 @@ public sealed class SyncAgent : BackgroundService
                 _groups[group.Id] = group;
                 if (!request.Paused)
                 {
+                    var now = Now();
                     foreach (var member in group.Members)
                     {
-                        _due[(group.Id, member.Id)] = _time.GetUtcNow();
+                        RunSoon((group.Id, member.Id), now);
                     }
                 }
             }
@@ -435,10 +452,20 @@ public sealed class SyncAgent : BackgroundService
             await _store.SaveServerAsync(server, cancellationToken);
             lock (_lock)
             {
-                // Destinations that were failing get another try straight away with the new details.
-                foreach (var (key, record) in _members.Where(m => m.Value.ConsecutiveFailures > 0 && m.Value.State != SyncMemberState.NeedsReinitialization))
+                // Destinations that were failing get another try straight away with the new details. So does one that is
+                // running: it still signs in the old way and may be about to fail.
+                var now = Now();
+                foreach (var group in _groups.Values)
                 {
-                    _due[key] = _time.GetUtcNow();
+                    foreach (var member in group.Members.Where(m => m.ServerId == server.Id || group.SourceServerId == server.Id))
+                    {
+                        var key = (group.Id, member.Id);
+                        if (_members.TryGetValue(key, out var record) && record.State != SyncMemberState.NeedsReinitialization &&
+                            (record.ConsecutiveFailures > 0 || _activity.ContainsKey(key)))
+                        {
+                            RunSoon(key, now);
+                        }
+                    }
                 }
             }
 
@@ -469,7 +496,7 @@ public sealed class SyncAgent : BackgroundService
         var missing = new List<MemberRecord>();
         lock (_lock)
         {
-            var now = _time.GetUtcNow();
+            var now = Now();
             foreach (var group in groups)
             {
                 _groups[group.Id] = group;
@@ -496,38 +523,46 @@ public sealed class SyncAgent : BackgroundService
         _logger.LogInformation("Sync Agent {Version} started with {Groups} sync group(s).", Info.Version, groups.Count);
     }
 
+    /// <summary>
+    /// Starts the groups that are due, the one that has waited longest first. When there are more than can run at once,
+    /// every group gets its turn; in any fixed order the same ones would always be left over.
+    /// </summary>
     private void StartDueRuns(CancellationToken stoppingToken)
     {
         lock (_lock)
         {
-            var now = _time.GetUtcNow();
-            foreach (var group in _groups.Values.OrderBy(g => g.CreatedUtc))
+            var now = Now();
+            var waiting = _groups.Values
+                .Where(g => !g.IsPaused && !_running.ContainsKey(g.Id))
+                .Select(g => (Group: g, Due: g.Members.Where(m => !m.IsPaused && IsDue((g.Id, m.Id), now)).ToList()))
+                .Where(g => g.Due.Count > 0)
+                .OrderBy(g => g.Due.Min(m => _due[(g.Group.Id, m.Id)]))
+                .ThenBy(g => g.Group.CreatedUtc);
+            foreach (var (group, dueMembers) in waiting.ToList())
             {
                 if (_running.Count >= _options.MaxParallelGroups)
                 {
                     return;
                 }
 
-                if (group.IsPaused || _running.ContainsKey(group.Id))
-                {
-                    continue;
-                }
-
-                var due = group.Members.Where(m => !m.IsPaused && IsDue((group.Id, m.Id), now)).Select(m => m.Id).ToList();
+                // First copies can take hours, so they never take every place: the groups that are running keep syncing.
+                var mayCopy = _options.MaxParallelGroups == 1 || _running.Values.Count(r => r.Copies) < _options.MaxParallelGroups - 1;
+                var due = dueMembers.Where(m => mayCopy || !IsCopyNext(group.Id, m)).Select(m => m.Id).ToList();
                 if (due.Count == 0)
                 {
                     continue;
                 }
 
                 var cancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-                _running[group.Id] = cancellation;
-                var runner = Task.Run(() => RunGroupAsync(group.Id, due, cancellation.Token), CancellationToken.None);
+                var run = new GroupRun(cancellation, Copies: dueMembers.Any(m => due.Contains(m.Id) && IsCopyNext(group.Id, m)));
+                _running[group.Id] = run;
+                var runner = Task.Run(() => RunGroupAsync(group.Id, due, run.Copies, cancellation.Token), CancellationToken.None);
                 _runners.Add(runner);
                 _ = runner.ContinueWith(_ =>
                 {
                     lock (_lock)
                     {
-                        if (_running.TryGetValue(group.Id, out var current) && current == cancellation)
+                        if (_running.TryGetValue(group.Id, out var current) && current == run)
                         {
                             _running.Remove(group.Id);
                         }
@@ -542,12 +577,48 @@ public sealed class SyncAgent : BackgroundService
         }
     }
 
+    /// <summary>
+    /// The time to schedule by; only under the lock. When the clock was set back, every planned run moves back with it:
+    /// a virtual machine that started a day ahead would otherwise sync nothing for a day once its clock is right.
+    /// </summary>
+    private DateTimeOffset Now()
+    {
+        var now = _time.GetUtcNow();
+        if (now < _lastNow)
+        {
+            var back = _lastNow - now;
+            foreach (var key in _due.Keys.ToList())
+            {
+                _due[key] -= back;
+            }
+        }
+
+        _lastNow = now;
+        return now;
+    }
+
+    /// <summary>Makes a destination due now, or as soon as a run that is busy with it ends. One that already waits longer keeps its place.</summary>
+    private void RunSoon((Guid, Guid) key, DateTimeOffset now)
+    {
+        if (!_due.TryGetValue(key, out var due) || due > now)
+        {
+            _due[key] = now;
+        }
+
+        _requested.Add(key);
+    }
+
+    /// <summary>The destination's next run copies all its data.</summary>
+    private bool IsCopyNext(Guid groupId, SyncMember member) =>
+        _members.TryGetValue((groupId, member.Id), out var record) && record.State == SyncMemberState.Initializing &&
+        (record.CopyRequested || record.RecreateTables || member.Initialization == SyncInitialization.CopyData);
+
     private bool IsDue((Guid, Guid) key, DateTimeOffset now) =>
         _members.TryGetValue(key, out var record) &&
         record.State != SyncMemberState.NeedsReinitialization &&
         _due.TryGetValue(key, out var due) && due <= now;
 
-    private async Task RunGroupAsync(Guid groupId, IReadOnlyList<Guid> memberIds, CancellationToken cancellationToken)
+    private async Task RunGroupAsync(Guid groupId, IReadOnlyList<Guid> memberIds, bool mayCopy, CancellationToken cancellationToken)
     {
         foreach (var memberId in memberIds)
         {
@@ -569,6 +640,12 @@ public sealed class SyncAgent : BackgroundService
                     continue;
                 }
 
+                if (!mayCopy && IsCopyNext(groupId, member))
+                {
+                    continue; // Asked for since the run was planned. It's still due, and waits for a place that may copy.
+                }
+
+                _requested.Remove(key);
                 _activity[key] = record.State == SyncMemberState.Initializing ? "Starting the first copy" : "Syncing";
             }
 
@@ -580,7 +657,8 @@ public sealed class SyncAgent : BackgroundService
                 if (record.State == SyncMemberState.Initializing)
                 {
                     var target = record.CopyRequested ? member with { Initialization = SyncInitialization.CopyData } : member;
-                    result = await _engine.InitializeAsync(group, target, servers, record.RecreateTables, new ActivityReporter(this, key), cancellationToken);
+                    result = await _engine.InitializeAsync(group, target, servers, record.RecreateTables, new ActivityReporter(this, key), cancellationToken,
+                        copied: () => CopiedAsync(key, generation));
                 }
                 else
                 {
@@ -611,15 +689,37 @@ public sealed class SyncAgent : BackgroundService
                 };
             }
 
-            await RecordAsync(group, member, result, started, generation);
+            await RecordAsync(group, member, result, generation);
         }
     }
 
-    private async Task RecordAsync(SyncGroup group, SyncMember member, SyncRunResult result, DateTimeOffset started, int generation)
+    /// <summary>
+    /// The destination has its first copy: from now on it gets the changes. Unless it was asked to start again meanwhile
+    /// (a new copy, another database), in which case that is still to come.
+    /// </summary>
+    private async Task CopiedAsync((Guid Group, Guid Member) key, int generation)
+    {
+        MemberRecord copied;
+        lock (_lock)
+        {
+            if (!_members.TryGetValue(key, out var record) || _generation.GetValueOrDefault(key) != generation)
+            {
+                return;
+            }
+
+            copied = record with { State = SyncMemberState.Ready, CopyRequested = false, RecreateTables = false };
+            _members[key] = copied;
+        }
+
+        await _store.SaveMemberAsync(copied, CancellationToken.None);
+    }
+
+    private async Task RecordAsync(SyncGroup group, SyncMember member, SyncRunResult result, int generation)
     {
         var key = (group.Id, member.Id);
         MemberRecord previous;
         MemberRecord updated;
+        bool current;
         lock (_lock)
         {
             _activity.Remove(key);
@@ -628,61 +728,44 @@ public sealed class SyncAgent : BackgroundService
                 return; // Deleted while it ran.
             }
 
-            updated = previous with { LastRunUtc = result.FinishedUtc };
-            updated = result.Succeeded
-                ? updated with
-                {
-                    LastSuccessUtc = result.FinishedUtc,
-                    LastError = null,
-                    ConsecutiveFailures = 0,
-                    RowsToMember = previous.RowsToMember + result.RowsToMember,
-                    RowsToSource = previous.RowsToSource + result.RowsToSource,
-                    Conflicts = previous.Conflicts + result.Conflicts,
-                }
-                : updated with { LastError = result.Error, ConsecutiveFailures = previous.ConsecutiveFailures + 1 };
-
-            // Unless the user asked for something else while this ran (a new copy, say), the result decides the state.
-            if (_generation.GetValueOrDefault(key) == generation)
+            // Asked to start again while this ran (a new copy, another database): the result says nothing about what comes now.
+            current = _generation.GetValueOrDefault(key) == generation;
+            updated = previous;
+            if (current)
             {
-                if (result.Succeeded)
-                {
-                    updated = updated with { State = SyncMemberState.Ready, CopyRequested = false, RecreateTables = false };
-                }
-                else if (result.NeedsReinitialization)
-                {
-                    updated = updated with { State = SyncMemberState.NeedsReinitialization };
-                }
+                updated = result.Succeeded
+                    ? previous with
+                    {
+                        LastRunUtc = result.FinishedUtc,
+                        LastSuccessUtc = result.FinishedUtc,
+                        LastError = null,
+                        ConsecutiveFailures = 0,
+                        RowsToMember = previous.RowsToMember + result.RowsToMember,
+                        RowsToSource = previous.RowsToSource + result.RowsToSource,
+                        Conflicts = previous.Conflicts + result.Conflicts,
+                    }
+                    : previous with
+                    {
+                        LastRunUtc = result.FinishedUtc,
+                        LastError = result.Error,
+                        ConsecutiveFailures = previous.ConsecutiveFailures + 1,
+                        State = result.NeedsReinitialization ? SyncMemberState.NeedsReinitialization : previous.State,
+                    };
+                _members[key] = updated;
+                KeepObjects(group, member, result);
             }
 
-            _members[key] = updated;
-            var previousObjects = _objects.GetValueOrDefault(key);
-            if (result.Objects is { } objects)
-            {
-                _objects[key] = objects;
-                if (objects.Failed.Count > 0 && (previousObjects is null || previousObjects.Failed.Count == 0 || previousObjects.Failed[0] != objects.Failed[0]))
-                {
-                    _logger.LogWarning("Sync group {Group}: {Count} object(s) couldn't be copied to {Database}, e.g. {Problem}",
-                        group.Name, objects.Failed.Count, member.Database, objects.Failed[0].ToString());
-                }
-            }
-            else if (result.Succeeded)
-            {
-                _objects.Remove(key);
-            }
-
-            var now = _time.GetUtcNow();
-            if (_requested.TryGetValue(key, out var requested) && requested > started)
-            {
-                _due[key] = now; // Asked for again while it ran.
-            }
-            else
-            {
-                _requested.Remove(key);
-                _due[key] = now + Delay(_groups.GetValueOrDefault(group.Id) ?? group, member, updated);
-            }
+            var now = Now();
+            _due[key] = _requested.Contains(key)
+                ? now // Asked for again while it ran.
+                : now + Delay(_groups.GetValueOrDefault(group.Id) ?? group, member, updated);
         }
 
-        await _store.SaveMemberAsync(updated, CancellationToken.None);
+        if (current)
+        {
+            await _store.SaveMemberAsync(updated, CancellationToken.None);
+        }
+
         if (result.Kind == SyncRunKind.Initialize || !result.Succeeded || result.RowsToMember > 0 || result.RowsToSource > 0 || result.Conflicts > 0 ||
             result.ObjectsChanged > 0 || result.TableChanges.Count > 0)
         {
@@ -697,6 +780,26 @@ public sealed class SyncAgent : BackgroundService
         else if (result.Succeeded && previous.ConsecutiveFailures > 0)
         {
             _logger.LogInformation("Sync group {Group}: {Database} syncs again.", group.Name, member.Database);
+        }
+    }
+
+    /// <summary>Remembers where the destination's copied objects stand, and logs it when some couldn't be copied. Only under the lock.</summary>
+    private void KeepObjects(SyncGroup group, SyncMember member, SyncRunResult result)
+    {
+        var key = (group.Id, member.Id);
+        var previous = _objects.GetValueOrDefault(key);
+        if (result.Objects is { } objects)
+        {
+            _objects[key] = objects;
+            if (objects.Failed.Count > 0 && (previous is null || previous.Failed.Count == 0 || previous.Failed[0] != objects.Failed[0]))
+            {
+                _logger.LogWarning("Sync group {Group}: {Count} object(s) couldn't be copied to {Database}, e.g. {Problem}",
+                    group.Name, objects.Failed.Count, member.Database, objects.Failed[0].ToString());
+            }
+        }
+        else if (result.Succeeded)
+        {
+            _objects.Remove(key);
         }
     }
 
@@ -743,7 +846,9 @@ public sealed class SyncAgent : BackgroundService
         _members.Remove(key);
         _due.Remove(key);
         _requested.Remove(key);
-        _generation.Remove(key);
+
+        // Kept and counted up, not removed: a run still busy with it must not write to one that comes back under the same ID.
+        _generation[key] = _generation.GetValueOrDefault(key) + 1;
     }
 
     private SyncGroup FindGroup(Guid groupId) =>

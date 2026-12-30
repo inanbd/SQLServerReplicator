@@ -13,8 +13,13 @@ public interface ISyncAgentClient
 {
     Task<AgentStatus> GetStatusAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>Creates or replaces a group and starts syncing it.</summary>
-    Task<SyncGroup> SaveGroupAsync(SyncGroup group, IEnumerable<ServerRegistration> servers, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Creates or replaces a group and starts syncing it. An edit passes the group it started from as
+    /// <paramref name="editedFrom"/>: what others changed since is kept, and the edit is refused when both changed the same thing.
+    /// Returns the group as saved.
+    /// </summary>
+    Task<SyncGroup> SaveGroupAsync(
+        SyncGroup group, IEnumerable<ServerRegistration> servers, CancellationToken cancellationToken = default, SyncGroup? editedFrom = null);
 
     /// <summary>Stops syncing a group and forgets it. The databases are left as they are.</summary>
     Task DeleteGroupAsync(Guid groupId, CancellationToken cancellationToken = default);

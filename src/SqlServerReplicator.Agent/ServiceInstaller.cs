@@ -21,6 +21,9 @@ internal static class ServiceInstaller
 {
     private static readonly TimeSpan ServiceTimeout = TimeSpan.FromSeconds(60);
 
+    /// <summary>A program that can't run (a file is missing, say) starts all the same, and ends within this time.</summary>
+    private static readonly TimeSpan SettleTime = TimeSpan.FromSeconds(3);
+
     public static string InstallFolder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "SQL Server Replicator", "Agent");
 
@@ -73,6 +76,12 @@ internal static class ServiceInstaller
         var allowed = Values(args, "--allow-user");
         var data = AgentOptions.DefaultDataFolder;
 
+        // Nothing in the data folder counts, not even the settings read below, when somebody else could have put it there.
+        if (AgentDataFolder.Problem(data) is { } untrusted)
+        {
+            return (6, untrusted);
+        }
+
         // Check the join file before anything changes.
         var joinPath = Values(args, "--join").FirstOrDefault();
         AgentJoin? join = null;
@@ -100,25 +109,35 @@ internal static class ServiceInstaller
             }
         }
 
-        var exists = Find() is not null;
-        if (exists)
-        {
-            Stop();
-        }
+        using var service = Find();
+        var settingsBefore = ReadSettings(data);
 
-        // Copy the agent's files to Program Files, which only administrators can change.
-        CopyFolder(AppContext.BaseDirectory, InstallFolder);
+        // The agent's files go to Program Files, which only administrators can change. Copied before the service stops: the
+        // disk may be full, and it stays stopped for a moment only.
+        var files = FolderReplacement.Prepare(AppContext.BaseDirectory, InstallFolder);
+        Replace(files, service is null ? null : new Installed(service.Status != ServiceControllerStatus.Stopped),
+            stop: Stop,
+            change: () =>
+            {
+                AgentDataFolder.Secure(data);
+                var settings = AgentSettings.Read(data);
+                settings = settings with { AllowedUserSids = settings.AllowedUserSids.Concat(allowed).Distinct(StringComparer.OrdinalIgnoreCase).ToList() };
+                settings.Write(data);
+                if (join is not null)
+                {
+                    // Only the service's own account can encrypt the secrets for itself: it takes the file in when it starts.
+                    File.WriteAllText(Path.Combine(data, AgentSettings.PendingJoinFileName), join.ToJson());
+                }
 
-        AgentHost.SecureDataFolder(data);
-        var settings = AgentSettings.Read(data);
-        settings = settings with { AllowedUserSids = settings.AllowedUserSids.Concat(allowed).Distinct(StringComparer.OrdinalIgnoreCase).ToList() };
-        settings.Write(data);
+                Register(exists: service is not null);
+            },
+            start: () => Start(),
+            restore: () => RestoreSettings(data, settingsBefore, removeJoin: join is not null));
         if (join is not null)
         {
-            // Only the service's own account can encrypt the secrets for itself: it takes the file in when it starts.
-            File.WriteAllText(Path.Combine(data, AgentSettings.PendingJoinFileName), join.ToJson());
             try
             {
+                // Not before the agent has it: a package that didn't install can be tried again.
                 File.Delete(joinPath!);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -127,6 +146,84 @@ internal static class ServiceInstaller
             }
         }
 
+        return join is null
+            ? (0, $"{AgentProtocol.ServiceDisplayName} is installed and running.")
+            : (0, $"{AgentProtocol.ServiceDisplayName} is installed and running. It's managed through {join.Database} on {join.Address} as " +
+                  $"'{join.Name}'. Delete the agent package now: it holds the agent's key.");
+    }
+
+    /// <summary>The service that was there before an update.</summary>
+    internal sealed record Installed(bool WasRunning);
+
+    /// <summary>
+    /// Replaces the service's files, makes the other changes and starts it. An update that fails at any step puts the old
+    /// version back and starts it again, so the sync groups keep running; the exception says what went wrong. A first
+    /// installation that fails after its files are in place leaves them, so the service can be started once the cause is fixed.
+    /// </summary>
+    /// <param name="before">Null when the service isn't installed yet.</param>
+    internal static void Replace(FolderReplacement files, Installed? before, Action stop, Action change, Action start, Action restore)
+    {
+        var replaced = false;
+        try
+        {
+            if (before is not null)
+            {
+                stop();
+            }
+
+            files.Apply();
+            replaced = true;
+            change();
+            start();
+        }
+        catch (Exception ex) when (before is not null)
+        {
+            var problems = new List<string>();
+            if (replaced)
+            {
+                // The new version may be running, or still trying to.
+                Try(stop);
+            }
+
+            if (files.Undo() is { } left)
+            {
+                problems.Add(left);
+            }
+
+            if (replaced)
+            {
+                Try(restore);
+            }
+
+            if (before.WasRunning)
+            {
+                Try(start);
+            }
+
+            throw new InvalidOperationException($"The Sync Agent wasn't updated. {ex.Message} " +
+                (problems.Count > 0 ? $"Going back to the installed version didn't work completely either: {string.Join(" ", problems)}"
+                    : before.WasRunning ? "The installed version runs again, with its sync groups."
+                    : "The installed version is still there."), ex);
+
+            void Try(Action step)
+            {
+                try
+                {
+                    step();
+                }
+                catch (Exception problem)
+                {
+                    problems.Add(problem.Message);
+                }
+            }
+        }
+
+        files.Finish();
+    }
+
+    /// <summary>Creates the Windows service, or points the one that's there to the installed program.</summary>
+    private static void Register(bool exists)
+    {
         var binPath = $"\"{ExecutablePath}\"";
         if (exists)
         {
@@ -142,60 +239,30 @@ internal static class ServiceInstaller
 
         // Restart after a crash: after 1 minute, then 1 minute, then 5 minutes; forget failures after a day.
         Sc("failure", AgentProtocol.ServiceName, "reset=", "86400", "actions=", "restart/60000/restart/60000/restart/300000");
-        Start();
-        return join is null
-            ? (0, $"{AgentProtocol.ServiceDisplayName} is installed and running.")
-            : (0, $"{AgentProtocol.ServiceDisplayName} is installed and running. It's managed through {join.Database} on {join.Address} as " +
-                  $"'{join.Name}'. Delete the agent package now: it holds the agent's key.");
     }
 
-    /// <summary>
-    /// Makes <paramref name="to"/> hold exactly the files of <paramref name="from"/>: copies them, then deletes what an
-    /// older version left behind. Leftovers aren't harmless: a version that shipped its own .NET runtime leaves
-    /// hostfxr.dll, and a version that uses the computer's runtime then takes itself for self-contained and won't
-    /// start. The folder holds only the agent's program files; its data is in ProgramData. Nothing is deleted when
-    /// one folder is inside the other.
-    /// </summary>
-    internal static void CopyFolder(string from, string to)
+    private static byte[]? ReadSettings(string dataFolder)
     {
-        from = Path.GetFullPath(from).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        to = Path.GetFullPath(to).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        if (string.Equals(from, to, StringComparison.OrdinalIgnoreCase))
+        var path = Path.Combine(dataFolder, AgentSettings.FileName);
+        return File.Exists(path) ? File.ReadAllBytes(path) : null;
+    }
+
+    /// <summary>Puts the settings file back as it was, and takes away a join file the old version would take in.</summary>
+    internal static void RestoreSettings(string dataFolder, byte[]? settings, bool removeJoin)
+    {
+        var path = Path.Combine(dataFolder, AgentSettings.FileName);
+        if (settings is null)
         {
-            return;
+            File.Delete(path);
+        }
+        else
+        {
+            File.WriteAllBytes(path, settings);
         }
 
-        Directory.CreateDirectory(to);
-        var files = Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(from, f)).ToList();
-        foreach (var file in files)
+        if (removeJoin)
         {
-            var target = Path.Combine(to, file);
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(Path.Combine(from, file), target, overwrite: true);
-        }
-
-        if (from.StartsWith(to, StringComparison.OrdinalIgnoreCase) || to.StartsWith(from, StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
-        var keep = new HashSet<string>(files, StringComparer.OrdinalIgnoreCase);
-        foreach (var old in Directory.EnumerateFiles(to, "*", SearchOption.AllDirectories).ToList())
-        {
-            if (!keep.Contains(Path.GetRelativePath(to, old)))
-            {
-                File.SetAttributes(old, FileAttributes.Normal);
-                File.Delete(old);
-            }
-        }
-
-        // Deepest first, so a folder emptied by deleting its subfolders goes too.
-        foreach (var folder in Directory.EnumerateDirectories(to, "*", SearchOption.AllDirectories).OrderByDescending(d => d.Length).ToList())
-        {
-            if (!Directory.EnumerateFileSystemEntries(folder).Any())
-            {
-                Directory.Delete(folder);
-            }
+            File.Delete(Path.Combine(dataFolder, AgentSettings.PendingJoinFileName));
         }
     }
 
@@ -224,17 +291,54 @@ internal static class ServiceInstaller
     private static (int, string) Start()
     {
         using var service = Find() ?? throw new InvalidOperationException($"{AgentProtocol.ServiceDisplayName} isn't installed.");
+        if (AgentDataFolder.Problem(AgentOptions.DefaultDataFolder) is { } untrusted)
+        {
+            throw new InvalidOperationException(untrusted); // The service would refuse to start, and couldn't say why.
+        }
+
+        if (service.Status == ServiceControllerStatus.StopPending)
+        {
+            Wait(service, ServiceControllerStatus.Stopped, "stop");
+        }
+
         if (service.Status != ServiceControllerStatus.Running)
         {
             if (service.Status is ServiceControllerStatus.Stopped or ServiceControllerStatus.Paused)
             {
-                service.Start();
+                try
+                {
+                    service.Start();
+                }
+                catch (InvalidOperationException ex)
+                {
+                    throw new InvalidOperationException($"{ex.Message} {ex.InnerException?.Message}".Trim(), ex);
+                }
             }
 
-            service.WaitForStatus(ServiceControllerStatus.Running, ServiceTimeout);
+            Wait(service, ServiceControllerStatus.Running, "start");
+            Thread.Sleep(SettleTime);
+            service.Refresh();
+            if (service.Status != ServiceControllerStatus.Running)
+            {
+                throw new InvalidOperationException($"The service ended again right after it started. {EventLogHint}");
+            }
         }
 
         return (0, $"{AgentProtocol.ServiceDisplayName} is running.");
+    }
+
+    private const string EventLogHint = "The Windows Event Log (Application) says why.";
+
+    private static void Wait(ServiceController service, ServiceControllerStatus status, string what)
+    {
+        try
+        {
+            service.WaitForStatus(status, ServiceTimeout);
+        }
+        catch (System.ServiceProcess.TimeoutException ex)
+        {
+            throw new InvalidOperationException($"The service didn't {what} within {ServiceTimeout.TotalSeconds:0} seconds. {EventLogHint}", ex);
+        }
     }
 
     private static (int, string) Uninstall(string[] args)
@@ -245,20 +349,34 @@ internal static class ServiceInstaller
             Sc("delete", AgentProtocol.ServiceName);
         }
 
+        // The service is gone from here on. A program file that is still in use mustn't keep the data, with its saved sign-ins, there.
+        var left = new List<string>();
+
         if (Directory.Exists(InstallFolder) &&
             !Path.GetFullPath(AppContext.BaseDirectory).StartsWith(Path.GetFullPath(InstallFolder), StringComparison.OrdinalIgnoreCase))
         {
-            Directory.Delete(InstallFolder, recursive: true);
+            if (FolderReplacement.Delete(InstallFolder) is { } problem)
+            {
+                left.Add($"{InstallFolder} couldn't be deleted ({problem})");
+            }
+
+            FolderReplacement.DeleteLeftovers(InstallFolder);
             DeleteIfEmpty(Path.GetDirectoryName(InstallFolder));
         }
 
         if (args.Contains("--remove-data") && Directory.Exists(AgentOptions.DefaultDataFolder))
         {
-            Directory.Delete(AgentOptions.DefaultDataFolder, recursive: true);
+            if (FolderReplacement.Delete(AgentOptions.DefaultDataFolder) is { } problem)
+            {
+                left.Add($"{AgentOptions.DefaultDataFolder}, which holds saved sign-ins, couldn't be deleted ({problem})");
+            }
+
             DeleteIfEmpty(Path.GetDirectoryName(AgentOptions.DefaultDataFolder));
         }
 
-        return (0, $"{AgentProtocol.ServiceDisplayName} is removed.");
+        return left.Count == 0
+            ? (0, $"{AgentProtocol.ServiceDisplayName} is removed.")
+            : (1, $"{AgentProtocol.ServiceDisplayName} is removed, but {string.Join(", and ", left)}. Delete what is left by hand.");
     }
 
     /// <summary>
@@ -291,12 +409,18 @@ internal static class ServiceInstaller
             return;
         }
 
+        var process = ServiceProcess.IdOf(AgentProtocol.ServiceName);
         if (service.Status != ServiceControllerStatus.StopPending)
         {
             service.Stop();
         }
 
-        service.WaitForStatus(ServiceControllerStatus.Stopped, ServiceTimeout);
+        Wait(service, ServiceControllerStatus.Stopped, "stop");
+        if (process is { } id)
+        {
+            // Its files are in use until the process has ended too. One that never does shows when they're replaced.
+            ServiceProcess.WaitForExit(id, ServiceTimeout);
+        }
     }
 
     private static void Sc(params string[] arguments)

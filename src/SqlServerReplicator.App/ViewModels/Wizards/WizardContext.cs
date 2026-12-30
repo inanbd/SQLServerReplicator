@@ -22,8 +22,12 @@ internal static class WizardHelpers
         {
             Server = ScriptTarget.For(server),
             ReplicationName = info.ServerName,
+            DistributionDatabase = ExistingDistributionDatabase(info) ?? DistributionSetupRequest.DefaultDatabase,
             SnapshotFolder = DistributionScriptBuilder.SuggestSnapshotFolder(info.DefaultDataPath),
         });
+
+    /// <summary>The distribution database a server already has although its setup isn't finished, if any.</summary>
+    public static string? ExistingDistributionDatabase(ServerInfo info) => info.Distributor.LocalDistributionDatabases.FirstOrDefault();
 
     /// <summary>
     /// The snapshot folder check for a publisher that is, or is about to become, its own distributor: its snapshots
@@ -31,7 +35,7 @@ internal static class WizardHelpers
     /// </summary>
     public static async Task<FinalAction?> SnapshotFolderCheckAsync(WizardContext context, ServerRegistration server, ServerInfo info)
     {
-        var folder = !info.Distributor.IsInstalled ? DistributionScriptBuilder.SuggestSnapshotFolder(info.DefaultDataPath)
+        var folder = info.NeedsDistribution ? DistributionScriptBuilder.SuggestSnapshotFolder(info.DefaultDataPath)
             : info.IsOwnDistributor ? (await OffUiThread(() => context.Inspector.GetDistributorDetailsAsync(server))).DefaultSnapshotFolder
             : null;
         return string.IsNullOrWhiteSpace(folder) ? null : context.SnapshotFolders.Action(server, info, folder);
@@ -54,8 +58,10 @@ internal static class WizardHelpers
     public static string DescribeTables(IReadOnlyCollection<ArticleSelection> articles) =>
         DescribeNames(articles.Select(a => a.QualifiedName).ToList());
 
-    public static string DescribeNames(IReadOnlyList<string> names) =>
-        $"{names.Count}: {string.Join(", ", names.Take(8))}{(names.Count > 8 ? $" and {names.Count - 8} more" : string.Empty)}";
+    public static string DescribeNames(IReadOnlyList<string> names) => $"{names.Count}: {ListNames(names)}";
+
+    public static string ListNames(IReadOnlyList<string> names) =>
+        $"{string.Join(", ", names.Take(8))}{(names.Count > 8 ? $" and {names.Count - 8} more" : string.Empty)}";
 
     /// <summary>Asks SQL Server to compile every row filter (without running it) and reports the ones it rejects.</summary>
     public static async Task<IReadOnlyList<PrerequisiteCheck>> CheckFiltersAsync(

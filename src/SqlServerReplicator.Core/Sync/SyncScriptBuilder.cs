@@ -77,7 +77,9 @@ public static class SyncScriptBuilder
 
         yield return StepFactory.Sql(server, database, $"Create the Sync Engine's progress table in {database}", SyncSql.CreateStateTable);
         var recreate = request.Initialization == SyncInitialization.CopyData && request.ExistingTables == ExistingTableAction.DropAndRecreate;
-        foreach (var table in request.Tables)
+        // A destination that has the data already gets only what it misses, from the agent: a table made here
+        // would be empty, and look like one that has its rows.
+        foreach (var table in request.Initialization == SyncInitialization.AlreadyInSync ? [] : request.Tables)
         {
             var name = $"{table.Selection.EffectiveDestinationSchema}.{table.Selection.EffectiveDestinationTable}";
             yield return StepFactory.Sql(server, database,
@@ -90,7 +92,8 @@ public static class SyncScriptBuilder
             yield return TurnOnChangeTracking(server, database, request.RetentionDays);
             yield return AllowSnapshotIsolation(server, database);
             yield return TrackTables(server, database,
-                request.Tables.Select(t => (t.Selection.EffectiveDestinationSchema, t.Selection.EffectiveDestinationTable)).ToList());
+                request.Tables.Select(t => (t.Selection.EffectiveDestinationSchema, t.Selection.EffectiveDestinationTable)).ToList(),
+                onlyExisting: request.Initialization == SyncInitialization.AlreadyInSync);
         }
     }
 
@@ -266,13 +269,13 @@ public static class SyncScriptBuilder
                 PRINT N'Snapshot isolation was already allowed.';
             """);
 
-    private static ScriptStep TrackTables(ScriptTarget server, string database, IReadOnlyList<(string Schema, string Table)> tables)
+    private static ScriptStep TrackTables(ScriptTarget server, string database, IReadOnlyList<(string Schema, string Table)> tables, bool onlyExisting = false)
     {
         var sb = new StringBuilder();
         foreach (var (schema, table) in tables)
         {
             var name = $"{TSql.QuoteName(schema)}.{TSql.QuoteName(table)}";
-            sb.AppendLine($"IF NOT EXISTS (SELECT 1 FROM sys.change_tracking_tables WHERE object_id = OBJECT_ID({TSql.Literal(name)}))");
+            sb.AppendLine($"IF {(onlyExisting ? $"OBJECT_ID({TSql.Literal(name)}, N'U') IS NOT NULL AND " : string.Empty)}NOT EXISTS (SELECT 1 FROM sys.change_tracking_tables WHERE object_id = OBJECT_ID({TSql.Literal(name)}))");
             sb.AppendLine($"    ALTER TABLE {name} ENABLE CHANGE_TRACKING;");
         }
 

@@ -15,6 +15,17 @@ public sealed partial class ExecutionItem(string description, string location) :
     public string Description { get; } = description;
     public string Location { get; } = location;
 
+    /// <summary>What screen readers hear for the step in the list.</summary>
+    public override string ToString() => $"{Description}, {State switch
+    {
+        StepState.Pending => "waiting",
+        StepState.Running => "running",
+        StepState.Succeeded => "done",
+        StepState.Warning => "warning",
+        StepState.Failed => "failed",
+        _ => "skipped",
+    }}";
+
     [ObservableProperty]
     private StepState _state = StepState.Pending;
 
@@ -43,8 +54,14 @@ public sealed partial class ExecutionStep(
     Func<FinalAction?>? finalAction = null,
     Func<IReadOnlyList<FinalAction>>? finalActions = null) : WizardStep
 {
+    /// <summary>For wizards whose steps do nothing when their work is done already.</summary>
+    public const string RunAgain = "They can safely run again, so fix the cause and run the wizard again.";
+
     private CancellationTokenSource? _cts;
     private List<(FinalAction Action, ExecutionItem Item)> _finals = [];
+
+    /// <summary>What to do when the script stopped halfway: what it made can be in the way of running the wizard again.</summary>
+    public Func<string> FailureAdvice { get; init; } = () => RunAgain;
 
     public override string Title => "Apply";
     public override string Description => "Applying the changes. You can follow each step below.";
@@ -106,6 +123,8 @@ public sealed partial class ExecutionStep(
             Items.Add(item);
         }
 
+        // The steps after the script count too, such as handing a sync group to its agent.
+        using var work = execution.Begin();
         IsRunning = true;
         StatusText = $"Running step 1 of {Items.Count}…";
         Wizard?.RefreshCommands();
@@ -126,6 +145,7 @@ public sealed partial class ExecutionStep(
         });
 
         var result = await execution.RunAsync(script, progress, _cts.Token);
+        var scriptSucceeded = result.Succeeded;
         result = await RunFinalsAsync(result);
 
         Log = result.Log;
@@ -149,9 +169,9 @@ public sealed partial class ExecutionStep(
         else
         {
             ResultTitle = "Something went wrong";
-            ResultMessage = result.ErrorMessage + (_finals.Count == 0
-                ? "\n\nSteps that already ran were not undone. Fix the cause and run the wizard again, or remove the partly created objects from the Publications or Subscriptions page."
-                : "\n\nSteps that already ran were not undone. They can safely run again, so fix the cause and run the wizard again.");
+
+            // When only the work after the script failed, its own advice says what's left to do.
+            ResultMessage = result.ErrorMessage + (scriptSucceeded ? string.Empty : $"\n\nSteps that already ran were not undone. {FailureAdvice()}");
             StatusText = "Stopped because of an error.";
         }
 

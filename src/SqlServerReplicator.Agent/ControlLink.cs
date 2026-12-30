@@ -49,6 +49,9 @@ public sealed class ControlLink : BackgroundService
     private long _pushedRunId;
     private ControlAlerts? _alertSettings;
     private Dictionary<Guid, DateTimeOffset> _done = [];
+
+    // Commands carried out or refused whose outcome couldn't be written yet, by their number in the control database.
+    private readonly Dictionary<long, string?> _unwritten = [];
     private DateTimeOffset? _outageSince;
     private string? _outageReason;
     private bool _unregistered;
@@ -56,6 +59,7 @@ public sealed class ControlLink : BackgroundService
     private DateTimeOffset _lastReportUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _nextPrune = DateTimeOffset.MinValue;
     private DateTimeOffset _nextEmailAttempt = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastRound = DateTimeOffset.MinValue;
     private TimeSpan _emailRetryDelay = TimeSpan.FromMinutes(1);
     private long _rejectedRevision = -1;
 
@@ -108,6 +112,7 @@ public sealed class ControlLink : BackgroundService
         _logger.LogInformation("The Sync Agent is managed through {Control} as '{Name}'.", _settings.Description, _settings.Name);
         while (!stoppingToken.IsCancellationRequested)
         {
+            FollowClock();
             try
             {
                 await PollAsync(stoppingToken);
@@ -154,6 +159,25 @@ public sealed class ControlLink : BackgroundService
                 break;
             }
         }
+    }
+
+    /// <summary>
+    /// When the clock was set back, what was planned or noted by it moves back too. Otherwise the agent would send no
+    /// heartbeat, and the app say it isn't heard from, until the clock is where it was before.
+    /// </summary>
+    private void FollowClock()
+    {
+        var now = _time.GetUtcNow();
+        if (now < _lastRound)
+        {
+            var back = _lastRound - now;
+            _lastReport = null;
+            _nextPrune = now;
+            _nextEmailAttempt = _nextEmailAttempt > now ? _nextEmailAttempt - back : _nextEmailAttempt;
+            _outageSince -= back;
+        }
+
+        _lastRound = now;
     }
 
     private async Task LoadAsync(CancellationToken cancellationToken)
@@ -384,20 +408,41 @@ public sealed class ControlLink : BackgroundService
 
         foreach (var row in rows)
         {
-            string? error;
-            try
+            if (!_unwritten.TryGetValue(row.Id, out var error))
             {
-                error = await RunCommandAsync(row, cancellationToken);
-            }
-            catch (AgentRequestException ex)
-            {
-                error = ex.Message;
+                try
+                {
+                    error = await RunCommandAsync(row, cancellationToken);
+                }
+                catch (AgentRequestException ex)
+                {
+                    error = ex.Message;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogError(ex, "The Sync Agent failed to carry out a request from {Control}.", _settings.Description);
+                    error = $"The agent couldn't carry out the request: {ex.Message}";
+                }
+
+                if (error is not null)
+                {
+                    _logger.LogWarning("A request from {Control} wasn't carried out: {Reason}", _settings.Description, error);
+                }
+
+                // Remembered until it's written: the app shows it to whoever asked. Asked again after a failed write, the
+                // answer would only be that the request was carried out before.
+                _unwritten[row.Id] = error;
+                await RememberDoneAsync(cancellationToken);
             }
 
             await _control.CompleteCommandAsync(row.Id, error, cancellationToken);
+            _unwritten.Remove(row.Id);
         }
+    }
 
-        // Remember what was done for as long as a copy of it could still be accepted.
+    /// <summary>Remembers what was done, also over a restart, for as long as a copy of it could still be accepted.</summary>
+    private async Task RememberDoneAsync(CancellationToken cancellationToken)
+    {
         var keep = _time.GetUtcNow() - AgentCommand.Lifetime * 2;
         _done = _done.Where(d => d.Value > keep).ToDictionary();
         await _store.SetSettingAsync(Setting("commands"), JsonSerializer.Serialize(_done, AgentProtocol.Json), cancellationToken);
@@ -412,7 +457,6 @@ public sealed class ControlLink : BackgroundService
         }
         catch (Exception ex) when (ex is ControlSecurityException or JsonException)
         {
-            _logger.LogWarning("Ignored a request in {Control} that doesn't carry a valid signature from the agent's key.", _settings.Description);
             return "The request doesn't carry a valid signature from this agent's key, so it was ignored.";
         }
 
@@ -428,7 +472,7 @@ public sealed class ControlLink : BackgroundService
 
         if (!_done.TryAdd(command.Id, command.IssuedUtc))
         {
-            return "The agent already carried out this request.";
+            return AgentCommand.AlreadyDone;
         }
 
         switch (command.Kind)

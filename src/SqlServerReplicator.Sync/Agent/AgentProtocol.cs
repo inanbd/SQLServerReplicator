@@ -103,7 +103,8 @@ public sealed record AgentStatus(AgentInfo Agent, IReadOnlyList<AgentGroupStatus
 /// agent keeps its own copy (it runs as another Windows account and can't read the app's).
 /// A server without a password keeps the one the agent already has.
 /// </summary>
-public sealed record SaveGroupRequest(SyncGroup Group, IReadOnlyList<ServerRegistration> Servers);
+/// <param name="EditedFrom">The group as it was when the edit started, so what changed since is kept; null replaces the group as a whole.</param>
+public sealed record SaveGroupRequest(SyncGroup Group, IReadOnlyList<ServerRegistration> Servers, SyncGroup? EditedFrom = null);
 
 public sealed record GroupRequest(Guid GroupId);
 

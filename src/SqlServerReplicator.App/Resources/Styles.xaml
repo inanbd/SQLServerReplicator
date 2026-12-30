@@ -78,7 +78,7 @@
                                 <Border x:Name="Root" Background="Transparent" CornerRadius="6" Padding="10,9">
                                     <Grid>
                                         <Border x:Name="Indicator" Width="3" Height="16" Margin="-10,0,0,0" HorizontalAlignment="Left"
-                                                CornerRadius="2" Background="{DynamicResource SystemAccentColorPrimaryBrush}" Visibility="Collapsed" />
+                                                CornerRadius="2" Background="{DynamicResource AccentTextFillColorPrimaryBrush}" Visibility="Collapsed" />
                                         <ContentPresenter />
                                     </Grid>
                                 </Border>
@@ -155,7 +155,7 @@
         <DataTemplate.Triggers>
             <DataTrigger Binding="{Binding Severity}" Value="{x:Static caps:CheckSeverity.Info}">
                 <Setter TargetName="Icon" Property="Symbol" Value="Info24" />
-                <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
             </DataTrigger>
             <DataTrigger Binding="{Binding Severity}" Value="{x:Static caps:CheckSeverity.Warning}">
                 <Setter TargetName="Icon" Property="Symbol" Value="Warning24" />

@@ -1,3 +1,4 @@
+using System.Globalization;
 using SqlServerReplicator.Core.Models;
 using SqlServerReplicator.Core.Scripting;
 using SqlServerReplicator.Core.Sync;
@@ -144,6 +145,20 @@ public class SyncTests
         string[] tables = ["dbo.A", "dbo.B", "dbo.C"];
         TableDependency[] keys = [new("dbo", "A", "dbo", "B"), new("dbo", "B", "dbo", "A"), new("dbo", "C", "dbo", "A")];
         Assert.Equal(["dbo.A", "dbo.B", "dbo.C"], SyncTableOrder.ParentsFirst(tables, Split, keys));
+
+        // A table that only points at them comes after them, wherever it was.
+        Assert.Equal(["dbo.A", "dbo.B", "dbo.C"], SyncTableOrder.ParentsFirst(["dbo.C", "dbo.A", "dbo.B"], Split, keys));
+    }
+
+    [Fact]
+    public void A_destinations_identity_range_includes_the_value_it_starts_from()
+    {
+        var id = Column("Id", "int", 1) with { IsIdentity = true, IdentitySeed = 1, IdentityIncrement = 1 };
+        var low = IdentityRanges.ReseedValue(id, 2);
+        Assert.True(IdentityRanges.IsInRange(id, 2, low));
+        Assert.True(IdentityRanges.IsInRange(id, 2, IdentityRanges.HighestValue(id, 2)));
+        Assert.False(IdentityRanges.IsInRange(id, 2, low - 1));
+        Assert.Equal(IdentityRanges.ReseedValue(id, 1), IdentityRanges.HighestValue(id, 2));
     }
 
     private static (string, string) Split(string name) => (name.Split('.')[0], name.Split('.')[1]);
@@ -246,6 +261,11 @@ public class SyncTests
         var kept = SyncScriptBuilder.PrepareDestination(request with { CreateDatabase = false, Initialization = SyncInitialization.AlreadyInSync });
         Assert.DoesNotContain(kept, s => s.Sql.Contains("DROP TABLE"));
 
+        // A table made here would be empty and look like one that has its rows; the agent makes and fills what's missing.
+        Assert.DoesNotContain(kept, s => s.Sql.Contains("CREATE TABLE [dbo].[Orders]"));
+        var keptTwoWay = SyncScriptBuilder.PrepareDestination(request with { Direction = SyncDirection.TwoWay, Initialization = SyncInitialization.AlreadyInSync });
+        Assert.Contains(keptTwoWay, s => s.Sql.Contains("IF OBJECT_ID(N'[dbo].[Orders]', N'U') IS NOT NULL AND NOT EXISTS"));
+
         var twoWay = SyncScriptBuilder.PrepareDestination(request with { Direction = SyncDirection.TwoWay });
         Assert.Contains(twoWay, s => s.Sql.Contains("ALTER TABLE [dbo].[Orders] ENABLE CHANGE_TRACKING;"));
         Assert.Contains(twoWay, s => s.Sql.Contains("ALLOW_SNAPSHOT_ISOLATION ON"));
@@ -284,25 +304,41 @@ public class SyncTests
         var timed = SyncSql.ChangesQuery(plan, withCommitTime: true, atMember: true);
         Assert.Contains("CHANGETABLE(CHANGES [dbo].[Orders], @last)", timed);
         Assert.Contains("sys.dm_tran_commit_table AS tc ON tc.commit_ts = ct.SYS_CHANGE_VERSION", timed);
+        Assert.DoesNotContain(SyncSql.ChangeTimeTable, timed);
     }
 
     [Fact]
-    public void Upserts_put_the_identity_counter_back_when_asked()
+    public void Changes_from_other_members_keep_the_time_they_were_made()
+    {
+        var plan = Plan(Orders);
+        var read = SyncSql.ChangesQuery(plan, withCommitTime: true);
+        var note = SyncSql.NoteChangeTimes(plan, "#staged");
+        const string hash = "HASHBYTES('SHA2_256', CONVERT(binary(4), DATALENGTH(CONVERT(varbinary(max), {0}.[Id]))) + CONVERT(varbinary(max), {0}.[Id]))";
+
+        Assert.Contains("ISNULL(o.changed_utc, tc.commit_time) AS [__time]", read);
+        Assert.Contains($"LEFT JOIN {SyncSql.ChangeTimeTable} AS o ON o.table_id = OBJECT_ID(N'[dbo].[Orders]') AND o.context = ct.SYS_CHANGE_CONTEXT", read);
+        Assert.Contains($"o.key_hash = {string.Format(CultureInfo.InvariantCulture, hash, "ct")}", read);
+        Assert.Contains($"SELECT @table, {string.Format(CultureInfo.InvariantCulture, hash, "s")}, @context, s.[__time]", note);
+    }
+
+    [Fact]
+    public void Inserts_put_the_identity_counter_back_when_asked()
     {
         var plan = Plan(Orders, index: 2);
-        var plain = SyncSql.ApplyUpserts(plan, plan.StagingTable('D'), plan.DestinationName, destinationHasIdentity: true, keepIdentityCounter: false);
-        Assert.Contains("UPDATE d SET d.[Customer] = s.[Customer], d.[Amount] = s.[Amount], d.[Place] = CAST(s.[Place] AS geography)", plain);
+        var update = SyncSql.ApplyUpdates(plan, plan.StagingTable('D'), plan.DestinationName);
+        Assert.Contains("UPDATE d SET d.[Customer] = s.[Customer], d.[Amount] = s.[Amount], d.[Place] = CAST(s.[Place] AS geography)", update);
+        var plain = SyncSql.ApplyInserts(plan, plan.StagingTable('D'), plan.DestinationName, destinationHasIdentity: true, keepIdentityCounter: false);
         Assert.Contains("FROM #sr_d_2 AS s", plain);
         Assert.Contains("SET IDENTITY_INSERT [dbo].[Orders] ON;", plain);
         Assert.DoesNotContain("CHECKIDENT", plain);
 
-        var kept = SyncSql.ApplyUpserts(plan, plan.StagingTable('U'), plan.SourceName, destinationHasIdentity: true, keepIdentityCounter: true);
+        var kept = SyncSql.ApplyInserts(plan, plan.StagingTable('U'), plan.SourceName, destinationHasIdentity: true, keepIdentityCounter: true);
         Assert.Contains("WITH (TABLOCKX, HOLDLOCK)", kept);
         Assert.Contains("DBCC CHECKIDENT (N'[dbo].[Orders]', RESEED, @identity)", kept);
 
         var keysOnly = Plan(new SyncTableSchema { Schema = "dbo", Name = "Tags", Columns = [Column("Tag", "int", 1)] });
-        var insertOnly = SyncSql.ApplyUpserts(keysOnly, "#s", keysOnly.DestinationName, destinationHasIdentity: false, keepIdentityCounter: false);
-        Assert.DoesNotContain("UPDATE", insertOnly);
+        var insertOnly = SyncSql.ApplyInserts(keysOnly, "#s", keysOnly.DestinationName, destinationHasIdentity: false, keepIdentityCounter: false);
+        Assert.Null(SyncSql.ApplyUpdates(keysOnly, "#s", keysOnly.DestinationName));
         Assert.DoesNotContain("IDENTITY_INSERT", insertOnly);
     }
 
@@ -310,8 +346,10 @@ public class SyncTests
     public void Version_checks_read_each_tables_retention_and_tracking_mark()
     {
         var sql = SyncSql.ReadVersions(2);
-        Assert.Contains("CHANGE_TRACKING_MIN_VALID_VERSION(OBJECT_ID(@table1)) AS min_version_1", sql);
-        Assert.Contains("it.parent_object_id = OBJECT_ID(@table1) AND it.internal_type = 209) AS tracking_1", sql);
+        Assert.Contains("(VALUES (0, @table0), (1, @table1)) AS v (i, name)", sql);
+        Assert.Contains("CHANGE_TRACKING_MIN_VALID_VERSION(n.id) AS min_version", sql);
+        Assert.Contains("it.internal_type = 209", sql);
+        Assert.Contains("tt.begin_version AS began", sql);
     }
 
     [Fact]

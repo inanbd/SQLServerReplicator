@@ -174,6 +174,13 @@ public static class IdentityRanges
         return maximum - memberIndex * (decimal)BlockSize(identity);
     }
 
+    /// <summary>The last value of a destination's own range.</summary>
+    public static decimal HighestValue(SyncColumn identity, int memberIndex) => ReseedValue(identity, memberIndex) + BlockSize(identity);
+
+    /// <summary>Whether a value (or an identity counter) is in a destination's own range; the value the range is reseeded to counts too.</summary>
+    public static bool IsInRange(SyncColumn identity, int memberIndex, decimal value) =>
+        value >= ReseedValue(identity, memberIndex) && value <= HighestValue(identity, memberIndex);
+
     /// <summary>The largest member number the type has room for, keeping at least one block for the source.</summary>
     public static int MaxMembers(SyncColumn identity) =>
         (int)Math.Min(1000, decimal.Floor((identity.IdentityMaximum ?? 0) / BlockSize(identity)) - 1);

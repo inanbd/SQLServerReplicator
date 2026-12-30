@@ -1,6 +1,3 @@
-using System.Runtime.Versioning;
-using System.Security.AccessControl;
-using System.Security.Principal;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -114,31 +111,5 @@ public static class AgentHost
         services?.Invoke(builder.Services);
         logging?.Invoke(builder.Logging);
         return builder.Build();
-    }
-
-    /// <summary>
-    /// Creates the data folder so that only the system and the administrators can open it: it holds
-    /// the servers' passwords (encrypted for the system account, but there's no reason to show them).
-    /// </summary>
-    [SupportedOSPlatform("windows")]
-    public static void SecureDataFolder(string folder)
-    {
-        var security = new DirectorySecurity();
-        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-        const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-        foreach (var sid in new[] { WellKnownSidType.LocalSystemSid, WellKnownSidType.BuiltinAdministratorsSid })
-        {
-            security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(sid, null), FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
-        }
-
-        var directory = new DirectoryInfo(folder);
-        if (!directory.Exists)
-        {
-            directory.Create(security);
-        }
-        else
-        {
-            directory.SetAccessControl(security);
-        }
     }
 }

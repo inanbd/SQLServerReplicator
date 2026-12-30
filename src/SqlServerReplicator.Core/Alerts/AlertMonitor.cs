@@ -23,7 +23,8 @@ public sealed record AlertOptions
 
     /// <summary>
     /// An item isn't reported again at the same level within this time, so an agent that keeps
-    /// failing and retrying doesn't send a stream of notifications.
+    /// failing and retrying doesn't send a stream of notifications. A problem that is still there
+    /// when the time is over is reported then.
     /// </summary>
     public TimeSpan QuietPeriod { get; init; } = TimeSpan.FromMinutes(15);
 }
@@ -36,9 +37,8 @@ public sealed record AlertOptions
 /// </summary>
 public sealed class AlertMonitor
 {
-    private sealed record OpenAlert(AlertLevel Level, bool Announced, string Title);
-
-    private readonly Dictionary<string, OpenAlert> _open = new(StringComparer.OrdinalIgnoreCase);
+    // The problems going on now, with the level the person was told about: null while the quiet period keeps one back.
+    private readonly Dictionary<string, AlertLevel?> _open = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(string Key, AlertLevel Level), DateTimeOffset> _lastAnnounced = [];
     private HashSet<string> _retrying = new(StringComparer.OrdinalIgnoreCase);
 
@@ -66,10 +66,10 @@ public sealed class AlertMonitor
         _retrying = retrying;
 
         // A server that couldn't be reached and now can: its problem entry is simply gone.
-        foreach (var (key, open) in _open.Where(o => o.Key.StartsWith(ServerPrefix, StringComparison.Ordinal) && !seen.Contains(o.Key)).ToList())
+        foreach (var (key, announced) in _open.Where(o => o.Key.StartsWith(ServerPrefix, StringComparison.Ordinal) && !seen.Contains(o.Key)).ToList())
         {
             _open.Remove(key);
-            if (open.Announced && options.IncludeRecoveries)
+            if (announced is not null && options.IncludeRecoveries)
             {
                 var server = key[ServerPrefix.Length..];
                 alerts.Add(new ReplicationAlert(AlertLevel.Recovered, key, $"{server} can be reached again", "The app can monitor this server again.", now));
@@ -90,41 +90,44 @@ public sealed class AlertMonitor
             HealthLevel.Warning when options.IncludeWarnings => AlertLevel.Warning,
             _ => null,
         };
-        _open.TryGetValue(item.Key, out var open);
+        var isOpen = _open.TryGetValue(item.Key, out var announced);
 
         if (level is { } raised)
         {
-            if (open is null || raised > open.Level)
+            // Asked at every look, not only when the problem starts: one the quiet period kept back is reported when
+            // that ends, or the last thing the person heard would be that it works.
+            if ((announced is null || raised > announced) && IsQuietOver(item.Key, raised, options, now))
             {
-                var announce = !_lastAnnounced.TryGetValue((item.Key, raised), out var last) || now - last >= options.QuietPeriod;
-                _open[item.Key] = new OpenAlert(raised, announce, item.Title);
-                if (announce)
-                {
-                    _lastAnnounced[(item.Key, raised)] = now;
-                    alerts.Add(new ReplicationAlert(raised, item.Key, raised == AlertLevel.Error ? item.ErrorTitle : item.WarningTitle, item.Message, now));
-                }
+                _lastAnnounced[(item.Key, raised)] = now;
+                alerts.Add(new ReplicationAlert(raised, item.Key, raised == AlertLevel.Error ? item.ErrorTitle : item.WarningTitle, item.Message, now));
+                announced = raised;
             }
-            else if (raised < open.Level)
+            else if (raised < announced)
             {
                 // Better, but not fixed: lower the bar so getting worse again is reported.
-                _open[item.Key] = open with { Level = raised };
+                announced = raised;
             }
 
+            _open[item.Key] = announced;
             return;
         }
 
         // Unknown and paused say nothing either way; anything else that isn't reported counts as working.
-        if (open is null || item.Health is HealthLevel.Unknown or HealthLevel.Paused)
+        if (!isOpen || item.Health is HealthLevel.Unknown or HealthLevel.Paused)
         {
             return;
         }
 
         _open.Remove(item.Key);
-        if (open.Announced && options.IncludeRecoveries)
+        if (announced is not null && options.IncludeRecoveries)
         {
             alerts.Add(new ReplicationAlert(AlertLevel.Recovered, item.Key, item.RecoveredTitle, item.Message, now));
         }
     }
+
+    /// <summary>Nothing was said about the item at this level for a while. A last time in the future means the clock was set back since.</summary>
+    private bool IsQuietOver(string key, AlertLevel level, AlertOptions options, DateTimeOffset now) =>
+        !_lastAnnounced.TryGetValue((key, level), out var last) || now < last || now - last >= options.QuietPeriod;
 
     private const string ServerPrefix = "SERVER|";
 

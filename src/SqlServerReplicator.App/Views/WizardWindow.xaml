@@ -62,16 +62,16 @@
                                 </Grid>
                                 <DataTemplate.Triggers>
                                     <DataTrigger Binding="{Binding IsCompleted}" Value="True">
-                                        <Setter TargetName="Circle" Property="Fill" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
-                                        <Setter TargetName="Circle" Property="Stroke" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                                        <Setter TargetName="Circle" Property="Fill" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                        <Setter TargetName="Circle" Property="Stroke" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
                                         <Setter TargetName="Num" Property="Visibility" Value="Collapsed" />
                                         <Setter TargetName="Check" Property="Visibility" Value="Visible" />
                                         <Setter TargetName="Label" Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding IsCurrent}" Value="True">
-                                        <Setter TargetName="Circle" Property="Stroke" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                                        <Setter TargetName="Circle" Property="Stroke" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
                                         <Setter TargetName="Circle" Property="StrokeThickness" Value="2" />
-                                        <Setter TargetName="Num" Property="Foreground" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                                        <Setter TargetName="Num" Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
                                         <Setter TargetName="Num" Property="FontWeight" Value="SemiBold" />
                                         <Setter TargetName="Label" Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
                                         <Setter TargetName="Label" Property="FontWeight" Value="SemiBold" />

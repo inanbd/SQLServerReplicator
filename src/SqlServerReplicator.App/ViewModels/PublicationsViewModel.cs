@@ -89,15 +89,24 @@ public sealed partial class PublicationsViewModel : ObservableObject, IPageViewM
 
     public bool IsEmpty => Items.Count == 0;
 
+    private bool _isRebuilding;
+
     partial void OnSearchTextChanged(string? value) => View.Refresh();
 
     partial void OnSelectedChanged(PublicationRow? oldValue, PublicationRow? newValue)
     {
-        var value = newValue;
+        if (!_isRebuilding)
+        {
+            ShowSelected(oldValue?.Status.Key, newValue);
+        }
+    }
+
+    private void ShowSelected(string? previousKey, PublicationRow? value)
+    {
         SelectedSubscriptions.Clear();
         Topology = null;
         TopologyError = null;
-        if (oldValue?.Status.Key != newValue?.Status.Key)
+        if (previousKey != value?.Status.Key)
         {
             // A refresh replaces the row with an equal one; only a different publication ends the measurement.
             StopMeasuring();
@@ -140,13 +149,19 @@ public sealed partial class PublicationsViewModel : ObservableObject, IPageViewM
     private void Rebuild()
     {
         var selectedKey = Selected?.Status.Key;
+        var wasEmpty = Items.Count == 0;
+
+        // Emptying the list makes it select nothing for a moment, which isn't a choice of the user's.
+        _isRebuilding = true;
         Items.Clear();
         foreach (var publication in _overview.Current.Publications)
         {
             Items.Add(new PublicationRow(publication));
         }
 
-        Selected = Items.FirstOrDefault(i => i.Status.Key == selectedKey) ?? Items.FirstOrDefault();
+        Selected = ListSelection.Restore<PublicationRow>(View, wasEmpty, i => i.Status.Key == selectedKey);
+        _isRebuilding = false;
+        ShowSelected(selectedKey, Selected);
         OnPropertyChanged(nameof(IsEmpty));
     }
 
@@ -375,7 +390,7 @@ public sealed partial class PublicationsViewModel : ObservableObject, IPageViewM
             return;
         }
 
-        await _actions.RunAsync(MaintenanceScriptBuilder.StartAgentJob(ScriptTarget.For(distributor), job, "the Log Reader Agent"),
+        await _actions.RunAsync(MaintenanceScriptBuilder.StartAgentJob(ScriptTarget.For(distributor), job, $"the Log Reader Agent of {row.Status.PublisherDatabase}"),
             "The Log Reader Agent started.");
     }
 
@@ -387,10 +402,10 @@ public sealed partial class PublicationsViewModel : ObservableObject, IPageViewM
             return;
         }
 
-        await _actions.RunAsync(MaintenanceScriptBuilder.StopAgentJob(ScriptTarget.For(distributor), job, "the Log Reader Agent"),
+        await _actions.RunAsync(MaintenanceScriptBuilder.StopAgentJob(ScriptTarget.For(distributor), job, $"the Log Reader Agent of {row.Status.PublisherDatabase}"),
             "The Log Reader Agent stopped. Changes will queue up in the publication database's log until it starts again.",
-            "Stop the Log Reader Agent?",
-            "While it's stopped, no changes reach the distributor and the transaction log of the publication database can't be truncated.",
+            $"Stop the Log Reader Agent of {row.Status.PublisherDatabase}?",
+            $"It reads the changes for every publication of {row.Location}. While it's stopped, none of their subscribers get new changes, and the database's transaction log can't be truncated, so it keeps growing.",
             "Stop agent");
     }
 
@@ -412,7 +427,10 @@ public sealed partial class PublicationsViewModel : ObservableObject, IPageViewM
             MaintenanceScriptBuilder.DropPublication(ScriptTarget.For(publisher), row.Status.PublisherDatabase, row.Name, row.Status.Type),
             $"Publication '{row.Name}' and its subscriptions were removed.",
             $"Remove publication '{row.Name}'?",
-            $"This stops replication of {row.Location} to all {row.SubscriptionText}. The copied data stays in the subscriber databases, but it will no longer be updated.\n\nThis can't be undone.",
+            (row.Status.SubscriptionCount == 0
+                ? $"This stops {row.Location} from being published. It has no subscribers."
+                : $"This stops replication of {row.Location} to {(row.Status.SubscriptionCount == 1 ? "its subscriber" : $"all {row.SubscriptionText}")}. The copied data stays in the subscriber databases, but it will no longer be updated.") +
+            "\n\nThis can't be undone.",
             "Remove publication",
             destructive: true);
     }

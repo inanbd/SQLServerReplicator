@@ -1,3 +1,4 @@
+using SqlServerReplicator.Core.Models;
 using SqlServerReplicator.Core.Scripting;
 using SqlServerReplicator.SqlServer;
 
@@ -31,14 +32,9 @@ public sealed class ServerAlertIntegrationTests(SqlServerFixture sql)
                 N', @enabled = ' + CONVERT(nvarchar(10), enabled) +
                 N', @delay_between_responses = ' + CONVERT(nvarchar(10), delay_between_responses) +
                 N', @include_event_description_in = ' + CONVERT(nvarchar(10), include_event_description) + N';'), CHAR(10))
-            FROM msdb.dbo.sysalerts WHERE message_id IN (14151, 14161);
+            FROM msdb.dbo.sysalerts WHERE message_id IN (14151, 14160, 14161);
             """);
-        var restoreThresholds = await sql.ScalarAsync<string>(
-            """
-            SELECT STRING_AGG(CONVERT(nvarchar(max), N'UPDATE dbo.MSpublicationthresholds SET shouldalert = ' + CONVERT(nvarchar(10), shouldalert) +
-                N' WHERE publication_id = ' + CONVERT(nvarchar(10), publication_id) + N' AND metric_id = ' + CONVERT(nvarchar(10), metric_id) + N';'), CHAR(10))
-            FROM dbo.MSpublicationthresholds;
-            """, distribution[0]);
+        var restoreThresholds = await ReadThresholdsAsync(distribution[0]);
 
         var request = new ServerAlertRequest
         {
@@ -47,7 +43,7 @@ public sealed class ServerAlertIntegrationTests(SqlServerFixture sql)
             OperatorName = operatorName,
             OperatorEmail = "dba@example.com; oncall@example.com",
             Account = new DatabaseMailAccount { MailServer = "smtp.example.invalid", Port = 587, FromAddress = "sql@example.com", UserName = "sql", Password = "not-a-real-password" },
-            Alerts = [ServerAlertKind.AgentFailure, ServerAlertKind.DelayAboveThreshold],
+            Alerts = [ServerAlertKind.AgentFailure, ServerAlertKind.SubscriptionExpiring, ServerAlertKind.DelayAboveThreshold],
             DistributionDatabases = distribution,
             SendTestEmail = true,
         };
@@ -75,10 +71,10 @@ public sealed class ServerAlertIntegrationTests(SqlServerFixture sql)
             Assert.Equal(1, await sql.ScalarAsync<int>(
                 $"SELECT COUNT(*) FROM msdb.dbo.sysmail_allitems WHERE profile_id = (SELECT profile_id FROM msdb.dbo.sysmail_profile WHERE name = {TSql.Literal(profile)})"));
 
-            // Delay warnings are raised only for publications whose latency threshold alerts.
+            // Delay and expiration warnings are raised only for publications whose thresholds alert.
             Assert.Equal(0, await sql.ScalarAsync<int>(
                 "SELECT COUNT(*) FROM dbo.MSpublicationthresholds AS t JOIN dbo.MSpublications AS p ON p.publication_id = t.publication_id " +
-                "WHERE t.metric_id = 2 AND p.publication_type = 0 AND t.shouldalert = 0", distribution[0]));
+                "WHERE (t.metric_id = 2 AND p.publication_type = 0 OR t.metric_id = CASE p.publication_type WHEN 2 THEN 4 ELSE 1 END) AND t.shouldalert = 0", distribution[0]));
 
             // Running it again updates what exists instead of failing: a new mail server, one address.
             await sql.RunAsync(ServerAlertScriptBuilder.Build(
@@ -117,17 +113,112 @@ public sealed class ServerAlertIntegrationTests(SqlServerFixture sql)
                 $"IF EXISTS (SELECT 1 FROM dbo.sysmail_account WHERE name = {profileName}) EXEC dbo.sysmail_delete_account_sp @account_name = {profileName};\n" +
                 (restoreAlerts ?? string.Empty),
                 "msdb");
-            if (restoreThresholds is not null)
-            {
-                await sql.ExecAsync(restoreThresholds, distribution[0]);
-            }
-
+            await RestoreThresholdsAsync(restoreThresholds, distribution[0]);
             if (!mailWasOn)
             {
                 await sql.ExecAsync(
                     "EXEC sys.sp_configure N'show advanced options', 1; RECONFIGURE; EXEC sys.sp_configure N'Database Mail XPs', 0; RECONFIGURE; " +
                     "EXEC sys.sp_configure N'show advanced options', 0; RECONFIGURE;");
             }
+        }
+    }
+
+    [Fact]
+    public async Task Merge_publications_warn_about_expiration_and_slow_runs()
+    {
+        sql.RequireServer();
+        var ct = TestContext.Current.CancellationToken;
+        var name = sql.Info.ServerName;
+        var distribution = (await sql.Inspector.GetDistributorDetailsAsync(sql.Server!, ct)).DistributionDatabases[0];
+        var restoreThresholds = await ReadThresholdsAsync(distribution);
+
+        // One publication whose Merge Agent starts and finishes, and one whose agent never stops.
+        var scheduled = $"ReplTest_Slow_{Guid.NewGuid().ToString("N")[..6]}";
+        var continuous = $"ReplTest_SlowC_{Guid.NewGuid().ToString("N")[..6]}";
+        try
+        {
+            foreach (var (source, schedule) in new[] { (scheduled, AgentSchedule.OnDemand), (continuous, AgentSchedule.Continuous) })
+            {
+                await sql.CreateSourceDatabaseAsync(source);
+                var script = new ReplicationScript("Merge publish and subscribe");
+                script.AddRange(PublicationScriptBuilder.BuildSteps(new PublicationRequest
+                {
+                    Publisher = sql.Target,
+                    Database = source,
+                    PublicationName = source + "_Pub",
+                    Type = ReplicationType.Merge,
+                    Articles = await sql.EligibleArticlesAsync(source, ReplicationType.Merge),
+                }));
+                script.AddRange(SubscriptionScriptBuilder.BuildSteps(new SubscriptionRequest
+                {
+                    Publisher = sql.Target,
+                    PublisherReplicationName = name,
+                    PublisherDatabase = source,
+                    Publication = source + "_Pub",
+                    PublicationType = ReplicationType.Merge,
+                    Subscriber = sql.Target,
+                    SubscriberReplicationName = name,
+                    SubscriberDatabase = source + "_Copy",
+                    CreateSubscriberDatabase = true,
+                    Schedule = schedule,
+                }));
+                await sql.RunAsync(script, allowWarnings: true);
+            }
+
+            // Somebody chose a speed for the second one.
+            await sql.ExecAsync(
+                $"EXEC sys.sp_replmonitorchangepublicationthreshold @publisher = {TSql.Literal(name)}, @publisher_db = {TSql.Literal(continuous)}, " +
+                $"@publication = {TSql.Literal(continuous + "_Pub")}, @metric_id = 7, @value = 25, @shouldalert = 0;", distribution);
+
+            var thresholds = ServerAlertScriptBuilder.BuildSteps(new ServerAlertRequest
+            {
+                Server = sql.Target,
+                ExistingAgentProfile = "not used here",
+                OperatorEmail = "dba@example.com",
+                Alerts = [ServerAlertKind.SubscriptionExpiring, ServerAlertKind.DelayAboveThreshold, ServerAlertKind.SlowMerge],
+                DistributionDatabases = [distribution],
+            }).Single(s => s.Sql.Contains("sp_replmonitorchangepublicationthreshold"));
+            await sql.RunAsync(new ReplicationScript("Switch the warnings on", [thresholds]));
+
+            // 4 = expiration, 5 and 6 = length of a run in seconds on slow and fast connections, 7 = rows a second.
+            Assert.Equal("4=80 5=1800 6=600", await WarningsAsync(scheduled));
+            Assert.Equal("4=80 7=25", await WarningsAsync(continuous));
+            Assert.Equal(0, await sql.ScalarAsync<int>(
+                "SELECT COUNT(*) FROM dbo.MSpublicationthresholds AS t JOIN dbo.MSpublications AS p ON p.publication_id = t.publication_id " +
+                "WHERE t.metric_id = 1 AND p.publication_type <> 2 AND t.shouldalert = 0", distribution));
+
+            Task<string?> WarningsAsync(string database) => sql.ScalarAsync<string>(
+                $"""
+                SELECT STRING_AGG(CONCAT(t.metric_id, N'=', CONVERT(int, t.value)), N' ') WITHIN GROUP (ORDER BY t.metric_id)
+                FROM dbo.MSpublicationthresholds AS t JOIN dbo.MSpublications AS p ON p.publication_id = t.publication_id
+                WHERE p.publisher_db = {TSql.Literal(database)} AND t.isenabled = 1 AND t.shouldalert = 1
+                """, distribution);
+        }
+        finally
+        {
+            foreach (var source in new[] { scheduled, continuous })
+            {
+                await sql.DropDatabaseAsync(source + "_Copy");
+                await sql.DropDatabaseAsync(source);
+            }
+
+            await RestoreThresholdsAsync(restoreThresholds, distribution);
+        }
+    }
+
+    /// <summary>Statements that put every publication's thresholds back as they are now; null when there are none.</summary>
+    private Task<string?> ReadThresholdsAsync(string distribution) => sql.ScalarAsync<string>(
+        """
+        SELECT STRING_AGG(CONVERT(nvarchar(max), CONCAT(N'UPDATE dbo.MSpublicationthresholds SET value = ', ISNULL(CONVERT(nvarchar(20), CONVERT(int, value)), N'NULL'),
+            N', isenabled = ', isenabled, N', shouldalert = ', shouldalert, N' WHERE publication_id = ', publication_id, N' AND metric_id = ', metric_id, N';')), CHAR(10))
+        FROM dbo.MSpublicationthresholds;
+        """, distribution);
+
+    private async Task RestoreThresholdsAsync(string? statements, string distribution)
+    {
+        if (statements is not null)
+        {
+            await sql.ExecAsync(statements, distribution);
         }
     }
 }

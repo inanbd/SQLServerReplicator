@@ -1,5 +1,6 @@
 using SqlServerReplicator.Core.Capabilities;
 using SqlServerReplicator.Core.Models;
+using SqlServerReplicator.Core.Scripting;
 
 namespace SqlServerReplicator.Tests.Unit;
 
@@ -151,6 +152,18 @@ public class PrerequisiteCheckerTests
     }
 
     [Fact]
+    public void The_owner_is_repaired_with_the_built_in_administrator_even_if_it_was_renamed()
+    {
+        var step = MaintenanceScriptBuilder.FixDatabaseOwner(TestData.Target(), "Bob's [data]");
+
+        Assert.Equal("master", step.Database);
+        Assert.Equal(
+            "DECLARE @set_owner nvarchar(max) = N'ALTER AUTHORIZATION ON DATABASE::[Bob''s [data]]] TO ' + QUOTENAME(SUSER_SNAME(0x01)) + N';';\n" +
+            "EXEC sys.sp_executesql @set_owner;", step.Sql);
+        Assert.DoesNotContain("[sa]", step.Sql);
+    }
+
+    [Fact]
     public void Missing_distribution_is_set_up_automatically_for_sysadmins()
     {
         var checks = PrerequisiteChecker.CheckPublisher(TestData.Server(databases: TestData.Database("Sales")), TestData.Target(), "Sales",
@@ -164,6 +177,9 @@ public class PrerequisiteCheckerTests
     public void Publisher_with_a_remote_distributor_does_not_need_its_own_sql_server_agent()
     {
         var remote = new DistributorInfo(true, "DIST01", false, false, false, []);
+        Assert.False(TestData.Server(distributor: remote).NeedsDistribution);
+        Assert.True(TestData.Server(distributor: new DistributorInfo(true, "SQL01", false, false, false, [])).NeedsDistribution); // stopped halfway
+        Assert.True(TestData.Server(distributor: new DistributorInfo(true, "SQL01", true, false, false, ["distribution"])).NeedsDistribution);
         var checks = PrerequisiteChecker.CheckPublisher(
             TestData.Server(agent: AgentServiceState.Stopped, distributor: remote, databases: TestData.Database("Sales")),
             TestData.Target(), "Sales", ReplicationType.Transactional, "SQL01");

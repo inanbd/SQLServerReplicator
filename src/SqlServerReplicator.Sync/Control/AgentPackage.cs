@@ -25,7 +25,9 @@ public static class AgentPackage
             Password = registration.SignIn == ControlSignIn.WindowsAccount ? null : registration.Password,
             Encryption = server.Encryption,
             TrustServerCertificate = server.TrustServerCertificate,
-            Key = registration.Key,
+
+            // A package without the key would install an agent nobody can manage.
+            Key = AgentKey.Of(registration).ToBase64(),
         };
 
     /// <summary>Writes the package: the agent's files under Agent\, then join.json, the scripts and a read-me.</summary>

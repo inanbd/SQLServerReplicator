@@ -93,6 +93,13 @@ public sealed record ServerInfo
         Distributor.IsInstalled &&
         string.Equals(Distributor.DistributorServer, ServerName, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// The instance can't publish until distribution is set up: it has no distributor, or it's its own and a setup
+    /// that stopped halfway left out the distribution database or the permission to publish through it.
+    /// </summary>
+    public bool NeedsDistribution =>
+        !Distributor.IsInstalled || (IsOwnDistributor && !(Distributor.HasDistributionDatabase && Distributor.IsDistributionPublisher));
+
     /// <summary>The instance publishes through a distributor on another server.</summary>
     public bool UsesRemoteDistributor =>
         Distributor.IsInstalled && !IsOwnDistributor && !string.IsNullOrEmpty(Distributor.DistributorServer);

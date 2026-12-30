@@ -23,7 +23,10 @@ public sealed class SubscriptionWizard : WizardViewModel
         _review = new ReviewStep("Create subscriptions", BuildAsync, context.Dialogs);
         var execution = new ExecutionStep(context.Execution, () => _review.Script,
             "Subscriptions created",
-            "The subscribers will receive the snapshot first, then ongoing changes. Watch their progress on the dashboard.");
+            "The subscribers will receive the snapshot first, then ongoing changes. Watch their progress on the dashboard.")
+        {
+            FailureAdvice = () => "Fix the cause, remove the subscriptions this created on the Subscriptions page, then run the wizard again.",
+        };
         Initialize(_publication, _subscribers, _options, _review, execution);
     }
 
@@ -55,6 +58,12 @@ public sealed class SubscriptionWizard : WizardViewModel
         {
             var info = await _context.Catalog.InspectAsync(item.Server);
             checks.AddRange(PrerequisiteChecker.CheckSubscriber(info, publication.Type, kind, item.Server.Address).For(item.Server.EffectiveName));
+            if (_options.Initialization == InitializationMode.Snapshot && info.FindDatabase(item.DestinationDatabase.Trim()) is { } existing)
+            {
+                checks.Add(new PrerequisiteCheck(CheckSeverity.Warning, $"{item.Server.EffectiveName}: the database {existing.Name} already exists",
+                    "Tables there with the same names as the publication's are replaced by the snapshot, unless the publication is set to keep them. Other tables are left alone."));
+            }
+
             script.AddRange(SubscriptionScriptBuilder.BuildSteps(new SubscriptionRequest
             {
                 Publisher = publisherTarget,
@@ -63,7 +72,7 @@ public sealed class SubscriptionWizard : WizardViewModel
                 Publication = publication.Name,
                 PublicationType = publication.Type,
                 Subscriber = ScriptTarget.For(item.Server),
-                SubscriberReplicationName = info.ServerName,
+                SubscriberReplicationName = ServerAddress.SubscriberName(item.Server, info),
                 SubscriberDatabase = item.DestinationDatabase.Trim(),
                 CreateSubscriberDatabase = item.CreateDatabase && !info.IsAzureSqlDatabase,
                 Kind = kind,
@@ -196,6 +205,9 @@ public sealed partial class SubscriberItem(ServerRegistration server, Action cha
 {
     public ServerRegistration Server { get; } = server;
 
+    /// <summary>What screen readers hear for it in its list.</summary>
+    public override string ToString() => Server.EffectiveName;
+
     [ObservableProperty]
     private bool _isSelected;
 
@@ -221,6 +233,8 @@ public sealed partial class SubscriberItem(ServerRegistration server, Action cha
     public bool CanCreateDatabase => Info is null || !Info.IsAzureSqlDatabase;
 
     partial void OnIsSelectedChanged(bool value) => changed();
+    // The end of the check matters too: until then the step says "Checking…" and Next stays off.
+    partial void OnIsCheckingChanged(bool value) => changed();
     partial void OnDestinationDatabaseChanged(string value) => changed();
     partial void OnCreateDatabaseChanged(bool value) => changed();
     partial void OnProblemChanged(string? value) => changed();

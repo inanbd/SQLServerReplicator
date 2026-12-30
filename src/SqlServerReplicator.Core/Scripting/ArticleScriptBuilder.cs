@@ -107,7 +107,7 @@ public static class FilterRules
             return $"Primary key columns must be replicated: {string.Join(", ", missingKey)}.";
         }
 
-        var missingRequired = tableColumns.Where(c => c.IsRequiredFor(type) && !chosen.Contains(c.Name)).Select(c => c.Name).ToList();
+        var missingRequired = tableColumns.Where(c => type == ReplicationType.Merge && c.IsRequiredFor(type) && !chosen.Contains(c.Name)).Select(c => c.Name).ToList();
         if (missingRequired.Count > 0)
         {
             return $"Merge replication needs every NOT NULL column that has no default, so rows added at subscribers can be inserted here: {string.Join(", ", missingRequired)}.";
@@ -217,8 +217,52 @@ public static class ArticleScriptBuilder
 
         var filters = article.DescribeFilters();
         var description = $"Add table {article.QualifiedName}" + (filters is null ? string.Empty : $" ({filters})");
-        return StepFactory.Exec(publisher, database, description, [.. calls]);
+        var parts = calls.ToList<object>();
+        if (publicationIsLive)
+        {
+            parts.Insert(0, RefusePartialSubscribers(publication));
+            parts.Add(SubscribeExistingSubscribers(publication));
+        }
+
+        return StepFactory.Build(publisher, database, description, parts);
     }
+
+    /// <summary>
+    /// With immediate_sync off a script can subscribe someone to only some of the tables. SQL Server's
+    /// sp_refreshsubscriptions gives such a subscriber all the others too, replacing tables of the same
+    /// name there, so stop before anything changes and let the person decide.
+    /// </summary>
+    private static string RefusePartialSubscribers(string publication)
+    {
+        var pub = TSql.Literal(publication);
+        return
+            "DECLARE @partial_subscriber nvarchar(300) =\n" +
+            "    (SELECT TOP (1) s.srvname + N' / ' + s.dest_db\n" +
+            "     FROM dbo.syspublications AS p\n" +
+            "     JOIN dbo.sysextendedarticlesview AS a ON a.pubid = p.pubid\n" +
+            "     JOIN dbo.syssubscriptions AS s ON s.artid = a.artid AND s.srvid >= 0\n" +
+            $"     WHERE p.name = {pub} AND p.immediate_sync = 0\n" +
+            "       AND EXISTS (SELECT 1 FROM dbo.sysextendedarticlesview AS oa\n" +
+            "                   WHERE oa.pubid = p.pubid\n" +
+            "                     AND NOT EXISTS (SELECT 1 FROM dbo.syssubscriptions AS o WHERE o.artid = oa.artid AND o.srvid = s.srvid AND o.dest_db = s.dest_db)));\n" +
+            "IF @partial_subscriber IS NOT NULL\n" +
+            "BEGIN\n" +
+            "    RAISERROR(N'The subscriber %s receives only some of this publication''s tables, and changing the tables here would give it all of them. Nothing was changed for this table. If it should receive all of them, run EXEC sys.sp_refreshsubscriptions @publication = N''%s''; in the published database, then try again.', 16, 1, " +
+            $"@partial_subscriber, {pub});\n" +
+            "    RETURN;\n" +
+            "END;";
+    }
+
+    /// <summary>
+    /// Gives the publication's existing subscribers a table that was just added. SQL Server does that
+    /// by itself only when the publication has immediate_sync on, as this app's own publications have;
+    /// SSMS and most scripts leave it off, and then the table would never reach anyone. It belongs to
+    /// the same step as the article: with a gap in between, a run that stops there would leave the
+    /// table without subscribers and nothing on the monitoring pages would show it.
+    /// </summary>
+    private static string SubscribeExistingSubscribers(string publication) =>
+        $"IF EXISTS (SELECT 1 FROM dbo.syspublications WHERE name = {TSql.Literal(publication)} AND immediate_sync = 0)\n" +
+        $"    EXEC sys.sp_refreshsubscriptions @publication = {TSql.Literal(publication)};";
 
     /// <summary>
     /// One step that stops replicating a table: its subscriptions are removed first (SQL Server
@@ -245,6 +289,7 @@ public static class ArticleScriptBuilder
         }
 
         var guarded =
+            RefusePartialSubscribers(publication) + "\n" +
             "IF EXISTS (SELECT 1 FROM dbo.syssubscriptions AS s\n" +
             "           JOIN dbo.sysarticles AS a ON a.artid = s.artid\n" +
             "           JOIN dbo.syspublications AS p ON p.pubid = a.pubid\n" +
@@ -340,14 +385,15 @@ public static class ArticleScriptBuilder
     /// <summary>Chooses a unique article name: the table name, or schema_table when that is taken.</summary>
     public static string ChooseArticleName(ArticleSelection article, ICollection<string> takenNames)
     {
-        var name = article.Table.Length > 128 ? article.Table[..128] : article.Table;
-        if (!takenNames.Contains(name))
-        {
-            return name;
-        }
+        var name = NameRules.SuggestArticleName(article.Table);
+        return takenNames.Contains(name) ? ChooseQualifiedArticleName(article, takenNames) : name;
+    }
 
-        var qualified = $"{article.Schema}_{article.Table}";
-        name = qualified.Length > 128 ? qualified[..128] : qualified;
+    /// <summary>Chooses a unique article name that says the schema too.</summary>
+    public static string ChooseQualifiedArticleName(ArticleSelection article, ICollection<string> takenNames)
+    {
+        var qualified = NameRules.SuggestArticleName($"{article.Schema}_{article.Table}");
+        var name = qualified;
         for (var i = 2; takenNames.Contains(name); i++)
         {
             var suffix = $"_{i}";
